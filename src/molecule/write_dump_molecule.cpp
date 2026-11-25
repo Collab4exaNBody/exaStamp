@@ -69,19 +69,26 @@ namespace exaStamp
     
     ADD_SLOT(double , bond_max_dist     , INPUT , 0.0 , DocString{"molecule bond max distance, in physical space"} );
     ADD_SLOT(double , bond_max_stretch  , INPUT , 0.0 , DocString{"fraction of bond_max_dist."} );
+    ADD_SLOT(bool   , polymer           , INPUT , false , DocString{"also write the polymerisation state of atoms (read back with polymer: true)"} );
 
   public:
     inline std::string documentation() const override final
     {
       return R"EOF(
 Writes a molecule restart file (binary dump) : atoms with their bonds and charges, molecule types and the force field in
-its header. Read it back with read_dump_molecule.
+its header. Read it back with read_dump_molecule. With polymer: true, the polymerisation state of atoms is also written.
 )EOF";
     }
 
     inline void execute () override final
     {
-      using DumpFieldSet = FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_type >; 
+      if( *polymer ) write_molecule_dump( FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_polystate, field::_type >{} );
+      else           write_molecule_dump( FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_type >{} );
+    }
+
+    template<class DumpFieldSet>
+    inline void write_molecule_dump( DumpFieldSet )
+    {
       using MolIOExt = MoleculeOptionalHeaderIO<decltype(ldbg)>;
       size_t mps = MpiIO::DEFAULT_MAX_FILE_SIZE;
       if( *max_part_size > 0 ) mps = *max_part_size;

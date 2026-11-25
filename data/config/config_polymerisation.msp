@@ -1,0 +1,102 @@
+# Polymerisation of flexible molecules (port of the Stamp4 protocol). Include after config_molecule.msp, define
+# polymerisation_init (parameters) and langevin_thermostat (temperature, seed), and use
+#   numerical_scheme: verlet_polymerisation
+# The system must hold the polymerisation state of atoms : FAtomes Reactivite section, or a molecule dump written
+# with polymer: true.
+
++init_epilog:
+  - polymerisation_init
+
+# connectivity rebuild : terms of the new bonds switched off during the first phases
+parallel_update_particles:
+  - migrate_cell_particles
+  - rebuild_amr
+  - backup_r
+  - ghost_full_update
+  - grid_post_processing
+  - id_map
+  - mol_extract_connectivity
+  - intramolecular_pair_list
+  - mol_optimize_connectivity
+  - polymer_term_mask
+  - update_particle_neighbors
+
+# bonds created after the ghost update, connectivity rebuilt when they change
+check_and_update_particles:
+  - trigger_move_particles
+  - update_particles_full
+  - update_particles_fast
+  - polymerisation_bond_create
+  - polymer_topology_update:
+      condition: polymer_topology_changed
+      body: [ update_particles_full_body ]
+  - loadbalance_log_helper:
+      rebind: { lb_flag: trigger_load_balance , move_flag: trigger_move_particles }
+      body: [ lb_event_counter ]
+
+polymer_md_first_half:
+  condition: polymer_md_step
+  body: [ verlet_first_half ]
+
+polymer_min_first_half:
+  condition: polymer_min_step
+  body: [ polymer_min_push ]
+
+polymer_md_second_half:
+  condition: polymer_md_step
+  body: [ verlet_second_half ]
+
+polymer_langevin_forces:
+  condition: polymer_langevin
+  rebind: { gamma: polymer_gamma }
+  body: [ langevin_thermostat ]
+
+# restarts and dumps hold the polymerisation state of atoms (read them back with read_dump_molecule polymer: true)
+write_dump_molecule:
+  polymer: true
+
+# first iteration : forces with the constraints of the current phase, as at the end of the step that wrote the
+# restart (the dump does not hold forces)
+polymer_first_forces:
+  - compute_force_prolog
+  - compute_force
+  - polymerisation_force_control: { equalize_velocities: false }
+  - compute_force_epilog
+
+first_iteration:
+  - init_particles
+  - polymer_first_forces
+  - default_thermostate_compute
+  - default_thermostate_screen: { print_header: true }
+  - default_thermostate_file
+  - nose_hoover_additional_step
+  - next_time_step
+
+# restart : molecule dump with the polymerisation state of atoms, and <restart>.poly with the protocol state
+write_restart: write_restart_polymer
+write_restart_polymer:
+  - timestep_file: "molecule_%09d.MpiIO"
+  - message: { mesg: "Write restart " , endl: false }
+  - print_restart_file:
+      rebind: { mesg: filename }
+      body:
+        - message: { endl: true }
+  - write_dump_molecule
+  - write_polymerisation_state
+
+verlet_polymerisation:
+  name: polymerisation_scheme
+  body:
+    - polymerisation_step_begin
+    - polymer_md_first_half
+    - polymer_min_first_half
+    - check_and_update_particles
+    - load_balance_auto_tune_start
+    - compute_force_prolog
+    - compute_force
+    - polymerisation_phase
+    - polymer_langevin_forces
+    - polymerisation_force_control
+    - compute_force_epilog
+    - polymer_md_second_half
+    - load_balance_auto_tune_end

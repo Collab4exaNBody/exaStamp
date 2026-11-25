@@ -1,0 +1,50 @@
+# Polymerisation of polybutadiene (Stamp4 protocol) : 438 C4H6 units (4380 atoms, 10 seeds), octant of the
+# FAtomes_pb_condensed system relaxed at 413 K (pb_small_init.MpiIO, written with polymer: true).
+# time_freq 0.04 ps : bond creation at the first step, approach of rigid monomers, thermalisation of angles and
+# torsions, minimisation and the last phases within 120 steps. The Langevin noise only depends on the particle id,
+# the time step and the seed (deterministic_noise) : runs with different numbers of threads and processes are
+# comparable.
+includes:
+  - ../common.yaml
+  - config_molecule.msp
+  - config_polymerisation.msp
+
+species:
+  - CT: { mass: 12.011 g/mol, charge: -0.12 e-, molecule: PB }
+  - CM: { mass: 12.011 g/mol, charge: -0.115 e-, molecule: PB }
+  - HT: { mass: 1.008 g/mol, charge: 0.06 e-, molecule: PB }
+  - HM: { mass: 1.008 g/mol, charge: 0.115 e-, molecule: PB }
+
+compute_bonding_forces: [ compute_force_bond, compute_force_bend, compute_force_torsion, compute_force_improper, intramolecular_pair_force ]
+
+setup_system:
+  - read_dump_molecule: { filename: "pb_small_init.MpiIO", polymer: true }
+
+polymerisation_init:
+  time_freq: 0.04 ps
+  gamma: 1. ps
+  coeff_langevin: 100.
+  max_bond_length: 3.3 ang
+  tmax_approach: 12000
+  frac_long_bonds: 0.5
+  fmax: 5.0e-8 J/m
+  lim_force: 1.0e-7 J/m
+  destroy_search_radius: 9. ang
+
+langevin_thermostat: { T: 413. K, seed: 2026 }
+
+numerical_scheme: verlet_polymerisation
+
++simulation_epilog:
+  - polymer_state_stats: { link_lengths: true }
+
++global:
+  dt: 0.2 fs
+  rcut_inc: 2.0 ang
+  max_iteration: 5121       # the dump starts at step 5001
+  # 120 steps of a hot system (no thermostat) : round-off differences between seq, mt and par grow chaotically
+  # (par : up to 2e-10 on positions, 4e-8 on velocities, 6e-6 on accelerations ~1e5, internal units)
+  pr_pos_threshold: 1.e-8
+  pr_vel_threshold: 1.e-6
+  pr_acc_threshold: 1.e-4
+  pr_thermo_threshold: 1.e-8

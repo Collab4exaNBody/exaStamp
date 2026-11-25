@@ -43,37 +43,48 @@ namespace exaStamp
     const double * __restrict__ m_type_energy_correction = nullptr;
     const Mat3d * __restrict__ m_type_virial_correction = nullptr;
     double m_inv_volume = 1.0;
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( int type, double& fx, double& fy, double& fz, double& ep, Mat3d& virial ) const
+    IJK m_dims = {0,0,0};
+    ssize_t m_ghost_layers = 0;
+    // ghost atoms are only zeroed : their contributions are added back to their owners (symmetric pair forces), the
+    // correction must be counted once
+    ONIKA_HOST_DEVICE_FUNC inline double scale( size_t cell ) const
     {
-      fx = 0.0;
-      fy = 0.0;
-      fz = 0.0;
-      ep = m_type_energy_correction[type] * m_inv_volume;
-      virial = m_type_virial_correction[type] * m_inv_volume;
+      const IJK c = grid_index_to_ijk( m_dims , ssize_t(cell) );
+      const bool g = c.i < m_ghost_layers || c.j < m_ghost_layers || c.k < m_ghost_layers
+                  || c.i >= m_dims.i - m_ghost_layers || c.j >= m_dims.j - m_ghost_layers || c.k >= m_dims.k - m_ghost_layers;
+      return g ? 0.0 : m_inv_volume;
     }
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( int type, double& fx, double& fy, double& fz, double& ep ) const
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t cell, int type, double& fx, double& fy, double& fz, double& ep, Mat3d& virial ) const
     {
       fx = 0.0;
       fy = 0.0;
       fz = 0.0;
-      ep = m_type_energy_correction[type] * m_inv_volume;
+      ep = m_type_energy_correction[type] * scale(cell);
+      virial = m_type_virial_correction[type] * scale(cell);
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t cell, int type, double& fx, double& fy, double& fz, double& ep ) const
+    {
+      fx = 0.0;
+      fy = 0.0;
+      fz = 0.0;
+      ep = m_type_energy_correction[type] * scale(cell);
     }
 
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( int type, double& fx, double& fy, double& fz, double& ep, Vec3d& couple, Mat3d& virial ) const
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t cell, int type, double& fx, double& fy, double& fz, double& ep, Vec3d& couple, Mat3d& virial ) const
     {
       fx = 0.0;
       fy = 0.0;
       fz = 0.0;
-      ep = m_type_energy_correction[type] * m_inv_volume;
+      ep = m_type_energy_correction[type] * scale(cell);
       couple = Vec3d { 0.0 , 0.0 , 0.0 };
-      virial = m_type_virial_correction[type] * m_inv_volume;
+      virial = m_type_virial_correction[type] * scale(cell);
     }
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( int type, double& fx, double& fy, double& fz, double& ep, Vec3d& couple) const
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t cell, int type, double& fx, double& fy, double& fz, double& ep, Vec3d& couple) const
     {
       fx = 0.0;
       fy = 0.0;
       fz = 0.0;
-      ep = m_type_energy_correction[type] * m_inv_volume;
+      ep = m_type_energy_correction[type] * scale(cell);
       couple = Vec3d { 0.0 , 0.0 , 0.0 };
     }
 
@@ -136,7 +147,7 @@ current box volume : the correction follows volume changes.
       }
       volume *= bounds_volume( domain->bounds() );
 
-      InitForceEnergyWithCorrection func = { molecule_compute_parameters->m_energy_correction.data() , molecule_compute_parameters->m_virial_correction.data() , 1.0 / volume };
+      InitForceEnergyWithCorrection func = { molecule_compute_parameters->m_energy_correction.data() , molecule_compute_parameters->m_virial_correction.data() , 1.0 / volume , grid->dimension() , ssize_t( grid->ghost_layers() ) };
 
       if( grid->has_allocated_field( field::couple ) )
       {

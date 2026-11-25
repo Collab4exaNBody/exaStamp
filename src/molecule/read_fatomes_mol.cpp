@@ -38,6 +38,7 @@ under the License.
 #include <exaStamp/particle_species/particle_specie.h>
 #include <exaStamp/molecule/molecule_species.h>
 #include <exaStamp/molecule/molecule_numbering.h>
+#include <exaStamp/molecule/polymer_state.h>
 #include <exaStamp/molecule/bonds_potentials_parameters.h>
 #include <exaStamp/molecule/bends_potentials_parameters.h>
 #include <exaStamp/molecule/torsions_potentials_parameters.h>
@@ -123,7 +124,7 @@ pair potential), the long range correction and the reaction field self pairs.
       lout << "======== " << basename << " ========" << std::endl;
       //-------------------------------------------------------------------------------------------
 
-      using MoleculeTupleIO = onika::soatl::FieldTuple<field::_rx, field::_ry, field::_rz, field::_vx, field::_vy, field::_vz, field::_id, field::_type, field::_idmol, field::_cmol, field::_charge>;
+      using MoleculeTupleIO = onika::soatl::FieldTuple<field::_rx, field::_ry, field::_rz, field::_vx, field::_vy, field::_vz, field::_id, field::_type, field::_idmol, field::_cmol, field::_charge, field::_polystate>;
       assert( grid->number_of_particles() == 0 );
 
       // MPI Initialization
@@ -688,7 +689,7 @@ pair potential), the long range correction and the reaction field self pairs.
           }
           charge = species->at(itypeAtom).m_charge;
 
-          MoleculeTupleIO tp( r.x, r.y, r.z , 0.0, 0.0, 0.0, at_id, itypeAtom, 0, AtomBondConnectivity{uint64_t(-1),uint64_t(-1),uint64_t(-1),uint64_t(-1)} , charge );
+          MoleculeTupleIO tp( r.x, r.y, r.z , 0.0, 0.0, 0.0, at_id, itypeAtom, 0, AtomBondConnectivity{uint64_t(-1),uint64_t(-1),uint64_t(-1),uint64_t(-1)} , charge , uint64_t(0) );
           atom_data.push_back( tp );     
           atom_molecule_name.push_back( typeMol );
         }
@@ -743,7 +744,7 @@ pair potential), the long range correction and the reaction field self pairs.
             auto iss = next_line();
             std::string ff_pot_kind;
             iss >> ff_pot_kind;
-            if( ff_pot_kind == "bond_opls"  || ff_pot_kind == "bond_gaff" || ff_pot_kind == "bond_0.5_harm" || ff_pot_kind == "bond_harm" || ff_pot_kind == "bond_charmm")
+            if( ff_pot_kind == "bond_opls"  || ff_pot_kind == "bond_gaff" || ff_pot_kind == "bond_0.5_harm" || ff_pot_kind == "bond_harm" || ff_pot_kind == "bond_charmm" || ff_pot_kind == "bond_quar" )
             {
               double p1, p2, p3, p4;
               std::string t1, t2;
@@ -752,12 +753,13 @@ pair potential), the long range correction and the reaction field self pairs.
               double r0 = onika::physics::make_quantity( p1 , read_unit(u1) ).convert(); if( std::isnan(r0) ) r0=0.0;
               double k  = onika::physics::make_quantity( p2 , read_unit(u2) ).convert(); if( std::isnan(k)  ) k=0.0;
               if (ff_pot_kind == "bond_0.5_harm" || ff_pot_kind == "bond_charmm") k = k/2.0;
-            
+              if( ff_pot_kind == "bond_quar" && ( p3 != 0.0 || p4 != 0.0 ) ) { fatal_error() << "bond_quar "<<t1<<","<<t2<<" : cubic and quartic terms are not supported" << std::endl; }
+
               // parameters 3 and 4 are not used
               ldbg << "Intramolecular "<<ff_pot_kind<<" for "<<t1<<","<<t2<<" : r0="<<r0<<" , k="<<k << std::endl;
               potentials_for_bonds->m_bond_desc.push_back( BondPotential{ ff_pot_kind , {t1,t2} , std::make_shared<IntraMolecularBondOPLSFunctional>(k,r0) } );
             }
-            else if( ff_pot_kind == "angle_opls" || ff_pot_kind == "angle_harm" || ff_pot_kind == "angle_gaff" || ff_pot_kind == "angle_0.5_harm" || ff_pot_kind == "angle_charmm" )
+            else if( ff_pot_kind == "angle_opls" || ff_pot_kind == "angle_harm" || ff_pot_kind == "angle_gaff" || ff_pot_kind == "angle_0.5_harm" || ff_pot_kind == "angle_charmm" || ff_pot_kind == "angle_quar" )
             {
               double p1, p2, p3, p4;
               std::string t1, t2, t3;
@@ -766,12 +768,13 @@ pair potential), the long range correction and the reaction field self pairs.
               double phi0 = onika::physics::make_quantity( p1 , read_unit(u1) ).convert(); if( std::isnan(phi0) ) phi0=0.0;
               double k    = onika::physics::make_quantity( p2 , read_unit(u2) ).convert(); if( std::isnan(k)    ) k=0.0;
               if (ff_pot_kind == "angle_0.5_harm" || ff_pot_kind == "angle_charmm" ) k = k/2.0;
-              
+              if( ff_pot_kind == "angle_quar" && ( p3 != 0.0 || p4 != 0.0 ) ) { fatal_error() << "angle_quar "<<t1<<","<<t2<<","<<t3<<" : cubic and quartic terms are not supported" << std::endl; }
+
               // parameters 3 and 4 are not used
               ldbg << "Intramolecular "<<ff_pot_kind<<" for "<<t1<<","<<t2<<" : "<<t3<<" : phi0="<<phi0<<" , k="<<k << std::endl;
               potentials_for_angles->m_potentials.push_back( BendPotential{ ff_pot_kind , {t1,t2,t3} , std::make_shared<IntraMolecularBondOPLSFunctional>(k,phi0) } );
             }
-            else if( ff_pot_kind == "torsion_opls" )
+            else if( ff_pot_kind == "torsion_opls" || ff_pot_kind == "torsion_0.5_3cos+-" )
             {
               double p1, p2, p3;
               std::string t1, t2, t3, t4;
@@ -1027,6 +1030,33 @@ pair potential), the long range correction and the reaction field self pairs.
           }
         }
 
+        // optional polymerisation reactivity (Reactivite section, after ContribDispRepIntra)
+        std::vector<int> atom_reactivity;
+        while( !file.eof() )
+        {
+          std::string kw;
+          next_line() >> kw;
+          if( kw != "Reactivite" ) continue;
+          uint64_t n = 0;
+          next_line() >> n;
+          if( n != count ) { fatal_error() << "Reactivite : "<<n<<" atoms, expected "<<count<<std::endl; }
+          atom_reactivity.assign( count , POLY_INERT );
+          for(uint64_t i=0;i<n;i++)
+          {
+            int64_t at_id = -1;
+            std::string rname;
+            next_line() >> at_id >> rname;
+            int r = POLY_INERT;
+            if( at_id < 0 || uint64_t(at_id) >= count || ! polymer_reactivity_from_name(rname,r) )
+            {
+              fatal_error() << "Reactivite : bad entry '"<<at_id<<" "<<rname<<"' at line "<<lineno<<std::endl;
+            }
+            atom_reactivity[at_id] = r;
+          }
+          ldbg << "Read reactivity of "<<n<<" atoms"<<std::endl;
+          break;
+        }
+
         // close main file
         file.close();
 
@@ -1143,6 +1173,12 @@ pair potential), the long range correction and the reaction field self pairs.
         // dense molecule numbering from bond connectivity, and molecule type of each molecule
         molecules->m_molecule_type = number_molecules_of_atoms( atom_data , atom_molecule_name , molecule_name_map );
         ldbg << molecules->m_molecule_type.size() << " molecules" << std::endl;
+
+        // polymerisation : the monomer of an atom is its molecule in the file
+        if( ! atom_reactivity.empty() )
+        {
+          for(uint64_t i=0;i<count;i++) atom_data[i][field::polystate] = polymer_state_encode( atom_data[i][field::idmol] , atom_reactivity[i] );
+        }
 
         grid->set_offset( IJK{0,0,0} );
         grid->set_origin( domain->bounds().bmin );

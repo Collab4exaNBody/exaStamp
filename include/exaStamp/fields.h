@@ -39,6 +39,7 @@ XNB_DECLARE_FIELD(::exanb::Mat3d  ,virial            ,"particle pressure virial 
 // fields for molecule extension
 XNB_DECLARE_FIELD(uint64_t                         ,idmol  ,"molecule Id");
 XNB_DECLARE_FIELD(::exaStamp::AtomBondConnectivity ,cmol   ,"molecule bonds");
+XNB_DECLARE_FIELD(uint64_t                         ,polystate ,"polymerisation state : monomer id and reactivity");
 
 // for rigid bodies (rigid molecules)
 XNB_DECLARE_FIELD(::exanb::Quaternion      ,orient   ,"rigid molecule orientation");
@@ -68,7 +69,7 @@ namespace exaStamp
   
   using MultiMatFieldSet      = FieldSet<field::_ep,field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz,field::_id,field::_type>;
 
-  using MoleculeFieldSet      = FieldSet<field::_ep,field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz,field::_charge,field::_virial,field::_id,field::_idmol,field::_cmol,field::_type>;
+  using MoleculeFieldSet      = FieldSet<field::_ep,field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz,field::_charge,field::_virial,field::_id,field::_idmol,field::_cmol,field::_polystate,field::_type>;
   using RigidMoleculeFieldSet = FieldSet<field::_ep,field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz,field::_id,field::_orient, field::_angmom, field::_couple,field::_type >;
 
   using FullFieldMechSet     = FieldSet<field::_ep,field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz,field::_rxf,field::_ryf,field::_rzf,field::_virial,field::_id,field::_type>;

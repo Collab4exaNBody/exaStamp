@@ -57,7 +57,7 @@ namespace exaStamp
 
   // Reaction Field Compute functor
   // ParmsT = LJExp6RFParms (FP64) or LJExp6RFParmsFP32 (pair terms in FP32, accumulation in FP64)
-  template<class ParmsT, class ChargeFieldT, class TypeFieldT , class VirialFieldT, bool _PerAtomCharge=false, bool _UseSymetry=false, bool _ComputeEnergy = false, bool _ComputeVirial = false, bool _ComputeRFSelfPairs = true>
+  template<class ParmsT, class ChargeFieldT, class TypeFieldT , class VirialFieldT, bool _PerAtomCharge=false, bool _UseSymetry=false, bool _ComputeEnergy = false, bool _ComputeVirial = false, bool _ComputeRFSelfPairs = true, bool _CpuAtomics = false>
   struct LJExp6RFForceOp
   {
     static inline constexpr bool MixedPrecision = std::is_same_v<ParmsT,LJExp6RFParmsFP32>;
@@ -66,6 +66,7 @@ namespace exaStamp
     static inline constexpr bool ComputeVirial = _ComputeVirial;
     static inline constexpr bool ComputeRFSelfPairs = _ComputeRFSelfPairs;
     static inline constexpr bool UseSymetry = _UseSymetry;
+    static inline constexpr bool CpuAtomics = _CpuAtomics; // symmetric mode on CPU : atomic adds instead of particle locks
     
     static_assert( !ComputeVirial || ComputeEnergy );
 
@@ -103,8 +104,8 @@ namespace exaStamp
     ONIKA_HOST_DEVICE_FUNC
     inline void operator () (ComputeBufferT& ctx, CellParticlesT cells, size_t cell_a, size_t p_a, exanb::ComputePairParticleContextStop ) const
     {
-      static constexpr bool CPAA = UseSymetry &&   gpu_device_execution();
-      static constexpr bool LOCK = UseSymetry && ! gpu_device_execution();
+      static constexpr bool CPAA = UseSymetry && ( gpu_device_execution() || CpuAtomics );
+      static constexpr bool LOCK = UseSymetry && ! gpu_device_execution() && ! CpuAtomics;
       exanb::ComputePairOptionalLocks<LOCK> cp_locks = {};
       if constexpr ( LOCK ) cp_locks.m_locks = m_particle_locks;
       using ParticleLockT = decltype( cp_locks[0][0] );
@@ -138,8 +139,8 @@ namespace exaStamp
       ComputeBufferT& ctx, Vec3d dr,double d2,
       CellParticlesT cells,size_t cell_b,size_t p_b, double weight ) const
     {
-      static constexpr bool CPAA = UseSymetry &&   gpu_device_execution();
-      static constexpr bool LOCK = UseSymetry && ! gpu_device_execution();
+      static constexpr bool CPAA = UseSymetry && ( gpu_device_execution() || CpuAtomics );
+      static constexpr bool LOCK = UseSymetry && ! gpu_device_execution() && ! CpuAtomics;
       exanb::ComputePairOptionalLocks<LOCK> cp_locks = {};
       if constexpr ( LOCK ) cp_locks.m_locks = m_particle_locks;
       using ParticleLockT = decltype( cp_locks[0][0] );
@@ -214,8 +215,8 @@ namespace exaStamp
 
 namespace exanb
 {
-  template<class ParmsT, class ChargeFieldT, class TypeFieldT , class VirialFieldT, bool _PerAtomCharge, bool _UseSymetry, bool _ComputeEnergy, bool _ComputeVirial, bool _ComputeRFSelfPairs>
-  struct ComputePairTraits< exaStamp::LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,_PerAtomCharge,_UseSymetry,_ComputeEnergy,_ComputeVirial,_ComputeRFSelfPairs> >
+  template<class ParmsT, class ChargeFieldT, class TypeFieldT , class VirialFieldT, bool _PerAtomCharge, bool _UseSymetry, bool _ComputeEnergy, bool _ComputeVirial, bool _ComputeRFSelfPairs, bool _CpuAtomics>
+  struct ComputePairTraits< exaStamp::LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,_PerAtomCharge,_UseSymetry,_ComputeEnergy,_ComputeVirial,_ComputeRFSelfPairs,_CpuAtomics> >
   {
     static inline constexpr bool RequiresBlockSynchronousCall = false;
     static inline constexpr bool ComputeBufferCompatible      = false;
@@ -251,7 +252,9 @@ namespace exaStamp
     ADD_SLOT( CompactGridPairWeights    , compact_nbh_weight  , INPUT , OPTIONAL , DocString{"Per neighbor pair weights, if enabled"} );
     ADD_SLOT( bool                      , enable_pair_weights , INPUT, true , DocString{"Use compact_nbh_weight when available"} );
     ADD_SLOT( bool                      , per_atom_charge     , INPUT, true , DocString{"Use the charge field instead of species charges"} );
-    ADD_SLOT( bool                      , use_symmetry        , INPUT, false , DocString{"Compute each pair once (symmetric neighbor lists)"} );
+    ADD_SLOT( bool                      , use_symmetry        , INPUT, false , DocString{"Compute each pair once (half_symmetric neighbor lists), contributions added to both particles. Needs particle_locks on CPU"} );
+    ADD_SLOT( bool                      , cpu_atomics         , INPUT, false , DocString{"With use_symmetry on CPU : atomic adds instead of particle locks (slower with OpenMP atomics : lock-prefixed compare and swap loop per component)"} );
+    ADD_SLOT( bool                      , ghost_fold_back     , INPUT, false , DocString{"With use_symmetry : pairs from owned cells only (faster). Ghost contributions must be zeroed before (zero_force_energy_with_correction: { ghost: true }) and added back to their owners after (update_virial_force_energy_from_ghost)"} );
     ADD_SLOT( bool                      , rf_self_pairs       , INPUT, true , DocString{"Add the reaction field self energy of each atom"} );
     ADD_SLOT( bool                      , trigger_thermo_state, INPUT , OPTIONAL , DocString{"If set, energy and virial are only computed when true"} );
     ADD_SLOT( Domain                    , domain              , INPUT , REQUIRED );
@@ -312,10 +315,14 @@ intramolecular_pair_force. Energy and virial are only computed on thermodynamic 
         ldbg << "trigger_thermo_state missing " << std::endl;
       }
        
-      const bool need_particle_locks = ( omp_get_max_threads() > 1 ) && ( *use_symmetry ) ;
+      const bool need_particle_locks = *use_symmetry && ! *cpu_atomics;
       const bool need_virial = log_energy;
       const bool pair_weights = compact_nbh_weight.has_value() && ( *enable_pair_weights );
-      const bool need_ghost = *use_symmetry;
+      const bool need_ghost = *use_symmetry && ! *ghost_fold_back;
+      if( *ghost_fold_back && ! *use_symmetry )
+      {
+        fatal_error() << "ljexp6rf: ghost_fold_back requires use_symmetry" << std::endl;
+      }
       const bool compute_rf_self_pairs = *rf_self_pairs;
 
       if( need_particle_locks && ! particle_locks.has_value() )
@@ -330,6 +337,7 @@ intramolecular_pair_force. Energy and virial are only computed on thermodynamic 
            <<" , need_virial="<< need_virial
            <<" , use_symmetry="<< *use_symmetry
            <<" , ghost="<< need_ghost
+           <<" , ghost_fold_back="<< *ghost_fold_back
            <<" , RF self pairs="<< compute_rf_self_pairs
            <<" , per_atom_charge="<< *per_atom_charge
            <<" , need_locks="<< need_particle_locks << std::endl;
@@ -379,45 +387,58 @@ intramolecular_pair_force. Energy and virial are only computed on thermodynamic 
         virial_field = grid->field_accessor( field::virial );
       }
 
-      auto compute_force_energy = [&](const auto & cp_weight, const auto & force_op, auto && cpbuf_factory )
+      spin_mutex_array* locks_ptr = particle_locks.has_value() ? particle_locks->data() : nullptr;
+      if( need_particle_locks && ( ! particle_locks.has_value() || particle_locks->size() != n_cells ) && omp_get_max_threads() > 1 )
       {
-        exanb::GridChunkNeighborsLightWeightIt<false> nbh_it{ *chunk_neighbors };
+        fatal_error() << "ljexp6rf: use_symmetry needs particle_locks (resize_particle_locks in parallel_update_particles)" << std::endl;
+      }
+
+      auto compute_force_energy = [&](auto use_sym_tag, const auto & cp_weight, const auto & force_op, auto && cpbuf_factory )
+      {
+        static constexpr bool UseSym = decltype(use_sym_tag)::value;
+        exanb::GridChunkNeighborsLightWeightIt<UseSym> nbh_it{ *chunk_neighbors };
         LinearXForm cp_xform { domain->xform() };
-        exanb::ComputePairOptionalLocks<true> cp_locks = { particle_locks->data() };
+        exanb::ComputePairOptionalLocks<false> cp_locks = {}; // locks are taken by the force functor itself
         auto optional = make_compute_pair_optional_args( nbh_it, cp_weight , cp_xform, cp_locks );
-//        [[maybe_unused]] static constexpr onika::parallel::AssertFunctorSizeFitIn< alignof(force_op) , 1 , decltype(force_op) > _check_functor_size = {};
         static constexpr std::true_type use_cells_accessor = {};
         compute_cell_particle_pairs2( *grid, rcut, need_ghost, optional, cpbuf_factory, force_op, onika::FlatTuple<>{}, DefaultPositionFields{}, parallel_execution_context(), use_cells_accessor );
       };
 
-      auto compute_force_energy_opt_weights = [&](auto && cp_weight)
+      // template<ParmsT, ChargeFieldT, TypeFieldT, VirialFieldT, PerAtomCharge, UseSymetry, ComputeEnergy, ComputeVirial, ComputeRFSelfPairs>
+      auto compute_force_energy_opt_weights = [&](auto use_sym_tag, auto atomics_tag, auto && cp_weight)
       {
-        // template<class CPLocksT, class ChargeFieldT, class TypeFieldT , class VirialFieldT, bool _PerAtomCharge=false, bool _UseSymetry=false, bool _ComputeEnergy = false, bool _ComputeVirial = false>
+        static constexpr bool UseSym = decltype(use_sym_tag)::value;
+        static constexpr bool Atomics = decltype(atomics_tag)::value;
         if( log_energy )
           {
+            using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,true> >;
             if ( compute_rf_self_pairs )
               {
-                using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,true,true>;
-                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,true> >;
-                compute_force_energy( cp_weight, ForceOp{params_ptr, species->data(), particle_locks->data(), charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
+                using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,UseSym,true,true,true,Atomics>;
+                compute_force_energy( use_sym_tag, cp_weight, ForceOp{params_ptr, species->data(), locks_ptr, charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
               }
             else
               {
-                using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,true,false>;
-                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,true> >;
-                compute_force_energy( cp_weight, ForceOp{params_ptr, species->data(), particle_locks->data(), charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
+                using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,UseSym,true,true,false,Atomics>;
+                compute_force_energy( use_sym_tag, cp_weight, ForceOp{params_ptr, species->data(), locks_ptr, charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
               }
           }
         else
           {
-            using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,false,false,false>;
+            using ForceOp = LJExp6RFForceOp<ParmsT,ChargeFieldT,TypeFieldT,VirialFieldT,true,UseSym,false,false,true,Atomics>;
             using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<false,false> >;
-            compute_force_energy( cp_weight, ForceOp{params_ptr, species->data(), particle_locks->data(), charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
+            compute_force_energy( use_sym_tag, cp_weight, ForceOp{params_ptr, species->data(), locks_ptr, charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
           }
       };
-      
-      if( pair_weights ) compute_force_energy_opt_weights( CompactPairWeightIterator{ compact_nbh_weight->m_cell_weights.data() } );
-      else               compute_force_energy_opt_weights( ComputePairNullWeightIterator{} );
+
+      auto run = [&](auto use_sym_tag, auto atomics_tag)
+      {
+        if( pair_weights ) compute_force_energy_opt_weights( use_sym_tag, atomics_tag, CompactPairWeightIterator{ compact_nbh_weight->m_cell_weights.data() } );
+        else               compute_force_energy_opt_weights( use_sym_tag, atomics_tag, ComputePairNullWeightIterator{} );
+      };
+      if( ! *use_symmetry )   run( std::false_type{} , std::false_type{} );
+      else if( *cpu_atomics ) run( std::true_type{}  , std::true_type{} );
+      else                    run( std::true_type{}  , std::false_type{} );
     }
 
   };

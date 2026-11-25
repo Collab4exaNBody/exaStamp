@@ -100,12 +100,14 @@ Use molecule_restore_positions after an output to restore folded positions.
       // maximum molecule bond distance found in dataset
       double bond_max_dist = 0.0;
 
-      // save molecule ids, used as work storage below and restored at the end
-      std::vector<uint64_t> saved_idmol;
-      for(size_t cell_i=0;cell_i<n_cells;cell_i++) if( ! grid->is_ghost_cell(cell_i) )
+      // save molecule ids, used as work storage below and restored at the end. Ghost ids are saved too : they are
+      // overwritten by the ghost updates below, and other operators read them before the next ghost update
+      std::vector<uint64_t> saved_idmol, saved_ghost_idmol;
+      for(size_t cell_i=0;cell_i<n_cells;cell_i++)
       {
+        auto & saved = grid->is_ghost_cell(cell_i) ? saved_ghost_idmol : saved_idmol;
         const size_t n = cells[cell_i].size();
-        for(size_t p_i=0;p_i<n;p_i++) saved_idmol.push_back( cells[cell_i][idmol_field][p_i] );
+        for(size_t p_i=0;p_i<n;p_i++) saved.push_back( cells[cell_i][idmol_field][p_i] );
       }
 
       // previous unfolded anchor positions, valid if molecules are densely numbered
@@ -362,12 +364,13 @@ Use molecule_restore_positions after an output to restore folded positions.
 
       grid->remove_flat_array( "molufpos" );
 
-      // restore molecule ids
-      size_t k = 0;
-      for(size_t cell_i=0;cell_i<n_cells;cell_i++) if( ! grid->is_ghost_cell(cell_i) )
+      // restore molecule ids of owned and ghost particles (no particle moved between cells)
+      size_t k = 0, kg = 0;
+      for(size_t cell_i=0;cell_i<n_cells;cell_i++)
       {
+        const bool ghost = grid->is_ghost_cell(cell_i);
         const size_t n = cells[cell_i].size();
-        for(size_t p_i=0;p_i<n;p_i++) cells[cell_i][idmol_field][p_i] = saved_idmol[k++];
+        for(size_t p_i=0;p_i<n;p_i++) cells[cell_i][idmol_field][p_i] = ghost ? saved_ghost_idmol[kg++] : saved_idmol[k++];
       }
       
       // each anchor is owned by a single process : gather unfolded anchor positions of all molecules

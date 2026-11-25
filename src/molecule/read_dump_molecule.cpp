@@ -74,6 +74,7 @@ namespace exaStamp
     ADD_SLOT( bool                             , expandable               , INPUT       , OPTIONAL , DocString{"if set, override domain expandability stored in file"} );
     ADD_SLOT( AABB                             , bounds                   , INPUT       , OPTIONAL , DocString{"if set, override domain's bounds, filtering out particles outside of overriden bounds"} );
     ADD_SLOT( bool                             , shrink_to_fit            , INPUT       , OPTIONAL , DocString{"if set to true and bounds was wpecified, try to reduce domain's grid size to the minimum size enclosing fixed bounds"} );
+    ADD_SLOT( bool                             , polymer                  , INPUT       , false , DocString{"the file holds the polymerisation state of atoms (written with polymer: true)"} );
 
   public:
     inline std::string documentation() const override final
@@ -81,13 +82,20 @@ namespace exaStamp
       return R"EOF(
 Reads a molecule restart file (binary dump written by write_dump_molecule) : atoms with their bonds and charges, molecule
 types and the force field stored in its header. Species must be declared. The reaction field cutoff mode is not stored :
-call reaction_field_cutoff_mode again after reading.
+call reaction_field_cutoff_mode again after reading. Files written with polymer: true (polymerisation state of atoms)
+must be read with polymer: true.
 )EOF";
     }
 
     inline void execute () override final
+    {
+      if( *polymer ) read_molecule_dump( FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_polystate, field::_type >{} );
+      else           read_molecule_dump( FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_type >{} );
+    }
+
+    template<class DumpFieldSet>
+    inline void read_molecule_dump( DumpFieldSet )
       {
-      using DumpFieldSet = FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_charge, field::_virial, field::_id, field::_idmol, field::_cmol, field::_type >;
       using MolIOExt = MoleculeOptionalHeaderIO<decltype(ldbg)>;
       std::string file_name = onika::data_file_path( *filename );
 

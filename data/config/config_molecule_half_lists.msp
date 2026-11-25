@@ -1,0 +1,33 @@
+######################################################################################################
+######################## Half neighbor lists for the nonbonding forces of molecules ##################
+######################################################################################################
+# Include after config_molecule.msp. Each extramolecular pair is computed once (Newton's third law) instead of
+# twice : faster on CPU. Contributions to ghost atoms are added back to their owners after the nonbonding forces.
+# On GPU, full lists (the default) avoid the atomic adds and are usually faster.
+
+extramolecular_neighbors:
+  config:
+    free_scratch_memory: false
+    build_particle_offset: false
+    subcell_compaction: true
+    scratch_mem_per_cell: 1048576
+    stream_prealloc_factor: 1.05
+    half_symmetric: true
+
+ljexp6rf_pc:
+  enable_pair_weights: false
+  per_atom_charge: true
+  use_symmetry: true
+  ghost_fold_back: true
+
+ljexp6rf_pc_fp32:
+  enable_pair_weights: false
+  per_atom_charge: true
+  use_symmetry: true
+  ghost_fold_back: true
+
+# ghost forces, energies and virials zeroed (the long range correction is only given to owned atoms)
+compute_force_prolog:
+  - zero_force_energy_with_correction: { ghost: true }
+
+nonbonding_forces_epilog: update_virial_force_energy_from_ghost

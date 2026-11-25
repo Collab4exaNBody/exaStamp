@@ -33,6 +33,7 @@ parallel_update_particles:
   - mol_extract_connectivity
   - intramolecular_pair_list
   - mol_optimize_connectivity
+  - resize_particle_locks
   - update_particle_neighbors
   
 ######################################################################################################
@@ -63,9 +64,14 @@ compute_bonding_forces:
   - compute_force_improper
   - intramolecular_pair_force
 
+# Ghost contributions of the nonbonding forces added back to their owners (half lists only, see
+# config_molecule_half_lists.msp), before the bonding forces and the constraints act on the total force
+nonbonding_forces_epilog: nop
+
 # Total forces (nonbonding + bonding)  
 compute_force:
   - compute_nonbonding_forces
+  - nonbonding_forces_epilog
   - compute_bonding_forces
 
 ######################################################################################################
