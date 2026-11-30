@@ -661,7 +661,7 @@ namespace exaStamp
       // CH.Rebo parameters are in LAMMPS metal units (eV, Å); convert to exaStamp internal units
       static constexpr double conv = EXASTAMP_CONST_QUANTITY(1. * eV);
 
-      Mat3dT _vir;
+      // TODO: no virial contribution is accumulated by this operator (REBO terms missing from stress)
       double _en = 0.0, _fx = 0.0, _fy = 0.0, _fz = 0.0;
       const int itype = type;
       const ReboParamsRO &p = *m_params;

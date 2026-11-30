@@ -46,10 +46,6 @@ static std::vector<std::string> pod_split_words(const std::string &line) {
     return words;
 }
 
-static int pod_count_words(const std::string &line) {
-    return (int)pod_split_words(line).size();
-}
-
 // constructor
 EAPOD::EAPOD(const std::string &pod_file, const std::string &coeff_file) :
     elemindex(nullptr), Phi(nullptr), Lambda(nullptr), coeff(nullptr),

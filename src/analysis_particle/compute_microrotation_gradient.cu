@@ -157,7 +157,7 @@ namespace exaStamp
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED , DocString{"Simulation domain"} );
     ADD_SLOT( PositionLongTermBackup    , backup_r_lt     , INPUT        , REQUIRED , DocString{"Reference configuration position/xform backup (see backup_r_lt), used here only for its m_xform"} );
     ADD_SLOT( double                    , rcut            , INPUT        , REQUIRED , DocString{"Cutoff distance, in the reference configuration, for the neighbors contributing to the local microrotation gradient"} );
-    ADD_SLOT( DoubleVector               , weight_function , INPUT        , DoubleVector{ {1.0} } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n, applied to the reference-frame neighbor distance"} );
+    ADD_SLOT( DoubleVector               , weight_function , INPUT        , DoubleVector{ 1.0 } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n, applied to the reference-frame neighbor distance"} );
     ADD_SLOT( std::string               , microrot_field  , INPUT        , std::string("microrotation") , DocString{"Name of the input microrotation vector field (see compute_microrotation). Must have fresh ghost data -- run ghost_update_opt on it first."} );
     ADD_SLOT( std::string               , vecgrad_field   , INPUT        , std::string("vecgrad") , DocString{"Name of the resulting spatial gradient of the microrotation vector field"} );
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
