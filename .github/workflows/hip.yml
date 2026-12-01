@@ -25,7 +25,9 @@ jobs:
     # Compiling for gfx90a does not require an AMD GPU on the runner, only
     # the toolchain and an explicit CMAKE_HIP_ARCHITECTURES.
     container:
-      image: rocm/dev-ubuntu-22.04:latest
+      # pinned (not :latest, which follows AMD's newest ROCm): ROCm 7.2.4 / Ubuntu 24.04 / GCC 13,
+      # the same toolchain as Collab4exaNBody/container-recipes (gpu --backend hip)
+      image: rocm/dev-ubuntu-24.04:7.2.4
 
     steps:
     - name: Install git in container
@@ -43,16 +45,10 @@ jobs:
         apt-get update
         apt-get install -y libyaml-cpp-dev lcov mpich
 
-    # The rocm/dev-ubuntu-22.04 image ships no CMake, and apt's Ubuntu 22.04
-    # CMake (3.22) is older than onika's cmake_minimum_required (3.26).
-    - name: Install recent CMake (Kitware apt repo)
+    # The rocm/dev image ships no CMake: Ubuntu 24.04's apt CMake (3.28) is recent
+    # enough for onika's cmake_minimum_required (3.26).
+    - name: Install CMake
       run: |
-        apt-get install -y wget gpg
-        wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc \
-          | gpg --dearmor - | tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
-        echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" \
-          | tee /etc/apt/sources.list.d/kitware.list
-        apt-get update
         apt-get install -y cmake
         cmake --version
 
