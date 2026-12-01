@@ -1,0 +1,76 @@
+name: CMake CPU (reusable)
+
+# Shared CPU build + tests, called by cmake_gcc.yml and cmake_clang.yml
+# (one workflow per compiler, so that each one gets its own README badge).
+on:
+  workflow_call:
+    inputs:
+      cc:
+        description: C compiler
+        type: string
+        required: true
+      cxx:
+        description: C++ compiler
+        type: string
+        required: true
+      packages:
+        description: extra apt packages the compiler needs (e.g. clang's OpenMP runtime)
+        type: string
+        default: ""
+      exastamp_cmake_args:
+        description: extra CMake arguments for exaStamp (e.g. plugins to disable)
+        type: string
+        default: ""
+
+env:
+  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
+  BUILD_TYPE: Release
+
+jobs:
+  build:
+    # pinned (not ubuntu-latest) so that compiler versions only change on purpose
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@v4
+    - name: Install dependencies (yaml-cpp, lcov, MPI, compiler)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libyaml-cpp-dev lcov mpich ${{inputs.packages}}
+        ${{inputs.cxx}} --version
+
+    - name: Get Onika
+      # Use the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    - name: Configure Onika
+      run: cmake -B ${{github.workspace}}/onika/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install -DCMAKE_C_COMPILER=${{inputs.cc}} -DCMAKE_CXX_COMPILER=${{inputs.cxx}}
+      working-directory: ${{github.workspace}}/onika
+    - name: Build Onika
+      run: cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 8
+
+    - name: Get exaNBody
+      # Use the exaNBody branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/exaNBody.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using exaNBody branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    - name: Configure exaNBody
+      run: cmake -B ${{github.workspace}}/exaNBody/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -Donika_DIR=${{github.workspace}}/onika/install -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install -DEXANB_BUILD_CONTRIB_MD=ON -DEXANB_BUILD_MICROSTAMP=ON -DEXANB_BUILD_CONTRIB_PI=ON -DEXANB_BUILD_MICROCOSMOS=ON -DSNAP_CPU_USE_LOCKS=ON -DSNAP_FP32_MATH=OFF -DCMAKE_C_COMPILER=${{inputs.cc}} -DCMAKE_CXX_COMPILER=${{inputs.cxx}}
+      working-directory: ${{github.workspace}}/exaNBody
+    - name: Build exaNBody
+      run: cmake --build ${{github.workspace}}/exaNBody/build --target install --config ${{env.BUILD_TYPE}} -j 8
+
+    - name: Configure exaStamp
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DexaNBody_DIR=${{github.workspace}}/exaNBody/install -DCMAKE_C_COMPILER=${{inputs.cc}} -DCMAKE_CXX_COMPILER=${{inputs.cxx}} ${{inputs.exastamp_cmake_args}}
+    - name: Build exaStamp
+      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} -j 8

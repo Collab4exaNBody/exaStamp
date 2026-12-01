@@ -1,0 +1,21 @@
+name: CMake CPU Clang
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: cpu-clang-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/cmake_cpu.yml
+    with:
+      cc: clang
+      cxx: clang++
+      packages: clang libomp-dev
+      # LCHBOP does not build with clang (double -> ssize_t narrowing in lchbop_getEF.h)
+      exastamp_cmake_args: -DONIKA_BUILD_exaStampLCHBOP=OFF

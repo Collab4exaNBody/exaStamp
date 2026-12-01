@@ -2,7 +2,7 @@ name: Physics regression
 
 # Builds exaStamp with every plugin the cases need and runs data/regression_new/physics_regression (one case per
 # interatomic potential, compared to committed references): on each push to main, on every pull request, and again
-# at each push to a branch with an open pull request. cmake.yml checks the default build separately.
+# at each push to a branch with an open pull request. cmake_gcc.yml / cmake_clang.yml check the default build separately.
 on:
   push:
     branches: [ main ]
