@@ -34,7 +34,13 @@ jobs:
       run: sudo apt install mpich
   
     - name: Get Onika
-      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/onika.git   
+      # Use the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
     - name: Configure Onika
       run: cmake -B ${{github.workspace}}/onika/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install
       working-directory: ${{github.workspace}}/onika
@@ -43,7 +49,13 @@ jobs:
       run: cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 8
       
     - name: Get exaNBody
-      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/exaNBody.git
+      # Use the exaNBody branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/exaNBody.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using exaNBody branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
     - name: Configure exaNBody
       run: cmake -B ${{github.workspace}}/exaNBody/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -Donika_DIR=${{github.workspace}}/onika/install -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install -DEXANB_BUILD_CONTRIB_MD=ON -DEXANB_BUILD_MICROSTAMP=ON -DEXANB_BUILD_CONTRIB_PI=ON -DEXANB_BUILD_MICROCOSMOS=ON -DSNAP_CPU_USE_LOCKS=ON -DSNAP_FP32_MATH=OFF
       working-directory: ${{github.workspace}}/exaNBody
