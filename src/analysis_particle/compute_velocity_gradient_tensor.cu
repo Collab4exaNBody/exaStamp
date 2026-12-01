@@ -124,7 +124,7 @@ namespace exaStamp
     ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT , DocString{"Local sub-domain particles grid"} );
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED , DocString{"Simulation domain"} );
     ADD_SLOT( double                    , rcut            , INPUT        , REQUIRED , DocString{"Cutoff distance for the neighbors contributing to the local velocity gradient"} );
-    ADD_SLOT( DoubleVector              , weight_function , INPUT        , DoubleVector{ {1.0} } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n"} );
+    ADD_SLOT( DoubleVector              , weight_function , INPUT        , DoubleVector{ 1.0 } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n"} );
     ADD_SLOT( std::string               , velgrad_field   , INPUT        , std::string("velgrad") , DocString{"Name of the resulting velocity gradient tensor field"} );
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
     ADD_SLOT( double                    , rcut_max        , INPUT_OUTPUT , 0.0 , DocString{"Updated max rcut"} );

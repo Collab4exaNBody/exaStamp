@@ -124,9 +124,12 @@ namespace exaStamp {
     }
   };
   
+  // make_grid_variant_operator expects a template<class> class (the defaulted 2nd parameter is not matched by clang)
+  template<class GridT> using SumForcesTmpl = SumForces<GridT>;
+
   // === register factories ===
   ONIKA_AUTORUN_INIT(sum_forces) {
-    OperatorNodeFactory::instance()->register_factory("sum_forces", make_grid_variant_operator<SumForces>);
+    OperatorNodeFactory::instance()->register_factory("sum_forces", make_grid_variant_operator<SumForcesTmpl>);
   }
   
 }  // namespace exaDEM

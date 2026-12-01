@@ -1,0 +1,112 @@
+name: CMake CUDA
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: cuda-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
+  BUILD_TYPE: Release
+  CUDA_ARCH: 80
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Build inside an NVIDIA CUDA "devel" image so nvcc and the CUDA headers/libs
+    # (cuFFT included) are available. Compiling for a given CUDA_ARCH does not
+    # require an NVIDIA GPU on the runner.
+    container:
+      image: nvidia/cuda:13.3.0-devel-ubuntu24.04
+
+    steps:
+    - name: Install git in container
+      run: |
+        apt-get update
+        apt-get install -y git
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    # Containers run as root, so no "sudo" is needed (and it isn't installed
+    # in the nvidia/cuda image). Ubuntu 24.04 ships GCC 13 and CMake 3.28.
+    - name: Install build dependencies (compilers, CMake, yaml-cpp, lcov, MPI)
+      run: |
+        apt-get update
+        apt-get install -y build-essential cmake libyaml-cpp-dev lcov mpich zlib1g-dev
+        cmake --version
+
+    - name: Locate nvcc
+      id: nvcc
+      run: |
+        command -v nvcc
+        echo "path=$(command -v nvcc)" >> "$GITHUB_OUTPUT"
+
+    - name: Get Onika
+      # Use the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    - name: Configure Onika (CUDA enabled, target sm_${{env.CUDA_ARCH}})
+      run: |
+        cmake -B ${{github.workspace}}/onika/build-cuda \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install-cuda \
+              -DONIKA_BUILD_CUDA=ON \
+              -DCMAKE_CUDA_COMPILER=${{steps.nvcc.outputs.path}} \
+              -DCMAKE_CUDA_ARCHITECTURES=${{env.CUDA_ARCH}}
+      working-directory: ${{github.workspace}}/onika
+    - name: Build Onika
+      run: cmake --build ${{github.workspace}}/onika/build-cuda --target install --config ${{env.BUILD_TYPE}} -j 4
+
+    - name: Get exaNBody
+      # Use the exaNBody branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/exaNBody.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using exaNBody branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    - name: Configure exaNBody
+      run: |
+        cmake -B ${{github.workspace}}/exaNBody/build-cuda \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -Donika_DIR=${{github.workspace}}/onika/install-cuda \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install-cuda \
+              -DEXANB_BUILD_CONTRIB_MD=ON \
+              -DEXANB_BUILD_MICROSTAMP=ON \
+              -DEXANB_BUILD_CONTRIB_PI=ON \
+              -DEXANB_BUILD_MICROCOSMOS=ON \
+              -DSNAP_CPU_USE_LOCKS=ON \
+              -DSNAP_FP32_MATH=OFF
+      working-directory: ${{github.workspace}}/exaNBody
+    - name: Build exaNBody
+      run: cmake --build ${{github.workspace}}/exaNBody/build-cuda --target install --config ${{env.BUILD_TYPE}} -j 4
+
+    # LCHBOP is disabled: it relies on the deprecated Grid::particle_type().
+    - name: Configure exaStamp
+      run: |
+        cmake -B ${{github.workspace}}/build-cuda \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DexaNBody_DIR=${{github.workspace}}/exaNBody/install-cuda \
+              -DONIKA_BUILD_exaStampLCHBOP=OFF
+    - name: Build exaStamp
+      run: cmake --build ${{github.workspace}}/build-cuda --config ${{env.BUILD_TYPE}} -j 4
+
+    # .cu files that are not assigned the CUDA language are dropped without any error.
+    - name: Check .cu sources were compiled as CUDA
+      run: |
+        for src in eam_potential update_ghosts update_from_ghosts sum_forces force_to_accel; do
+          find ${{github.workspace}}/build-cuda -name "${src}.cu.o" | grep -q . || { echo "::error::${src}.cu was not compiled"; exit 1; }
+        done
