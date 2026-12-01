@@ -1,0 +1,137 @@
+name: CMake HIP
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: hip-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
+  BUILD_TYPE: Release
+  HIP_ARCH: gfx90a
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Build inside the ROCm dev image so the HIP/clang toolchain is available.
+    # Compiling for gfx90a does not require an AMD GPU on the runner, only
+    # the toolchain and an explicit CMAKE_HIP_ARCHITECTURES.
+    container:
+      image: rocm/dev-ubuntu-22.04:latest
+
+    steps:
+    - name: Install git in container
+      run: |
+        apt-get update
+        apt-get install -y git
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    # Containers run as root, so no "sudo" is needed (and it isn't installed
+    # in the rocm/dev-* image).
+    - name: Install build dependencies (yaml-cpp, lcov, MPI)
+      run: |
+        apt-get update
+        apt-get install -y libyaml-cpp-dev lcov mpich
+
+    # The rocm/dev-ubuntu-22.04 image ships no CMake, and apt's Ubuntu 22.04
+    # CMake (3.22) is older than onika's cmake_minimum_required (3.26).
+    - name: Install recent CMake (Kitware apt repo)
+      run: |
+        apt-get install -y wget gpg
+        wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc \
+          | gpg --dearmor - | tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
+        echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" \
+          | tee /etc/apt/sources.list.d/kitware.list
+        apt-get update
+        apt-get install -y cmake
+        cmake --version
+
+    # HIP clang does not use g++'s libstdc++ by default: it picks whatever GCC
+    # install it detects, which may be too old for C++20 headers. Pin it to the
+    # same GCC as the C++ compiler, for every configure step.
+    - name: Pin HIP clang to g++'s GCC installation
+      run: |
+        GCC_INSTALL_DIR=$(dirname $(g++ -print-libgcc-file-name))
+        test -d "${GCC_INSTALL_DIR}"
+        echo "GCC_INSTALL_DIR=${GCC_INSTALL_DIR}"
+        echo "HIP_GCC_FLAGS=--gcc-install-dir=${GCC_INSTALL_DIR}" >> $GITHUB_ENV
+
+    - name: Get Onika
+      # Use the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    - name: Configure Onika (HIP enabled, target ${{env.HIP_ARCH}})
+      run: |
+        cmake -B ${{github.workspace}}/onika/build-hip \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install-hip \
+              -DONIKA_BUILD_CUDA=ON \
+              -DONIKA_ENABLE_HIP=ON \
+              -DCMAKE_HIP_ARCHITECTURES=${{env.HIP_ARCH}} \
+              -DCMAKE_HIP_FLAGS="${HIP_GCC_FLAGS}" \
+              -DONIKA_HAS_GPU_ATOMIC_MIN_MAX_DOUBLE=ON
+      working-directory: ${{github.workspace}}/onika
+    - name: Build Onika
+      run: cmake --build ${{github.workspace}}/onika/build-hip --target install --config ${{env.BUILD_TYPE}} -j 8
+
+    - name: Get exaNBody
+      # Use the exaNBody branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/exaNBody.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using exaNBody branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
+    # ONIKA_USE_HIP=ON: onika main does not export it yet (onika hip-compilation does).
+    # Without it .cu files stay CUDA sources and are silently dropped. Harmless otherwise.
+    - name: Configure exaNBody
+      run: |
+        cmake -B ${{github.workspace}}/exaNBody/build-hip \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -Donika_DIR=${{github.workspace}}/onika/install-hip \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install-hip \
+              -DCMAKE_HIP_FLAGS="${HIP_GCC_FLAGS}" \
+              -DONIKA_USE_HIP=ON \
+              -DEXANB_BUILD_CONTRIB_MD=ON \
+              -DEXANB_BUILD_MICROSTAMP=ON \
+              -DEXANB_BUILD_CONTRIB_PI=ON \
+              -DEXANB_BUILD_MICROCOSMOS=ON \
+              -DSNAP_CPU_USE_LOCKS=ON \
+              -DSNAP_FP32_MATH=OFF
+      working-directory: ${{github.workspace}}/exaNBody
+    - name: Build exaNBody
+      run: cmake --build ${{github.workspace}}/exaNBody/build-hip --target install --config ${{env.BUILD_TYPE}} -j 8
+
+    # LCHBOP is disabled: it relies on the deprecated Grid::particle_type().
+    - name: Configure exaStamp
+      run: |
+        cmake -B ${{github.workspace}}/build-hip \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DexaNBody_DIR=${{github.workspace}}/exaNBody/install-hip \
+              -DCMAKE_HIP_FLAGS="${HIP_GCC_FLAGS}" \
+              -DONIKA_USE_HIP=ON \
+              -DONIKA_BUILD_exaStampLCHBOP=OFF
+    - name: Build exaStamp
+      run: cmake --build ${{github.workspace}}/build-hip --config ${{env.BUILD_TYPE}} -j 8
+
+    # A green build does not prove the GPU kernels were compiled: .cu files that
+    # are not assigned the HIP language are dropped without any error.
+    - name: Check .cu sources were compiled as HIP
+      run: |
+        for src in eam_potential update_ghosts update_from_ghosts sum_forces force_to_accel; do
+          find ${{github.workspace}}/build-hip -name "${src}.cu.o" | grep -q . || { echo "::error::${src}.cu was not compiled"; exit 1; }
+        done

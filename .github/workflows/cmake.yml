@@ -1,4 +1,4 @@
-name: Check CMake Installation
+name: CMake CPU
 
 on:
   push:

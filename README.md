@@ -1,6 +1,8 @@
-[![CMake](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake.yml)
+[![CPU](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake.yml)
+[![CUDA](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cuda.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cuda.yml)
+[![HIP](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/hip.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/hip.yml)
 [![Physics regression](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/physics_regression.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/physics_regression.yml)
-[![Spack](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml)
+[![Spack](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 <p align="center">
