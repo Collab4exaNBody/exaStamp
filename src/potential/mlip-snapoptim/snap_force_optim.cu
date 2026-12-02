@@ -71,6 +71,7 @@ namespace exaStamp
     SnapOptimTables tables;
     double rcut = 0.0;
     bool initialized = false;
+    bool variant_logged = false;
 
     // buffers, indexed by the grid's particle offsets (all particles) or by owned atom number
     onika::memory::CudaMMVector<PackedPosition> pos;
@@ -175,7 +176,8 @@ compute_force:
       if constexpr ( has_virial_field ) grow( st.virial , nall );
 
       auto * pec = parallel_execution_context("pack");
-      if( pec->has_gpu_context() && pec->m_cuda_ctx->has_devices() ) grid->check_cells_are_gpu_addressable();
+      const bool on_gpu = pec->has_gpu_context() && pec->m_cuda_ctx->has_devices();   // read before pec is consumed by block_parallel_for
+      if( on_gpu ) grid->check_cells_are_gpu_addressable();
 
       ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
       ParallelExecutionSpace<3> inner_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
@@ -221,11 +223,17 @@ compute_force:
 
       // force kernel variant: one direction per block on AMD GPUs by default (shared memory limits occupancy)
 #     ifdef ONIKA_HIP_VERSION
-      bool split = pec->has_gpu_context() && pec->m_cuda_ctx->has_devices();
+      bool split = on_gpu;
 #     else
       bool split = false;
 #     endif
       if( split_directions.has_value() ) split = *split_directions;
+      if( ! st.variant_logged )
+      {
+        lout << "snap_force_optim: force kernel " << ( split ? "one direction per block (split_directions: true)" : "3 directions per block (split_directions: false)" )
+             << ", " << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
+        st.variant_logged = true;
+      }
 
       // 3. + 4. per-atom kernels, one block (one wavefront) per owned atom
       onika::parallel::BlockParallelForOptions opts = {};
