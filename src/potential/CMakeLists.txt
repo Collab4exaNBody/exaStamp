@@ -71,6 +71,8 @@ add_subdirectory(mlip-snap)
 add_subdirectory(mlip-snaplegacy)
 # Spectral Neighbor Analysis Potential (external source version)
 add_subdirectory(mlip-snaplmp)
+# Spectral Neighbor Analysis Potential (staged GPU-oriented force kernel)
+add_subdirectory(mlip-snapoptim)
 # ======================================================= #
 
 # ======================================================= #

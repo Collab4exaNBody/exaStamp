@@ -1,0 +1,316 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+*/
+
+// snap_force_optim: SNAP forces (and energies, virials) with a staged, GPU-oriented formulation, after the
+// optimisation study of Gayatri et al., "Rapid Exploration of Optimization Strategies on Advanced
+// Architectures using TestSNAP and LAMMPS" (arXiv:2011.12875): adjoint refactorisation (Y = dE/dU, no Z or
+// dB storage), separate kernels per stage, cooperative computation of each level of the U recursion in block
+// shared memory, symmetry-halved Y and dU, force contraction fused with the dU recursion.
+// Same physics, inputs and outputs as snap_force_fp64 (linear SNAP, one or several species without chemflag).
+//
+// Per step:
+//   1. pack positions + species of all particles (ghosts included) into one array, zero the accumulators;
+//   2. after a neighbor list rebuild only: decode exaNBody's chunk neighbor lists into a transposed fixed-width
+//      index list (the neighbor list construction itself is untouched);
+//   3. per owned atom: Utot, then Y (bilinear form of Utot with folded coefficients), then the energy if needed;
+//   4. per owned atom: forces of all its pairs (u and du recomputed level by level), atomic scatter;
+//   5. add the accumulated forces / energies / virials into the grid fields.
+
+#include <onika/scg/operator.h>
+#include <onika/scg/operator_factory.h>
+#include <onika/scg/operator_slot.h>
+#include <onika/log.h>
+#include <onika/file_utils.h>
+#include <onika/physics/units.h>
+#include <onika/memory/allocator.h>
+#include <onika/parallel/block_parallel_for.h>
+
+#include <exanb/core/grid.h>
+#include <exanb/core/domain.h>
+#include <exanb/core/make_grid_variant_operator.h>
+#include <exanb/core/grid_fields.h>
+#include <exanb/particle_neighbors/chunk_neighbors.h>
+
+#include <md/snap/snap_params.h>
+#include <md/snap/snap_read_lammps.h>
+#include <md/snap/snap_config.h>
+#include <md/snap/sna.h>
+
+#include "snap_optim_tables.h"
+#include "snap_optim_kernels.h"
+
+#include <memory>
+#include <limits>
+
+namespace exaStamp
+{
+  using namespace exanb;
+  using namespace snap_optim;
+
+  // state shared by all snap_force_optim operators of the simulation graph (first iteration, time loop, ...)
+  struct SnapOptimState
+  {
+    SnapExt::SnapConfig config;
+    SnapInternal::SNARealT<double> * sna = nullptr; // never deleted, like snap_force_fp64's and snap_init's: SNARealT's destructor aborts
+    SnapOptimTables tables;
+    double rcut = 0.0;
+    bool initialized = false;
+
+    // buffers, indexed by the grid's particle offsets (all particles) or by owned atom number
+    onika::memory::CudaMMVector<PackedPosition> pos;
+    onika::memory::CudaMMVector<Vec3d> force;
+    onika::memory::CudaMMVector<double> energy;
+    onika::memory::CudaMMVector<Mat3d> virial;
+    onika::memory::CudaMMVector<uint32_t> nbh;
+    onika::memory::CudaMMVector<uint32_t> count;
+    onika::memory::CudaMMVector<unsigned int> overflow;
+    onika::memory::CudaMMVector<uint32_t> owned;
+    onika::memory::CudaMMVector<double> y_r;     // Y in RealT: viewed as float by the fp32 variant
+    onika::memory::CudaMMVector<double> y_i;
+    onika::memory::CudaMMVector<uint32_t> pair_j;
+    onika::memory::CudaMMVector<uint32_t> npair;
+
+    uint64_t build_id = std::numeric_limits<uint64_t>::max();
+    const void * chunk_neighbors = nullptr;
+    size_t ncells = 0;
+    size_t stride = 0;
+    unsigned int width = 0;
+  };
+  struct SnapOptimCache
+  {
+    std::shared_ptr<SnapOptimState> m_state;
+  };
+
+  template<class T> static inline void grow( onika::memory::CudaMMVector<T>& v , size_t n ) { if( v.size() < n ) v.resize( n + n / 16 ); }
+
+  template<
+      class GridT
+    , class RealT = double
+    , class EpFieldT = unused_field_id_t
+    , class VirialFieldT = unused_field_id_t
+    , class = AssertGridHasFields< GridT, field::_fx ,field::_fy ,field::_fz, field::_type >
+    >
+  class SnapForceOptim : public OperatorNode
+  {
+    ADD_SLOT( md::SnapParms         , parameters        , INPUT , REQUIRED , DocString{"SNAP parameter and coefficient files: { param: <file>, coef: <file> }"} );
+    ADD_SLOT( bool                  , conv_coef_units   , INPUT , false , DocString{"Coefficients are given in internal energy units (no eV conversion)"} );
+    ADD_SLOT( double                , rcut_max          , INPUT_OUTPUT , 0.0 );
+    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
+    ADD_SLOT( bool                  , trigger_thermo_state, INPUT , OPTIONAL );
+    ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT );
+    ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
+    ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
+
+    static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
+    static inline constexpr bool has_virial_field = GridHasField<GridT,VirialFieldT>::value;
+
+  public:
+
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+SNAP forces, energies and virials, staged GPU-oriented implementation (same parameters, inputs and results as
+snap_force_fp64). snap_force_optim_fp32 computes the U/Y recursions and contractions in single precision
+(geometry and force accumulation in double), like snap_force_fp32. Supported: linear SNAP (quadraticflag 0), 2J = 2, 4, 6 or 8, one or several species without
+chemflag, no inner switching function. Forces on ghost particles are accumulated (symmetric scheme): use it
+with config_update_symmetric_forces.msp, like snap_force_fp64.
+
+Usage example:
+
+compute_force:
+  - zbl_multi_force
+  - snap_force_optim:
+      parameters: { param: "W.snapparam", coef: "W.snapcoeff" }
+)EOF";
+    }
+
+    inline void execute () override final
+    {
+      using onika::parallel::block_parallel_for;
+      using onika::parallel::ParallelExecutionSpace;
+      if( snap_optim_cache->m_state == nullptr ) snap_optim_cache->m_state = std::make_shared<SnapOptimState>();
+      SnapOptimState & st = * snap_optim_cache->m_state;
+      if( ! st.initialized ) initialize( st );
+
+      *rcut_max = std::max( *rcut_max , st.rcut );
+      const size_t ncells = grid->number_of_cells();
+      if( ncells == 0 ) return;
+      assert( chunk_neighbors->number_of_cells() == ncells );
+
+      const bool rebuild = ( chunk_neighbors->m_build_id != st.build_id ) || ( ncells != st.ncells )
+                        || ( st.chunk_neighbors != static_cast<const void*>( chunk_neighbors.operator->() ) );
+      if( rebuild ) grid->rebuild_particle_offsets();
+      const size_t nall = grid->number_of_particles();
+      const size_t * offset = grid->cell_particle_offset_data();
+      const IJK dims = grid->dimension();
+      const ssize_t gl = grid->ghost_layers();
+      auto cells = grid->cells();
+      using CellsT = decltype(cells);
+
+      bool eflag = false;
+      if constexpr ( has_energy_field ) { if( trigger_thermo_state.has_value() ) eflag = *trigger_thermo_state; }
+
+      grow( st.pos , nall );
+      grow( st.force , nall );
+      if( eflag ) grow( st.energy , nall );
+      if constexpr ( has_virial_field ) grow( st.virial , nall );
+
+      auto * pec = parallel_execution_context("pack");
+      if( pec->has_gpu_context() && pec->m_cuda_ctx->has_devices() ) grid->check_cells_are_gpu_addressable();
+
+      ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
+      ParallelExecutionSpace<3> inner_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
+
+      // 1. positions + species, zeroed accumulators
+      block_parallel_for( all_cells, SnapOptimPackFunctor<CellsT,Mat3d>{ cells, offset, dims, st.pos.data(), st.force.data()
+                                                                      , eflag ? st.energy.data() : nullptr
+                                                                      , has_virial_field ? st.virial.data() : nullptr }, pec );
+
+      // 2. neighbor index list and owned atom list, after a neighbor list rebuild
+      if( rebuild )
+      {
+        st.width = chunk_neighbors->m_max_neighbors;
+        if( st.width > 256 ) fatal_error() << "snap_force_optim: "<<st.width<<" neighbors max, at most 256 supported" << std::endl;
+        st.stride = nall;
+        grow( st.nbh , st.stride * size_t(st.width) );
+        grow( st.count , st.stride );
+        grow( st.overflow , 1 );
+        st.overflow[0] = 0;
+        block_parallel_for( inner_cells, SnapOptimEllBuildFunctor<CellsT>{ cells, offset, chunk_neighbors->m_cell_stream.data(), dims
+                                                                        , st.nbh.data(), st.count.data(), st.stride, st.width, st.overflow.data() }
+                          , parallel_execution_context("nbh_build") );
+        if( st.overflow[0] != 0 ) fatal_error() << "snap_force_optim: "<<st.overflow[0]<<" particles have more than "<<st.width<<" neighbors" << std::endl;
+
+        st.owned.clear();
+        for(ssize_t k=gl;k<dims.k-gl;k++) for(ssize_t j=gl;j<dims.j-gl;j++) for(ssize_t i=gl;i<dims.i-gl;i++)
+        {
+          const size_t cell = grid_ijk_to_index( dims , IJK{i,j,k} );
+          const size_t n = cells[cell].size();
+          for(size_t p=0;p<n;p++) st.owned.push_back( offset[cell] + p );
+        }
+        st.build_id = chunk_neighbors->m_build_id;
+        st.chunk_neighbors = chunk_neighbors.operator->();
+        st.ncells = ncells;
+        ldbg << "snap_force_optim: neighbor index list rebuilt, "<<st.owned.size()<<" owned atoms, "<<nall<<" particles x "<<st.width<<" neighbors max" << std::endl;
+      }
+      const size_t nowned = st.owned.size();
+      if( nowned == 0 ) return;
+
+      const double conv = ( ! *conv_coef_units ) ? ONIKA_CONST_QUANTITY( 1. * eV ).convert() : 1.0;
+      const bool xform = ! domain->xform_is_identity();
+      const LinearXForm lx = xform ? LinearXForm{ domain->xform() } : LinearXForm{};
+
+      // 3. + 4. per-atom kernels, one block (one wavefront) per owned atom
+      onika::parallel::BlockParallelForOptions opts = {};
+      opts.max_block_size = 64;
+      ParallelExecutionSpace<1> atoms = { {0} , {ssize_t(nowned)} };
+      auto run_kernels = [&]( auto twoj_c , auto xform_c )
+      {
+        constexpr int TwoJ = decltype(twoj_c)::value;
+        constexpr bool HasXForm = decltype(xform_c)::value;
+        constexpr int NH = half_size(TwoJ);
+        grow( st.y_r , nowned * NH );
+        grow( st.y_i , nowned * NH );
+        grow( st.pair_j , nowned * st.width );
+        grow( st.npair , nowned );
+        RealT * y_r = reinterpret_cast<RealT*>( st.y_r.data() );
+        RealT * y_i = reinterpret_cast<RealT*>( st.y_i.data() );
+        block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+                                                                      , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
+                                                                      , st.pair_j.data(), st.npair.data(), st.width }
+                          , parallel_execution_context("ui_yi"), opts );
+        using ForceFunctor = SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field>;
+        ParallelExecutionSpace<1> pairs = { {0} , {ssize_t(nowned * ForceFunctor::groups(st.width))} };
+        block_parallel_for( pairs, ForceFunctor{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
+                                                                      , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
+                          , parallel_execution_context("force"), opts );
+      };
+      auto dispatch_xform = [&]( auto twoj_c )
+      {
+        if( xform ) run_kernels( twoj_c , std::true_type{} );
+        else        run_kernels( twoj_c , std::false_type{} );
+      };
+      switch( st.tables.twoj )
+      {
+        case 2: dispatch_xform( std::integral_constant<int,2>{} ); break;
+        case 4: dispatch_xform( std::integral_constant<int,4>{} ); break;
+        case 6: dispatch_xform( std::integral_constant<int,6>{} ); break;
+        case 8: dispatch_xform( std::integral_constant<int,8>{} ); break;
+        default: fatal_error() << "snap_force_optim: twojmax="<<st.tables.twoj<<" not supported (2, 4, 6, 8), use snap_force_fp64" << std::endl;
+      }
+
+      // 5. accumulated forces, energies, virials into the grid
+      block_parallel_for( all_cells, SnapOptimUnpackFunctor<CellsT,EpFieldT,VirialFieldT,has_energy_field,has_virial_field>{ cells, offset, dims, st.force.data()
+                                                                      , eflag ? st.energy.data() : nullptr , has_virial_field ? st.virial.data() : nullptr }
+                        , parallel_execution_context("unpack") );
+    }
+
+  private:
+
+    inline void initialize( SnapOptimState & st )
+    {
+      const std::string param_file = onika::data_file_path( parameters->lammps_param );
+      const std::string coef_file = onika::data_file_path( parameters->lammps_coef );
+      ldbg << "snap_force_optim: read "<<param_file<<" and "<<coef_file<<std::endl;
+      SnapExt::snap_read_lammps( param_file, coef_file, st.config, *conv_coef_units );
+      const auto & cfg = st.config;
+
+      if( cfg.quadraticflag() ) fatal_error() << "snap_force_optim: quadraticflag is not supported, use snap_force_fp64" << std::endl;
+      if( cfg.chemflag() ) fatal_error() << "snap_force_optim: chemflag is not supported, use snap_force_fp64" << std::endl;
+      if( cfg.switchinnerflag() ) fatal_error() << "snap_force_optim: switchinnerflag is not supported, use snap_force_fp64" << std::endl;
+
+      st.sna = new SnapInternal::SNARealT<double>( new SnapInternal::Memory()
+                 , cfg.rfac0(), cfg.twojmax(), cfg.rmin0(), cfg.switchflag(), cfg.bzeroflag(), cfg.chemflag()
+                 , cfg.bnormflag(), cfg.wselfallflag(), cfg.nelements(), cfg.switchinnerflag() );
+      st.sna->init();
+
+      std::vector< std::vector<double> > coefs;
+      std::vector<double> rad, weight;
+      double max_rad = 0.0;
+      for( const auto & mat : cfg.materials() )
+      {
+        if( int(mat.number_of_coefficients()) != st.sna->ncoeff + 1 )
+          fatal_error() << "snap_force_optim: species "<<mat.name()<<" has "<<mat.number_of_coefficients()<<" coefficients, expected "<<st.sna->ncoeff+1<<std::endl;
+        coefs.emplace_back();
+        for(size_t c=0;c<mat.number_of_coefficients();c++) coefs.back().push_back( mat.coefficient(c) );
+        rad.push_back( mat.radelem() );
+        weight.push_back( mat.weight() );
+        max_rad = std::max( max_rad , double(mat.radelem()) );
+      }
+      // the pair cutoff is (radelem_i + radelem_j) * rcutfac
+      st.rcut = cfg.rcutfac() * 2.0 * max_rad;
+      st.tables.build( *st.sna, coefs, rad, weight, cfg.rcutfac() );
+      ldbg << "snap_force_optim: 2J="<<st.tables.twoj<<", "<<coefs.size()<<" species, rcut="<<st.rcut
+           <<", Y program: "<<st.tables.view.n_yterms<<" terms in "<<st.tables.view.n_ychunks<<" chunks ("
+           <<half_size(st.tables.twoj)<<" half elements, "<<utot_size(st.tables.twoj)<<" U elements)" << std::endl;
+      st.initialized = true;
+    }
+  };
+
+  template<class GridT> using SnapForceOptimFP64Tmpl = SnapForceOptim<GridT,double,field::_ep,field::_virial>;
+  template<class GridT> using SnapForceOptimFP32Tmpl = SnapForceOptim<GridT,float ,field::_ep,field::_virial>;
+
+  // === register factories ===
+  ONIKA_AUTORUN_INIT(snap_force_optim)
+  {
+    OperatorNodeFactory::instance()->register_factory( "snap_force_optim"      , make_grid_variant_operator< SnapForceOptimFP64Tmpl > );
+    OperatorNodeFactory::instance()->register_factory( "snap_force_optim_fp32" , make_grid_variant_operator< SnapForceOptimFP32Tmpl > );
+  }
+
+}
