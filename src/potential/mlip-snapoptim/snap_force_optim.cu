@@ -97,6 +97,8 @@ namespace exaStamp
     std::shared_ptr<SnapOptimState> m_state;
   };
 
+  template<class T> struct TypeTag { using type = T; };
+
   template<class T> static inline void grow( onika::memory::CudaMMVector<T>& v , size_t n ) { if( v.size() < n ) v.resize( n + n / 16 ); }
 
   template<
@@ -116,6 +118,7 @@ namespace exaStamp
     ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT );
     ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
+    ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: true on AMD GPUs (HIP build), false otherwise"} );
 
     static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
     static inline constexpr bool has_virial_field = GridHasField<GridT,VirialFieldT>::value;
@@ -216,6 +219,14 @@ compute_force:
       const bool xform = ! domain->xform_is_identity();
       const LinearXForm lx = xform ? LinearXForm{ domain->xform() } : LinearXForm{};
 
+      // force kernel variant: one direction per block on AMD GPUs by default (shared memory limits occupancy)
+#     ifdef ONIKA_HIP_VERSION
+      bool split = pec->has_gpu_context() && pec->m_cuda_ctx->has_devices();
+#     else
+      bool split = false;
+#     endif
+      if( split_directions.has_value() ) split = *split_directions;
+
       // 3. + 4. per-atom kernels, one block (one wavefront) per owned atom
       onika::parallel::BlockParallelForOptions opts = {};
       opts.max_block_size = 64;
@@ -235,11 +246,16 @@ compute_force:
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
                                                                       , st.pair_j.data(), st.npair.data(), st.width }
                           , parallel_execution_context("ui_yi"), opts );
-        using ForceFunctor = SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field>;
-        ParallelExecutionSpace<1> pairs = { {0} , {ssize_t(nowned * ForceFunctor::groups(st.width))} };
-        block_parallel_for( pairs, ForceFunctor{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
+        auto run_force = [&]( auto functor_c )
+        {
+          using ForceFunctor = typename decltype(functor_c)::type;
+          ParallelExecutionSpace<1> pairs = { {0} , {ssize_t(nowned * ForceFunctor::blocks_per_atom(st.width))} };
+          block_parallel_for( pairs, ForceFunctor{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
                                                                       , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
-                          , parallel_execution_context("force"), opts );
+                            , parallel_execution_context("force"), opts );
+        };
+        if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field> >{} );
+        else        run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field> >{} );
       };
       auto dispatch_xform = [&]( auto twoj_c )
       {

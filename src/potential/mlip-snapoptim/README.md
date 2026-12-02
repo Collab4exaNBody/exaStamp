@@ -30,6 +30,7 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | U recursion in shared memory, threads over the elements of a level | same, G = 2 (fp64) or 4 (fp32) neighbors per block, threads over neighbors x elements |
 | u_j symmetry halves memory | levels stored and computed on half elements only; the other elements are read through precomputed source recipes (`snap_optim_tables.h`): no division, no branch in the inner loops |
 | dU recomputed and fused with the force contraction | same, one block per (atom, group of G neighbors), contraction as each element is computed |
+| dU split per direction (occupancy) | option `split_directions` (default: true in HIP builds, false otherwise): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -51,6 +52,15 @@ the fp64 ones (`snap_force_fp32`: 2e-7).
 This laptop GPU has 1/64-rate fp64 (both versions are flop-bound there in fp64) and caches register spills in L1,
 which favours the reference's fully unrolled per-atom code. The target is MI250X fp64, where the reference is
 spill-bound (93% of its memory instructions, see Latest_results_adastra/roofline): to be measured.
+
+## MI250X (Adastra, fp64, one GCD, 2026-12-02, fused force kernel)
+
+Identical results to `snap_force_fp64` after 200 steps. Kernel time per step: 64K atoms 128.8 ms vs 193.1 (x1.50),
+1M atoms x2.00, 500 atoms x26 (the reference's ~43 ms fixed cost is gone); throughput flat at 0.50 Matom-step/s
+from 16K atoms. LAMMPS (Frontier GCD, 64K): 55.8 ms, so 0.43x LAMMPS (reference: 0.29x). Split (rocprofv3,
+64K): forces 84.4 ms, U+Y 49.0 ms. The force kernel runs at ~1% of the fp64 peak: its ~14 KB of shared memory
+allow 4 one-wavefront blocks per compute unit, hence the per-direction split (to be measured: benchmark cases
+`snap_optim` and `snap_optim_fused`). On an NVIDIA GPU the split is 1.9x slower (occupancy not limited there).
 
 ## Next optimisations
 

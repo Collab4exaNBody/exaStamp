@@ -430,12 +430,14 @@ namespace exaStamp
     };
 
     // ---------------------------------------------------------------------------------------------------------
-    // per step, per (owned atom i, group of G neighbors j inside the cutoff) (block):
-    //   dE_i/dr_j = 2 sum_h w_h Re( dU_h(r_ij) conj(Y_h) ),  dU = d(sfac*w*u)/dr,
-    // u and its 3 derivatives computed level by level on half elements in shared memory (threads over pairs x
-    // elements), contracted with Y as soon as computed, then reduced per pair.
-    // f_i += fij, f_j -= fij (atomic, j may be a ghost: its force is sent back by the ghost update),
-    // virial_i -= fij x r_ij.
+    // per step, per (owned atom i, group of G neighbors j inside the cutoff, direction d) (block):
+    //   (dE_i/dr_j)_d = 2 sum_h w_h Re( dU_h,d(r_ij) conj(Y_h) ),  dU_d = d(sfac*w*u)/dr_d,
+    // u and its derivative along d computed level by level on half elements in shared memory (threads over
+    // pairs x elements), contracted with Y as soon as computed, then reduced per pair. One direction per block
+    // (u is recomputed for each): a third of the shared memory of the 3 derivatives together, hence a higher
+    // occupancy, and 3 times as many blocks.
+    // f_i,d += fij_d, f_j,d -= fij_d (atomic, j may be a ghost: its force is sent back by the ghost update),
+    // virial_i row d -= fij_d r_ij.
     template<class RealT, int TwoJ, bool HasXForm, bool HasVirial>
     struct SnapOptimForceFunctor
     {
@@ -444,7 +446,6 @@ namespace exaStamp
       static inline constexpr int NLevHalf = half_count(TwoJ);
       static inline constexpr int G = PairsPerBlock<RealT>::value;
       static inline constexpr int BlockMax = 64;
-      static inline constexpr int LanesMax = BlockMax;
 
       SnapOptimTablesView m_t;
       const uint32_t * m_owned = nullptr;
@@ -459,7 +460,159 @@ namespace exaStamp
       Mat3d * m_virial = nullptr;    // [global particle index], null without virial field
       double m_force_scale = 1.0;
 
+      // number of blocks per owned atom: groups of G neighbors x 3 directions
       ONIKA_HOST_DEVICE_FUNC static inline constexpr unsigned int groups( unsigned int width ) { return ( width + G - 1 ) / G; }
+      ONIKA_HOST_DEVICE_FUNC static inline constexpr unsigned int blocks_per_atom( unsigned int width ) { return 3 * groups( width ); }
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t b ) const
+      {
+        const int dir = int( size_t(b) % 3 );
+        const size_t bq = size_t(b) / 3;
+        const unsigned int ngroups = groups( m_pair_width );
+        const size_t k = bq / ngroups;
+        const int first = int( bq % ngroups ) * G;
+        const int npair = m_npair[k];
+        if( first >= npair ) return; // uniform in the block
+        const int nq = ( npair - first < G ) ? ( npair - first ) : G;
+
+        const int tid = ONIKA_CU_THREAD_IDX;
+        const int bs = ONIKA_CU_BLOCK_SIZE;
+        const PairThreadMap map( tid, bs, G );
+
+        ONIKA_CU_BLOCK_SHARED RealT s_u_r[G][2][NLevHalf];
+        ONIKA_CU_BLOCK_SHARED RealT s_u_i[G][2][NLevHalf];
+        ONIKA_CU_BLOCK_SHARED RealT s_du_r[G][2][NLevHalf];
+        ONIKA_CU_BLOCK_SHARED RealT s_du_i[G][2][NLevHalf];
+        ONIKA_CU_BLOCK_SHARED RealT s_pd[G][11];   // a_r a_i b_r b_i da_r da_i db_r db_i ux sfac*w dsfac*w (direction dir)
+        ONIKA_CU_BLOCK_SHARED double s_dr[G][3];
+        ONIKA_CU_BLOCK_SHARED uint32_t s_j[G];
+        ONIKA_CU_BLOCK_SHARED RealT s_f[G][BlockMax];
+
+        const size_t i = m_owned[k];
+        const RealT * __restrict__ y_r = m_y_r + k * NH;
+        const RealT * __restrict__ y_i = m_y_i + k * NH;
+
+        // pair geometry and derivatives of a, b along dir (double), level 0
+        for(int q=tid; q<nq; q+=bs)
+        {
+          const PackedPosition pi = m_pos[i];
+          const int itype = int( pi.type );
+          const uint32_t jg = m_pair_j[ k * m_pair_width + first + q ];
+          const PackedPosition pj = m_pos[jg];
+          PairGeometry g; double rcut;
+          pair_geometry<HasXForm>( m_t, pi, itype, pj, m_xform, g, rcut );
+          const double r = g.r , rsq = r*r;
+          const double rscale0 = m_t.rfac0 * M_PI / ( rcut - m_t.rmin0 );
+          const double theta0 = ( r - m_t.rmin0 ) * rscale0;
+          const double z0 = r * cos(theta0) / sin(theta0);
+          const double dz0dr = z0 / r - ( r * rscale0 ) * ( rsq + z0*z0 ) / rsq;
+          const double r0inv = 1.0 / sqrt( r*r + z0*z0 );
+          const double dr0invdr = - r0inv * r0inv * r0inv * ( r + z0 * dz0dr );
+          const double c[3] = { g.dx , g.dy , g.dz };
+          const double ux = c[dir] / r;
+          const double dr0inv = dr0invdr * ux;
+          double da_r = dz0dr * ux * r0inv + z0 * dr0inv;
+          double da_i = - g.dz * dr0inv;
+          double db_r = g.dy * dr0inv;
+          double db_i = - g.dx * dr0inv;
+          if( dir == 2 ) da_i += - r0inv;
+          if( dir == 0 ) db_i += - r0inv;
+          if( dir == 1 ) db_r += r0inv;
+          s_pd[q][0] = g.a_r; s_pd[q][1] = g.a_i; s_pd[q][2] = g.b_r; s_pd[q][3] = g.b_i;
+          s_pd[q][4] = da_r; s_pd[q][5] = da_i; s_pd[q][6] = db_r; s_pd[q][7] = db_i; s_pd[q][8] = ux;
+          s_pd[q][9] = g.sfac_w;
+          s_pd[q][10] = m_t.species_weight[ int(pj.type) ] * switching_derivative( r, rcut, m_t.rmin0, m_t.switch_flag );
+          s_dr[q][0] = g.dx; s_dr[q][1] = g.dy; s_dr[q][2] = g.dz;
+          s_j[q] = jg;
+          s_u_r[q][0][0] = RealT(1); s_u_i[q][0][0] = RealT(0);
+          s_du_r[q][0][0] = RealT(0); s_du_i[q][0][0] = RealT(0);
+        }
+        for(int q=map.q0; q<nq; q+=map.qstep) s_f[q][map.lane] = RealT(0);
+        ONIKA_CU_BLOCK_SYNC();
+
+        // level 0: half element (0,0), u = 1, du = 0 (centre: weight 1, real part only)
+        if( map.lane == 0 ) for(int q=map.q0; q<nq; q+=map.qstep) s_f[q][0] += s_pd[q][10] * s_pd[q][8] * y_r[0];
+
+        for(int j=1;j<NLev;j++)
+        {
+          const int pv = (j-1)&1 , cu = j&1;
+          const int hoff = half_offset(j) , nhalf = half_count(j);
+          for(int q=map.q0; q<nq; q+=map.qstep)
+          {
+            const RealT a_r = s_pd[q][0] , a_i = s_pd[q][1] , b_r = s_pd[q][2] , b_i = s_pd[q][3];
+            const RealT da_r = s_pd[q][4] , da_i = s_pd[q][5] , db_r = s_pd[q][6] , db_i = s_pd[q][7] , ux = s_pd[q][8];
+            const RealT sfac_w = s_pd[q][9] , dsfac_w = s_pd[q][10];
+            RealT fq = RealT(0);
+            for(int e=map.lane; e<nhalf; e+=map.lanes)
+            {
+              const int h = hoff + e;
+              const ElementRecipe<RealT> rcp( m_t, h );
+              RealT Ar, Ai, Br, Bi, dAr, dAi, dBr, dBi;
+              rcp.sources( s_u_r[q][pv], s_u_i[q][pv], Ar, Ai, Br, Bi );
+              rcp.sources( s_du_r[q][pv], s_du_i[q][pv], dAr, dAi, dBr, dBi );
+              const RealT vr = cj_mul_r( a_r, a_i, Ar, Ai ) + cj_mul_r( b_r, b_i, Br, Bi );
+              const RealT vi = cj_mul_i( a_r, a_i, Ar, Ai ) + cj_mul_i( b_r, b_i, Br, Bi );
+              const RealT dvr = cj_mul_r( da_r, da_i, Ar, Ai ) + cj_mul_r( a_r, a_i, dAr, dAi ) + cj_mul_r( db_r, db_i, Br, Bi ) + cj_mul_r( b_r, b_i, dBr, dBi );
+              const RealT dvi = cj_mul_i( da_r, da_i, Ar, Ai ) + cj_mul_i( a_r, a_i, dAr, dAi ) + cj_mul_i( db_r, db_i, Br, Bi ) + cj_mul_i( b_r, b_i, dBr, dBi );
+              s_u_r[q][cu][e] = vr; s_u_i[q][cu][e] = vi;
+              s_du_r[q][cu][e] = dvr; s_du_i[q][cu][e] = dvi;
+              const RealT wr = m_t.contr_w_r_as<RealT>()[h] , wi = m_t.contr_w_i_as<RealT>()[h];
+              fq += ( dsfac_w * vr * ux + sfac_w * dvr ) * ( wr * y_r[h] ) + ( dsfac_w * vi * ux + sfac_w * dvi ) * ( wi * y_i[h] );
+            }
+            s_f[q][map.lane] += fq;
+          }
+          ONIKA_CU_BLOCK_SYNC();
+        }
+
+        // per pair: reduce over the lanes, scatter the component dir
+        for(int q=tid; q<nq; q+=bs)
+        {
+          double fij = 0.0;
+          const int lanes = ( bs >= G ) ? bs / G : 1;
+          for(int l=0;l<lanes;l++) fij += double( s_f[q][l] );
+          fij *= m_force_scale;
+          const uint32_t jg = s_j[q];
+          ONIKA_CU_ATOMIC_ADD( ( & m_force[i].x )[dir] , fij );
+          ONIKA_CU_ATOMIC_ADD( ( & m_force[jg].x )[dir] , -fij );
+          if constexpr ( HasVirial )
+          {
+            if( m_virial != nullptr )
+            {
+              double * vrow = ( & m_virial[i].m11 ) + 3 * dir;   // Mat3d: m11 m12 m13 m21 ... row-major
+              for(int c=0;c<3;c++) ONIKA_CU_ATOMIC_ADD( vrow[c] , -fij * s_dr[q][c] );
+            }
+          }
+        }
+      }
+    };
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Same as SnapOptimForceFunctor, the 3 directions together in one block: u computed once, 3 times the shared
+    // memory for the derivatives. Faster where occupancy is not limited by shared memory (CPU, NVIDIA GPUs).
+    template<class RealT, int TwoJ, bool HasXForm, bool HasVirial>
+    struct SnapOptimForceFusedFunctor
+    {
+      static inline constexpr int NLev = TwoJ + 1;
+      static inline constexpr int NH = half_size(TwoJ);
+      static inline constexpr int NLevHalf = half_count(TwoJ);
+      static inline constexpr int G = PairsPerBlock<RealT>::value;
+      static inline constexpr int BlockMax = 64;
+
+      SnapOptimTablesView m_t;
+      const uint32_t * m_owned = nullptr;
+      const PackedPosition * m_pos = nullptr;
+      const uint32_t * m_pair_j = nullptr;
+      const uint32_t * m_npair = nullptr;
+      unsigned int m_pair_width = 0;
+      LinearXForm m_xform = {};
+      const RealT * m_y_r = nullptr;
+      const RealT * m_y_i = nullptr;
+      Vec3d * m_force = nullptr;
+      Mat3d * m_virial = nullptr;
+      double m_force_scale = 1.0;
+
+      ONIKA_HOST_DEVICE_FUNC static inline constexpr unsigned int groups( unsigned int width ) { return ( width + G - 1 ) / G; }
+      ONIKA_HOST_DEVICE_FUNC static inline constexpr unsigned int blocks_per_atom( unsigned int width ) { return groups( width ); }
 
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t b ) const
       {
@@ -478,17 +631,15 @@ namespace exaStamp
         ONIKA_CU_BLOCK_SHARED RealT s_u_i[G][2][NLevHalf];
         ONIKA_CU_BLOCK_SHARED RealT s_du_r[G][2][3][NLevHalf];
         ONIKA_CU_BLOCK_SHARED RealT s_du_i[G][2][3][NLevHalf];
-        ONIKA_CU_BLOCK_SHARED RealT s_pd[G][20];   // a(2) b(2) da(6) db(6) ux(3) ... see below
-        ONIKA_CU_BLOCK_SHARED RealT s_sf[G][2];    // sfac*w, dsfac*w
+        ONIKA_CU_BLOCK_SHARED RealT s_pd[G][21];   // a(2) b(2) da_r(3) da_i(3) db_r(3) db_i(3) ux(3) sfac*w dsfac*w
         ONIKA_CU_BLOCK_SHARED double s_dr[G][3];
         ONIKA_CU_BLOCK_SHARED uint32_t s_j[G];
-        ONIKA_CU_BLOCK_SHARED RealT s_f[G][3][LanesMax];
+        ONIKA_CU_BLOCK_SHARED RealT s_f[G][3][BlockMax];
 
         const size_t i = m_owned[k];
         const RealT * __restrict__ y_r = m_y_r + k * NH;
         const RealT * __restrict__ y_i = m_y_i + k * NH;
 
-        // pair geometry and derivatives of a, b w.r.t. r_ij (double), level 0
         for(int q=tid; q<nq; q+=bs)
         {
           const PackedPosition pi = m_pos[i];
@@ -518,12 +669,9 @@ namespace exaStamp
           db_i[0] += - r0inv;
           db_r[1] += r0inv;
           s_pd[q][0] = g.a_r; s_pd[q][1] = g.a_i; s_pd[q][2] = g.b_r; s_pd[q][3] = g.b_i;
-          for(int d=0;d<3;d++)
-          {
-            s_pd[q][4+d] = da_r[d]; s_pd[q][7+d] = da_i[d]; s_pd[q][10+d] = db_r[d]; s_pd[q][13+d] = db_i[d]; s_pd[q][16+d] = ux[d];
-          }
-          s_sf[q][0] = g.sfac_w;
-          s_sf[q][1] = m_t.species_weight[ int(pj.type) ] * switching_derivative( r, rcut, m_t.rmin0, m_t.switch_flag );
+          for(int d=0;d<3;d++) { s_pd[q][4+d] = da_r[d]; s_pd[q][7+d] = da_i[d]; s_pd[q][10+d] = db_r[d]; s_pd[q][13+d] = db_i[d]; s_pd[q][16+d] = ux[d]; }
+          s_pd[q][19] = g.sfac_w;
+          s_pd[q][20] = m_t.species_weight[ int(pj.type) ] * switching_derivative( r, rcut, m_t.rmin0, m_t.switch_flag );
           s_dr[q][0] = g.dx; s_dr[q][1] = g.dy; s_dr[q][2] = g.dz;
           s_j[q] = jg;
           s_u_r[q][0][0] = RealT(1); s_u_i[q][0][0] = RealT(0);
@@ -532,8 +680,7 @@ namespace exaStamp
         for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][map.lane] = RealT(0);
         ONIKA_CU_BLOCK_SYNC();
 
-        // level 0: half element (0,0), u = 1, du = 0 (centre: weight 1, real part only)
-        if( map.lane == 0 ) for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][0] += s_sf[q][1] * s_pd[q][16+d] * y_r[0];
+        if( map.lane == 0 ) for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][0] += s_pd[q][20] * s_pd[q][16+d] * y_r[0];
 
         for(int j=1;j<NLev;j++)
         {
@@ -542,7 +689,7 @@ namespace exaStamp
           for(int q=map.q0; q<nq; q+=map.qstep)
           {
             const RealT a_r = s_pd[q][0] , a_i = s_pd[q][1] , b_r = s_pd[q][2] , b_i = s_pd[q][3];
-            const RealT sfac_w = s_sf[q][0] , dsfac_w = s_sf[q][1];
+            const RealT sfac_w = s_pd[q][19] , dsfac_w = s_pd[q][20];
             RealT fq[3] = { RealT(0) , RealT(0) , RealT(0) };
             for(int e=map.lane; e<nhalf; e+=map.lanes)
             {
@@ -553,8 +700,7 @@ namespace exaStamp
               const RealT vr = cj_mul_r( a_r, a_i, Ar, Ai ) + cj_mul_r( b_r, b_i, Br, Bi );
               const RealT vi = cj_mul_i( a_r, a_i, Ar, Ai ) + cj_mul_i( b_r, b_i, Br, Bi );
               s_u_r[q][cu][e] = vr; s_u_i[q][cu][e] = vi;
-              const RealT wr = m_t.contr_w_r_as<RealT>()[h] , wi = m_t.contr_w_i_as<RealT>()[h];
-              const RealT yr = wr * y_r[h] , yi = wi * y_i[h];
+              const RealT yr = m_t.contr_w_r_as<RealT>()[h] * y_r[h] , yi = m_t.contr_w_i_as<RealT>()[h] * y_i[h];
               for(int d=0;d<3;d++)
               {
                 RealT dAr, dAi, dBr, dBi;
@@ -572,7 +718,6 @@ namespace exaStamp
           ONIKA_CU_BLOCK_SYNC();
         }
 
-        // per pair: reduce over the lanes, scatter
         for(int q=tid; q<nq; q+=bs)
         {
           double fij[3] = { 0.0 , 0.0 , 0.0 };
@@ -590,11 +735,8 @@ namespace exaStamp
           {
             if( m_virial != nullptr )
             {
-              const double * c = s_dr[q];
-              Mat3d & v = m_virial[i];
-              ONIKA_CU_ATOMIC_ADD( v.m11 , -fij[0]*c[0] ); ONIKA_CU_ATOMIC_ADD( v.m12 , -fij[0]*c[1] ); ONIKA_CU_ATOMIC_ADD( v.m13 , -fij[0]*c[2] );
-              ONIKA_CU_ATOMIC_ADD( v.m21 , -fij[1]*c[0] ); ONIKA_CU_ATOMIC_ADD( v.m22 , -fij[1]*c[1] ); ONIKA_CU_ATOMIC_ADD( v.m23 , -fij[1]*c[2] );
-              ONIKA_CU_ATOMIC_ADD( v.m31 , -fij[2]*c[0] ); ONIKA_CU_ATOMIC_ADD( v.m32 , -fij[2]*c[1] ); ONIKA_CU_ATOMIC_ADD( v.m33 , -fij[2]*c[2] );
+              double * v = & m_virial[i].m11;   // Mat3d: m11 m12 m13 m21 ... row-major
+              for(int d=0;d<3;d++) for(int c=0;c<3;c++) ONIKA_CU_ATOMIC_ADD( v[3*d+c] , -fij[d] * s_dr[q][c] );
             }
           }
         }
@@ -652,6 +794,7 @@ namespace onika
     template<class C> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimEllBuildFunctor<C> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUiYiFunctor<R,T,X> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X, bool V> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFunctor<R,T,X,V> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T, bool X, bool V> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFusedFunctor<R,T,X,V> > { static inline constexpr bool CudaCompatible = true; };
     template<class C, class E, class V, bool HE, bool HV> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUnpackFunctor<C,E,V,HE,HV> > { static inline constexpr bool CudaCompatible = true; };
   }
 }
