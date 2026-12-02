@@ -84,6 +84,8 @@ namespace exaStamp
     onika::memory::CudaMMVector<uint32_t> owned;
     onika::memory::CudaMMVector<double> y_r;     // Y in RealT: viewed as float by the fp32 variant
     onika::memory::CudaMMVector<double> y_i;
+    onika::memory::CudaMMVector<double> ut_r;    // Utot atom-fastest [u][k] (atom-parallel Y), in RealT
+    onika::memory::CudaMMVector<double> ut_i;
     onika::memory::CudaMMVector<uint32_t> pair_j;
     onika::memory::CudaMMVector<uint32_t> npair;
 
@@ -119,6 +121,8 @@ namespace exaStamp
     ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT );
     ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
+    ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Default: true on GPU, false on CPU"} );
+    ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 4 in fp32)"} );
     ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: true on AMD GPUs (HIP build), false otherwise"} );
 
     static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
@@ -228,10 +232,16 @@ compute_force:
       bool split = false;
 #     endif
       if( split_directions.has_value() ) split = *split_directions;
+      const bool yatom = y_atom_parallel.has_value() ? *y_atom_parallel : on_gpu;
+      const int gpairs = pairs_per_block.has_value() ? int(*pairs_per_block) : PairsPerBlock<RealT>::value;
+      if( gpairs != 2 && gpairs != 4 && gpairs != 8 ) fatal_error() << "snap_force_optim: pairs_per_block must be 2, 4 or 8" << std::endl;
+      if( gpairs != PairsPerBlock<RealT>::value && st.tables.twoj != 8 ) fatal_error() << "snap_force_optim: pairs_per_block is only selectable with twojmax = 8" << std::endl;
       if( ! st.variant_logged )
       {
-        lout << "snap_force_optim: force kernel " << ( split ? "one direction per block (split_directions: true)" : "3 directions per block (split_directions: false)" )
+        lout << "snap_force_optim: Y " << ( yatom ? "one atom per thread (y_atom_parallel: true)" : "one atom per block (y_atom_parallel: false)" )
+             << ", " << gpairs << " neighbors per block, force kernel " << ( split ? "one direction per block (split_directions: true)" : "3 directions per block (split_directions: false)" )
              << ", " << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
+        lout << "snap_force_optim: Y program "<<st.tables.view.n_yterms<<" terms, "<<st.tables.view.n_yrows<<" rows, "<<st.tables.view.n_ygroups<<" groups" << std::endl;
         st.variant_logged = true;
       }
 
@@ -239,10 +249,11 @@ compute_force:
       onika::parallel::BlockParallelForOptions opts = {};
       opts.max_block_size = 64;
       ParallelExecutionSpace<1> atoms = { {0} , {ssize_t(nowned)} };
-      auto run_kernels = [&]( auto twoj_c , auto xform_c )
+      auto run_kernels = [&]( auto twoj_c , auto xform_c , auto g_c )
       {
         constexpr int TwoJ = decltype(twoj_c)::value;
         constexpr bool HasXForm = decltype(xform_c)::value;
+        constexpr int GP = decltype(g_c)::value;
         constexpr int NH = half_size(TwoJ);
         grow( st.y_r , nowned * NH );
         grow( st.y_i , nowned * NH );
@@ -250,10 +261,27 @@ compute_force:
         grow( st.npair , nowned );
         RealT * y_r = reinterpret_cast<RealT*>( st.y_r.data() );
         RealT * y_i = reinterpret_cast<RealT*>( st.y_i.data() );
-        block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+        constexpr int NU = utot_size(TwoJ);
+        const size_t ut_stride = ( ( nowned + YAtomLanes - 1 ) / YAtomLanes ) * YAtomLanes;
+        RealT * ut_r = nullptr , * ut_i = nullptr;
+        if( yatom )
+        {
+          grow( st.ut_r , NU * ut_stride );
+          grow( st.ut_i , NU * ut_stride );
+          ut_r = reinterpret_cast<RealT*>( st.ut_r.data() );
+          ut_i = reinterpret_cast<RealT*>( st.ut_i.data() );
+        }
+        block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm,GP>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
-                                                                      , st.pair_j.data(), st.npair.data(), st.width }
-                          , parallel_execution_context("ui_yi"), opts );
+                                                                      , st.pair_j.data(), st.npair.data(), st.width, ut_r, ut_i, ut_stride }
+                          , parallel_execution_context( yatom ? "ui" : "ui_yi" ), opts );
+        if( yatom )
+        {
+          ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( ut_stride / YAtomLanes ) * st.tables.view.n_ygroups )} };
+          block_parallel_for( yblocks, SnapOptimYAtomFunctor<RealT,TwoJ>{ st.tables.view, st.owned.data(), st.pos.data(), ut_r, ut_i, ut_stride, nowned
+                                                                      , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
+                            , parallel_execution_context("yi"), opts );
+        }
         auto run_force = [&]( auto functor_c )
         {
           using ForceFunctor = typename decltype(functor_c)::type;
@@ -262,13 +290,24 @@ compute_force:
                                                                       , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
                             , parallel_execution_context("force"), opts );
         };
-        if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field> >{} );
-        else        run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field> >{} );
+        if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
+        else        run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
+      };
+      auto dispatch_g = [&]( auto twoj_c , auto xform_c )
+      {
+        constexpr int G0 = PairsPerBlock<RealT>::value;
+        if constexpr ( decltype(twoj_c)::value == 8 )
+        {
+          if( gpairs == 2 ) { run_kernels( twoj_c , xform_c , std::integral_constant<int,2>{} ); return; }
+          if( gpairs == 4 ) { run_kernels( twoj_c , xform_c , std::integral_constant<int,4>{} ); return; }
+          if( gpairs == 8 ) { run_kernels( twoj_c , xform_c , std::integral_constant<int,8>{} ); return; }
+        }
+        run_kernels( twoj_c , xform_c , std::integral_constant<int,G0>{} );
       };
       auto dispatch_xform = [&]( auto twoj_c )
       {
-        if( xform ) run_kernels( twoj_c , std::true_type{} );
-        else        run_kernels( twoj_c , std::false_type{} );
+        if( xform ) dispatch_g( twoj_c , std::true_type{} );
+        else        dispatch_g( twoj_c , std::false_type{} );
       };
       switch( st.tables.twoj )
       {

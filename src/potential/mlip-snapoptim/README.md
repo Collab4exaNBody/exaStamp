@@ -31,6 +31,8 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | u_j symmetry halves memory | levels stored and computed on half elements only; the other elements are read through precomputed source recipes (`snap_optim_tables.h`): no division, no branch in the inner loops |
 | dU recomputed and fused with the force contraction | same, one block per (atom, group of G neighbors), contraction as each element is computed |
 | dU split per direction (occupancy) | option `split_directions` (default: true in HIP builds, false otherwise): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
+| Atom index fastest (coalescing) | option `y_atom_parallel` (default: true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
+| Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -61,6 +63,12 @@ from 16K atoms. LAMMPS (Frontier GCD, 64K): 55.8 ms, so 0.43x LAMMPS (reference:
 64K): forces 84.4 ms, U+Y 49.0 ms. The force kernel runs at ~1% of the fp64 peak: its ~14 KB of shared memory
 allow 4 one-wavefront blocks per compute unit, hence the per-direction split (to be measured: benchmark cases
 `snap_optim` and `snap_optim_fused`). On an NVIDIA GPU the split is 1.9x slower (occupancy not limited there).
+
+## Variant sweep (2026-12-02, local RTX laptop GPU, fp64, 16K atoms, ms per call)
+
+All 12 combinations of `pairs_per_block` x `split_directions` x `y_atom_parallel` give results identical to
+`snap_force_fp64`. Here: best 4 neighbors per block, fused force kernel (162 ms vs 193 with the defaults); atom-parallel
+Y ~1% faster. This GPU is fp64-throughput bound: the MI250X choice comes from `Benchmarking/exastamp_lammps_bench/snap_optim_sweep.sh`.
 
 ## Next optimisations
 

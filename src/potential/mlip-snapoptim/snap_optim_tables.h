@@ -66,6 +66,7 @@ namespace exaStamp
     ONIKA_HOST_DEVICE_FUNC inline constexpr int half_size(int twoj) { return half_offset(twoj+1); }
 
     static inline constexpr int YTermChunkSize = 32;
+    static inline constexpr int YGroupTerms = 2048;   // atom-parallel Y: about this many terms per group of half elements
 
     // read-only view passed to the kernels (plain pointers into the tables below)
     struct SnapOptimTablesView
@@ -103,6 +104,18 @@ namespace exaStamp
       template<class T> ONIKA_HOST_DEVICE_FUNC inline const T * elem_cb_i_as() const { if constexpr ( sizeof(T) == 4 ) return elem_cb_i_f; else return elem_cb_i; }
       template<class T> ONIKA_HOST_DEVICE_FUNC inline const T * contr_w_r_as() const { if constexpr ( sizeof(T) == 4 ) return contr_w_r_f; else return contr_w_r; }
       template<class T> ONIKA_HOST_DEVICE_FUNC inline const T * contr_w_i_as() const { if constexpr ( sizeof(T) == 4 ) return contr_w_i_f; else return contr_w_i; }
+      // atom-parallel Y program (lane = atom, all lanes on the same term): terms in (h,u1,u2) order
+      // terms of a half element h grouped in rows of equal u1: Y_h = sum_rows Utot[u1] * sum_terms c Utot[u2]
+      const uint16_t * __restrict__ ylin_u2 = nullptr;    // [t]
+      const double * __restrict__ ylin_coef = nullptr;    // [species * n_yterms + t]
+      const float * __restrict__ ylin_coef_f = nullptr;
+      const uint16_t * __restrict__ yrow_u1 = nullptr;    // [r]
+      const int * __restrict__ yrow_begin = nullptr;      // [r] first term of row r, [n_yrows] = n_yterms
+      const int * __restrict__ yh_begin = nullptr;        // [h] first row of half element h, [NH] = n_yrows
+      const int * __restrict__ ygroup_h = nullptr;        // [g] first half element of group g, [n_ygroups] = NH
+      template<class T> ONIKA_HOST_DEVICE_FUNC inline const T * ylin_coef_as() const { if constexpr ( sizeof(T) == 4 ) return ylin_coef_f; else return ylin_coef; }
+      int n_ygroups = 0;
+      int n_yrows = 0;
       int n_yterms = 0;
       int n_ychunks = 0;
       int n_species = 0;
@@ -126,6 +139,11 @@ namespace exaStamp
       onika::memory::CudaMMVector<double> species_energy0;
       onika::memory::CudaMMVector<int16_t> elem_src_a, elem_src_b;
       onika::memory::CudaMMVector<double> elem_ca_r, elem_ca_i, elem_cb_r, elem_cb_i, contr_w_r, contr_w_i;
+      onika::memory::CudaMMVector<uint16_t> ylin_u2, yrow_u1;
+      onika::memory::CudaMMVector<int> yrow_begin;
+      onika::memory::CudaMMVector<double> ylin_coef;
+      onika::memory::CudaMMVector<float> ylin_coef_f;
+      onika::memory::CudaMMVector<int> yh_begin, ygroup_h;
       onika::memory::CudaMMVector<float> yterm_coef_f, elem_ca_r_f, elem_ca_i_f, elem_cb_r_f, elem_cb_i_f, contr_w_r_f, contr_w_i_f;
       SnapOptimTablesView view;
 
@@ -253,6 +271,33 @@ namespace exaStamp
             for(int s=0;s<nspecies;s++) yterm_coef[ s * nslots + t ] = (*chunks[c][sl].second)[s];
           }
 
+        // atom-parallel program: the same terms in (h,u1,u2) order, term range of each half element, groups of
+        // consecutive half elements of about YGroupTerms terms (one block per group of 64 atoms x group)
+        {
+          const int nh = nhalf;
+          ylin_u2.assign( nterms , 0 );
+          ylin_coef.assign( size_t(nspecies) * nterms , 0.0 );
+          yrow_u1.clear(); yrow_begin.clear();
+          std::vector<int> hrow( nh + 1 , 0 );
+          int t = 0, cur_h = -1, cur_u1 = -1;
+          for(const auto & [key,c] : terms)
+          {
+            const auto [h,u1,u2] = key;
+            if( h != cur_h || u1 != cur_u1 ) { yrow_u1.push_back( u1 ); yrow_begin.push_back( t ); cur_h = h; cur_u1 = u1; }
+            ylin_u2[t] = u2;
+            for(int s=0;s<nspecies;s++) ylin_coef[ size_t(s) * nterms + t ] = c[s];
+            hrow[h+1] = yrow_u1.size();
+            t++;
+          }
+          yrow_begin.push_back( t );
+          for(int h=1;h<=nh;h++) if( hrow[h] < hrow[h-1] ) hrow[h] = hrow[h-1];   // half elements without terms
+          yh_begin.assign( hrow.begin() , hrow.end() );
+          ygroup_h.clear(); ygroup_h.push_back( 0 );
+          for(int h=0;h<nh;h++)
+            if( yrow_begin[ hrow[h+1] ] - yrow_begin[ hrow[ ygroup_h.back() ] ] >= YGroupTerms && h+1 < nh ) ygroup_h.push_back( h+1 );
+          ygroup_h.push_back( nh );
+        }
+
         // per-species constants: radius, weight, constant energy minus the bzero shift
         species_rad.assign( rad.begin(), rad.end() );
         species_weight.assign( weight.begin(), weight.end() );
@@ -285,6 +330,11 @@ namespace exaStamp
         view.elem_ca_r_f = elem_ca_r_f.data(); view.elem_ca_i_f = elem_ca_i_f.data();
         view.elem_cb_r_f = elem_cb_r_f.data(); view.elem_cb_i_f = elem_cb_i_f.data();
         view.contr_w_r_f = contr_w_r_f.data(); view.contr_w_i_f = contr_w_i_f.data();
+        ylin_coef_f.assign( ylin_coef.begin() , ylin_coef.end() );
+        view.ylin_u2 = ylin_u2.data(); view.yrow_u1 = yrow_u1.data(); view.yrow_begin = yrow_begin.data(); view.n_yrows = int( yrow_u1.size() );
+        view.ylin_coef = ylin_coef.data(); view.ylin_coef_f = ylin_coef_f.data();
+        view.yh_begin = yh_begin.data(); view.ygroup_h = ygroup_h.data();
+        view.n_ygroups = int( ygroup_h.size() ) - 1;
         view.n_yterms = nterms;            // non-zero terms (information)
         view.n_ychunks = nchunks;
         view.n_species = nspecies;

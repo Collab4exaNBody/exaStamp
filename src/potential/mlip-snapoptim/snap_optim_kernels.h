@@ -224,6 +224,7 @@ namespace exaStamp
     }
 
     // pairs handled together by one block of the per-atom kernels (threads over pairs x elements)
+    // default number of neighbors per block (option pairs_per_block: 2, 4 or 8 for 2J = 8)
     template<class RealT> struct PairsPerBlock { static inline constexpr int value = ( sizeof(RealT) == 4 ) ? 4 : 2; };
 
     // mapping of the threads of a block onto G pairs: thread tid works on pair q0 + k*qstep, elements lane + l*lanes
@@ -241,14 +242,14 @@ namespace exaStamp
     // per step, per owned atom (block): neighbors inside the cutoff (also written for the force kernel), Utot =
     // wself (diagonal) + sum over neighbors of sfac*w*u(r_ij), G neighbors at a time, then the adjoint
     // Y = dE/dUtot on half elements (bilinear program of the tables), then optionally the atom energy.
-    template<class RealT, int TwoJ, bool HasXForm>
+    template<class RealT, int TwoJ, bool HasXForm, int GP = PairsPerBlock<RealT>::value>
     struct SnapOptimUiYiFunctor
     {
       static inline constexpr int NLev = TwoJ + 1;
       static inline constexpr int NU = utot_size(TwoJ);
       static inline constexpr int NH = half_size(TwoJ);
       static inline constexpr int NLevHalf = half_count(TwoJ);
-      static inline constexpr int G = PairsPerBlock<RealT>::value;
+      static inline constexpr int G = GP;
       static inline constexpr int BlockMax = 64;
       static inline constexpr int MaxNeighbors = 256;
 
@@ -266,6 +267,9 @@ namespace exaStamp
       uint32_t * m_pair_j = nullptr; // [k*m_pair_width+n]: neighbors inside the cutoff, for the force kernel
       uint32_t * m_npair = nullptr;  // [k]
       unsigned int m_pair_width = 0;
+      RealT * m_ut_r = nullptr;      // if not null: Utot written to [u*m_ut_stride+k], Y and energy left to SnapOptimYAtomFunctor
+      RealT * m_ut_i = nullptr;
+      size_t m_ut_stride = 0;
 
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t k ) const
       {
@@ -380,6 +384,12 @@ namespace exaStamp
             }
           }
         }
+        if( m_ut_r != nullptr )
+        {
+          ONIKA_CU_BLOCK_SYNC();
+          for(int u=tid; u<NU; u+=bs) { m_ut_r[ size_t(u) * m_ut_stride + k ] = s_ut_r[u]; m_ut_i[ size_t(u) * m_ut_stride + k ] = s_ut_i[u]; }
+          return;
+        }
         for(int h=tid; h<NH; h+=bs) { s_y_r[h] = RealT(0); s_y_i[h] = RealT(0); }
         ONIKA_CU_BLOCK_SYNC();
 
@@ -430,6 +440,89 @@ namespace exaStamp
     };
 
     // ---------------------------------------------------------------------------------------------------------
+    // per step, per (group of YAtomLanes owned atoms, group of half elements) (block), one atom per thread:
+    //   Y[h] = sum_t c_t Utot[u1_t] Utot[u2_t] over the terms of h, atom energy from Euler's identity.
+    // All threads run the same term at the same time: the term's indices and coefficient are one load for the
+    // whole wavefront, and Utot, stored atom-fastest ([u][atom]), is read coalesced. Y and the energy are
+    // accumulated in registers (no shared memory).
+    static inline constexpr int YAtomLanes = 64;
+    template<class RealT, int TwoJ>
+    struct SnapOptimYAtomFunctor
+    {
+      static inline constexpr int NH = half_size(TwoJ);
+
+      SnapOptimTablesView m_t;
+      const uint32_t * m_owned = nullptr;
+      const PackedPosition * m_pos = nullptr;
+      const RealT * m_ut_r = nullptr;   // [u*m_ut_stride+k]
+      const RealT * m_ut_i = nullptr;
+      size_t m_ut_stride = 0;
+      size_t m_nowned = 0;
+      RealT * m_y_r = nullptr;          // [k*NH+h]
+      RealT * m_y_i = nullptr;
+      double * m_energy = nullptr;      // [global particle index], zeroed beforehand; null if no energy requested
+      double m_energy_scale = 1.0;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t b ) const
+      {
+        const int ngroups = m_t.n_ygroups;
+        const size_t kblock = size_t(b) / ngroups;
+        const int grp = int( size_t(b) % ngroups );
+        const int hbeg = m_t.ygroup_h[grp] , hend = m_t.ygroup_h[grp+1];
+        const int nterms = m_t.n_yterms;
+        const uint16_t * __restrict__ tu2 = m_t.ylin_u2;
+        const uint16_t * __restrict__ ru1 = m_t.yrow_u1;
+        const int * __restrict__ rb = m_t.yrow_begin;
+        const int * __restrict__ hb = m_t.yh_begin;
+        for(int a=ONIKA_CU_THREAD_IDX; a<YAtomLanes; a+=ONIKA_CU_BLOCK_SIZE)
+        {
+          const size_t k = kblock * YAtomLanes + a;
+          if( k >= m_nowned ) continue;
+          const size_t i = m_owned[k];
+          const int itype = int( m_pos[i].type );
+          const RealT * __restrict__ coef = m_t.ylin_coef_as<RealT>() + size_t(itype) * nterms;
+          const RealT * __restrict__ ur = m_ut_r + k;
+          const RealT * __restrict__ ui = m_ut_i + k;
+          const size_t us = m_ut_stride;
+          double esum = 0.0;
+          for(int h=hbeg; h<hend; h++)
+          {
+            RealT zr = RealT(0) , zi = RealT(0);
+            const int rend = hb[h+1];
+            for(int r=hb[h]; r<rend; r++)
+            {
+              RealT sr = RealT(0) , si = RealT(0);
+              const int tend = rb[r+1];
+              for(int t=rb[r]; t<tend; t++)
+              {
+                const size_t u2 = tu2[t];
+                const RealT cf = coef[t];
+                sr += cf * ur[u2*us];
+                si += cf * ui[u2*us];
+              }
+              const size_t u1 = ru1[r];
+              const RealT a_r = ur[u1*us] , a_i = ui[u1*us];
+              zr += a_r*sr - a_i*si;
+              zi += a_r*si + a_i*sr;
+            }
+            m_y_r[ k*NH + h ] = zr;
+            m_y_i[ k*NH + h ] = zi;
+            if( m_energy != nullptr )
+            {
+              const size_t uh = m_t.half_to_utot[h];
+              esum += m_t.half_weight[h] * ( double(zr) * double(ur[uh*us]) + double(zi) * double(ui[uh*us]) );
+            }
+          }
+          if( m_energy != nullptr )
+          {
+            const double e = m_energy_scale * ( ( grp == 0 ? m_t.species_energy0[itype] : 0.0 ) + ( 2.0 / 3.0 ) * esum );
+            ONIKA_CU_ATOMIC_ADD( m_energy[i] , e );
+          }
+        }
+      }
+    };
+
+    // ---------------------------------------------------------------------------------------------------------
     // per step, per (owned atom i, group of G neighbors j inside the cutoff, direction d) (block):
     //   (dE_i/dr_j)_d = 2 sum_h w_h Re( dU_h,d(r_ij) conj(Y_h) ),  dU_d = d(sfac*w*u)/dr_d,
     // u and its derivative along d computed level by level on half elements in shared memory (threads over
@@ -438,13 +531,13 @@ namespace exaStamp
     // occupancy, and 3 times as many blocks.
     // f_i,d += fij_d, f_j,d -= fij_d (atomic, j may be a ghost: its force is sent back by the ghost update),
     // virial_i row d -= fij_d r_ij.
-    template<class RealT, int TwoJ, bool HasXForm, bool HasVirial>
+    template<class RealT, int TwoJ, bool HasXForm, bool HasVirial, int GP = PairsPerBlock<RealT>::value>
     struct SnapOptimForceFunctor
     {
       static inline constexpr int NLev = TwoJ + 1;
       static inline constexpr int NH = half_size(TwoJ);
       static inline constexpr int NLevHalf = half_count(TwoJ);
-      static inline constexpr int G = PairsPerBlock<RealT>::value;
+      static inline constexpr int G = GP;
       static inline constexpr int BlockMax = 64;
 
       SnapOptimTablesView m_t;
@@ -486,7 +579,7 @@ namespace exaStamp
         ONIKA_CU_BLOCK_SHARED RealT s_pd[G][11];   // a_r a_i b_r b_i da_r da_i db_r db_i ux sfac*w dsfac*w (direction dir)
         ONIKA_CU_BLOCK_SHARED double s_dr[G][3];
         ONIKA_CU_BLOCK_SHARED uint32_t s_j[G];
-        ONIKA_CU_BLOCK_SHARED RealT s_f[G][BlockMax];
+        ONIKA_CU_BLOCK_SHARED RealT s_f[G][(BlockMax+G-1)/G];   // per pair, per lane
 
         const size_t i = m_owned[k];
         const RealT * __restrict__ y_r = m_y_r + k * NH;
@@ -589,13 +682,13 @@ namespace exaStamp
     // ---------------------------------------------------------------------------------------------------------
     // Same as SnapOptimForceFunctor, the 3 directions together in one block: u computed once, 3 times the shared
     // memory for the derivatives. Faster where occupancy is not limited by shared memory (CPU, NVIDIA GPUs).
-    template<class RealT, int TwoJ, bool HasXForm, bool HasVirial>
+    template<class RealT, int TwoJ, bool HasXForm, bool HasVirial, int GP = PairsPerBlock<RealT>::value>
     struct SnapOptimForceFusedFunctor
     {
       static inline constexpr int NLev = TwoJ + 1;
       static inline constexpr int NH = half_size(TwoJ);
       static inline constexpr int NLevHalf = half_count(TwoJ);
-      static inline constexpr int G = PairsPerBlock<RealT>::value;
+      static inline constexpr int G = GP;
       static inline constexpr int BlockMax = 64;
 
       SnapOptimTablesView m_t;
@@ -634,7 +727,7 @@ namespace exaStamp
         ONIKA_CU_BLOCK_SHARED RealT s_pd[G][21];   // a(2) b(2) da_r(3) da_i(3) db_r(3) db_i(3) ux(3) sfac*w dsfac*w
         ONIKA_CU_BLOCK_SHARED double s_dr[G][3];
         ONIKA_CU_BLOCK_SHARED uint32_t s_j[G];
-        ONIKA_CU_BLOCK_SHARED RealT s_f[G][3][BlockMax];
+        ONIKA_CU_BLOCK_SHARED RealT s_f[G][3][(BlockMax+G-1)/G];
 
         const size_t i = m_owned[k];
         const RealT * __restrict__ y_r = m_y_r + k * NH;
@@ -792,9 +885,10 @@ namespace onika
   {
     template<class C, class V> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimPackFunctor<C,V> > { static inline constexpr bool CudaCompatible = true; };
     template<class C> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimEllBuildFunctor<C> > { static inline constexpr bool CudaCompatible = true; };
-    template<class R, int T, bool X> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUiYiFunctor<R,T,X> > { static inline constexpr bool CudaCompatible = true; };
-    template<class R, int T, bool X, bool V> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFunctor<R,T,X,V> > { static inline constexpr bool CudaCompatible = true; };
-    template<class R, int T, bool X, bool V> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFusedFunctor<R,T,X,V> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T, bool X, int G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUiYiFunctor<R,T,X,G> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimYAtomFunctor<R,T> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T, bool X, bool V, int G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFunctor<R,T,X,V,G> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T, bool X, bool V, int G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimForceFusedFunctor<R,T,X,V,G> > { static inline constexpr bool CudaCompatible = true; };
     template<class C, class E, class V, bool HE, bool HV> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUnpackFunctor<C,E,V,HE,HV> > { static inline constexpr bool CudaCompatible = true; };
   }
 }
