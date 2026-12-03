@@ -109,6 +109,11 @@ Best 71.8 ms: x2.65 vs `snap_force_fp64` (190.5), x1.77 vs the 2026-12-02 versio
 too. Defaults since then, all precisions: fused force kernel, Y 4 atoms per block on GPU, force blocks of 64
 threads; G = 2 in fp64, 8 in fp32.
 
+rocprofv3 kernel trace with these defaults (`Benchmarking/results/snapopt_trace_newdef`, median per step): force
+40.8 ms (128 VGPR, 8.7 KB LDS, 52 B scratch), Y 16.0 (28.6 KB LDS), U 13.7, pair list 0.5; ZBL 2.3. Since then:
+the force sums reuse the du buffer on the GPU (8.7 -> ~5.6 KB of LDS per block), and `y_atoms_per_block: 2`
+(14.8 KB of LDS in fp64) is available; both to be measured on MI250X.
+
 ## Next optimisations
 
 - MI250X profile of the new kernel set (rocprofv3 kernel split, then counters) to see which of force / U / Y now

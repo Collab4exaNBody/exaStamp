@@ -124,7 +124,7 @@ namespace exaStamp
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
     ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Only with y_atoms_per_block: 0. Default then: true on GPU, false on CPU"} );
     ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 8 in fp32)"} );
-    ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default: 4 on GPU, 0 on CPU"} );
+    ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 2, 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default: 4 on GPU, 0 on CPU"} );
     ADD_SLOT( long                  , force_block_size  , INPUT , OPTIONAL , DocString{"GPU threads per block of the force kernel: 64 or 128 (default 64)"} );
     ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: false"} );
 
@@ -231,7 +231,7 @@ compute_force:
       // force kernel variant: 3 directions per block by default (MI250X fp64 and NVIDIA fp32 sweeps, 2026-12-03)
       const bool split = split_directions.has_value() ? *split_directions : false;
       const long ymulti = y_atoms_per_block.has_value() ? *y_atoms_per_block : ( on_gpu ? 4 : 0 );
-      if( ymulti != 0 && ymulti != 4 && ymulti != 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block must be 0, 4 or 8" << std::endl;
+      if( ymulti != 0 && ymulti != 2 && ymulti != 4 && ymulti != 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block must be 0, 2, 4 or 8" << std::endl;
       const bool yatom = ( ymulti == 0 ) && ( y_atom_parallel.has_value() ? *y_atom_parallel : on_gpu );
       const bool ut_global = yatom || ymulti != 0;   // U and Y in separate kernels
       const int gpairs = pairs_per_block.has_value() ? int(*pairs_per_block) : PairsPerBlock<RealT>::value;
@@ -312,6 +312,7 @@ compute_force:
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
                             , parallel_execution_context("yi"), yopts );
         };
+        if( ymulti == 2 ) run_ymulti( std::integral_constant<int,2>{} );
         if( ymulti == 4 ) run_ymulti( std::integral_constant<int,4>{} );
         if constexpr ( sizeof(RealT) == 4 ) { if( ymulti == 8 ) run_ymulti( std::integral_constant<int,8>{} ); }   // fp64: shared memory too large
         else { if( ymulti == 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block: 8 is fp32 only (fp64: 4)" << std::endl; }

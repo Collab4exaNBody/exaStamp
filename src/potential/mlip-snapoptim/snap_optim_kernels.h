@@ -1037,7 +1037,12 @@ namespace exaStamp
         ONIKA_CU_BLOCK_SHARED RealT s_pd[G][21];   // a(2) b(2) da_r(3) da_i(3) db_r(3) db_i(3) ux(3) sfac*w dsfac*w
         ONIKA_CU_BLOCK_SHARED double s_dr[G][3];
         ONIKA_CU_BLOCK_SHARED uint32_t s_j[G];
-        ONIKA_CU_BLOCK_SHARED RealT s_f[G][3][(BlockMax+G-1)/G];
+        // per pair, direction and lane force sums: only needed after the last level, so on the GPU they reuse the
+        // memory of the du buffer when it is large enough (shared memory per block limits occupancy on MI250X)
+        static constexpr int LMax = ( BlockMax + G - 1 ) / G;
+        static constexpr bool FAlias = Staged && ( 2 * NLevHalf >= LMax );
+        ONIKA_CU_BLOCK_SHARED RealT s_fbuf[ FAlias ? 1 : G * 3 * LMax ];
+        RealT (* const s_f)[3][LMax] = reinterpret_cast<RealT(*)[3][LMax]>( FAlias ? reinterpret_cast<RealT*>( &s_du[0][0][0][0] ) : s_fbuf );
 
         const size_t i = m_owned[k];
         const RealT * __restrict__ y_r = m_y_r + k * NH;
@@ -1080,7 +1085,7 @@ namespace exaStamp
           s_u[q][0][0] = Cplx<RealT>{ RealT(1) , RealT(0) };
           for(int d=0;d<3;d++) s_du[q][0][d][0] = Cplx<RealT>{ RealT(0) , RealT(0) };
         }
-        for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][map.lane] = RealT(0);
+        if constexpr ( ! Staged ) { for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][map.lane] = RealT(0); }
         ONIKA_CU_BLOCK_SYNC();
 
         if constexpr ( ! Staged ) { if( map.lane == 0 ) for(int q=map.q0; q<nq; q+=map.qstep) for(int d=0;d<3;d++) s_f[q][d][0] += s_pd[q][20] * s_pd[q][16+d] * y_r[0]; }
@@ -1152,6 +1157,7 @@ namespace exaStamp
             }
             ONIKA_CU_BLOCK_SYNC();
           }
+          // the last barrier of the level loop ends all reads of s_du: s_f may overwrite it
           if( active ) for(int d=0;d<3;d++) s_f[q][d][lane] = fq[d];
           ONIKA_CU_BLOCK_SYNC();
         }
