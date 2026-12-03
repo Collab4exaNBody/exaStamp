@@ -122,11 +122,11 @@ namespace exaStamp
     ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT );
     ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
-    ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Default: true on GPU, false on CPU"} );
+    ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Only with y_atoms_per_block: 0. Default then: true on GPU, false on CPU"} );
     ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 8 in fp32)"} );
-    ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default: 4 in fp32 on GPU, 0 otherwise"} );
+    ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default: 4 on GPU, 0 on CPU"} );
     ADD_SLOT( long                  , force_block_size  , INPUT , OPTIONAL , DocString{"GPU threads per block of the force kernel: 64 or 128 (default 64)"} );
-    ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: true on AMD GPUs (HIP build), false otherwise"} );
+    ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: false"} );
 
     static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
     static inline constexpr bool has_virial_field = GridHasField<GridT,VirialFieldT>::value;
@@ -228,14 +228,9 @@ compute_force:
       const bool xform = ! domain->xform_is_identity();
       const LinearXForm lx = xform ? LinearXForm{ domain->xform() } : LinearXForm{};
 
-      // force kernel variant: one direction per block on AMD GPUs by default (shared memory limits occupancy)
-#     ifdef ONIKA_HIP_VERSION
-      bool split = on_gpu;
-#     else
-      bool split = false;
-#     endif
-      if( split_directions.has_value() ) split = *split_directions;
-      const long ymulti = y_atoms_per_block.has_value() ? *y_atoms_per_block : ( ( on_gpu && sizeof(RealT) == 4 ) ? 4 : 0 );
+      // force kernel variant: 3 directions per block by default (MI250X fp64 and NVIDIA fp32 sweeps, 2026-12-03)
+      const bool split = split_directions.has_value() ? *split_directions : false;
+      const long ymulti = y_atoms_per_block.has_value() ? *y_atoms_per_block : ( on_gpu ? 4 : 0 );
       if( ymulti != 0 && ymulti != 4 && ymulti != 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block must be 0, 4 or 8" << std::endl;
       const bool yatom = ( ymulti == 0 ) && ( y_atom_parallel.has_value() ? *y_atom_parallel : on_gpu );
       const bool ut_global = yatom || ymulti != 0;   // U and Y in separate kernels

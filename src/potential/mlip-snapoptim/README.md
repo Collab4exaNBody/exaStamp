@@ -31,10 +31,10 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | Ui per (atom, neighbor) with atomic accumulation | with `y_atoms_per_block`: one block per (atom, group of G neighbors), level sums over the G neighbors added atomically to the atom's half-element accumulator; self term and the other half of Utot completed in the Y kernel |
 | u_j symmetry halves memory | levels stored and computed on half elements only; the other elements are read through precomputed source recipes (`snap_optim_tables.h`): no division, no branch in the inner loops |
 | dU recomputed and fused with the force contraction | same, one block per (atom, group of G neighbors), contraction as each element is computed. GPU: one level buffer instead of two, level j computed into registers then stored after a barrier (half the shared memory, twice the resident blocks); Y stored premultiplied by the contraction weights |
-| dU split per direction (occupancy) | option `split_directions` (default: true in HIP builds, false otherwise): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
-| Atom index fastest (coalescing) | option `y_atom_parallel` (default: true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
+| dU split per direction (occupancy) | option `split_directions` (default false): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
+| Atom index fastest (coalescing) | option `y_atom_parallel` (with `y_atoms_per_block: 0`; then default true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
 | Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions; option `force_block_size` (64 or 128 GPU threads per block of the force kernel, default 64) |
-| Several atoms per Y computation | option `y_atoms_per_block` (4, or 8 in fp32; default 4 in fp32 on GPU, 0 = off otherwise): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
+| Several atoms per Y computation | option `y_atoms_per_block` (4, or 8 in fp32; default 4 on GPU, 0 = off on CPU): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -91,11 +91,28 @@ neighbor group + Y for 4 atoms per block (-25 ms), pairs_per_block 8 in fp32, pa
 (a few %). Without GPU counters (profiling restricted to admin on this machine), the force kernel is latency
 bound: ~2000 SM cycles per pair against ~165 of issued instructions.
 
+## MI250X sweep (Adastra, fp64, one GCD, 64K W atoms, 2026-12-03, ms per call)
+
+`snap_optim_sweep.sh`, results in `Benchmarking/results/snap_sweep_20261203_*`. All 22 variants: thermo at step 200
+identical to `snap_force_fp64` at every printed digit.
+
+| | split | fused, force block 64 | fused, force block 128 |
+|---|---|---|---|
+| G=2, Y one atom per thread (previous HIP default) | 185.9 | 158.4 | |
+| G=2, Y one atom per block | 108.6 | 82.6 | 83.5 |
+| G=2, Y 4 atoms per block | 97.5 | **71.8** | 72.6 |
+| G=4, Y 4 atoms per block | 90.7 | 75.7 | 71.8 |
+| G=8, Y 4 atoms per block | 131.9 | 167.7 | |
+
+Best 71.8 ms: x2.65 vs `snap_force_fp64` (190.5), x1.77 vs the 2026-12-02 version (127.2), 0.78x LAMMPS
+(Frontier GCD, 55.8 ms; was 0.44x). The single-buffer fused force kernel now beats the per-direction split on AMD
+too. Defaults since then, all precisions: fused force kernel, Y 4 atoms per block on GPU, force blocks of 64
+threads; G = 2 in fp64, 8 in fp32.
+
 ## Next optimisations
 
-- Measure on MI250X (fp64): `Benchmarking/exastamp_lammps_bench/snap_optim_sweep.sh` now also sweeps the Y variants
-  (block / atom / multi4) and `force_block_size`; then set the fp64 GPU defaults (still G = 2, split on HIP, Y one
-  atom per thread). The split force kernel does not have the single-buffer staging yet.
+- MI250X profile of the new kernel set (rocprofv3 kernel split, then counters) to see which of force / U / Y now
+  dominates. The split force kernel does not have the single-buffer staging (no longer the default).
 - Forces (53.6 ms vs LAMMPS 32.2 here): fewer, wider pairs in flight (register use 159 at G = 8), or LAMMPS's
   row-by-row recursion (one row per level in shared memory, warp-synchronous).
 - Y (21 ms vs 13.2): shared-memory bank conflicts of the random Utot reads, 8 atoms per block in fp32 (occupancy
