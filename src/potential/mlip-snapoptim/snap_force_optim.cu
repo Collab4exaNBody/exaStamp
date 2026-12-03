@@ -36,6 +36,7 @@ under the License.
 #include <onika/scg/operator_factory.h>
 #include <onika/scg/operator_slot.h>
 #include <onika/log.h>
+#include <string>
 #include <onika/file_utils.h>
 #include <onika/physics/units.h>
 #include <onika/memory/allocator.h>
@@ -122,7 +123,9 @@ namespace exaStamp
     ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
     ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Default: true on GPU, false on CPU"} );
-    ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 4 in fp32)"} );
+    ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 8 in fp32)"} );
+    ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default: 4 in fp32 on GPU, 0 otherwise"} );
+    ADD_SLOT( long                  , force_block_size  , INPUT , OPTIONAL , DocString{"GPU threads per block of the force kernel: 64 or 128 (default 64)"} );
     ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: true on AMD GPUs (HIP build), false otherwise"} );
 
     static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
@@ -232,13 +235,16 @@ compute_force:
       bool split = false;
 #     endif
       if( split_directions.has_value() ) split = *split_directions;
-      const bool yatom = y_atom_parallel.has_value() ? *y_atom_parallel : on_gpu;
+      const long ymulti = y_atoms_per_block.has_value() ? *y_atoms_per_block : ( ( on_gpu && sizeof(RealT) == 4 ) ? 4 : 0 );
+      if( ymulti != 0 && ymulti != 4 && ymulti != 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block must be 0, 4 or 8" << std::endl;
+      const bool yatom = ( ymulti == 0 ) && ( y_atom_parallel.has_value() ? *y_atom_parallel : on_gpu );
+      const bool ut_global = yatom || ymulti != 0;   // U and Y in separate kernels
       const int gpairs = pairs_per_block.has_value() ? int(*pairs_per_block) : PairsPerBlock<RealT>::value;
       if( gpairs != 2 && gpairs != 4 && gpairs != 8 ) fatal_error() << "snap_force_optim: pairs_per_block must be 2, 4 or 8" << std::endl;
       if( gpairs != PairsPerBlock<RealT>::value && st.tables.twoj != 8 ) fatal_error() << "snap_force_optim: pairs_per_block is only selectable with twojmax = 8" << std::endl;
       if( ! st.variant_logged )
       {
-        lout << "snap_force_optim: Y " << ( yatom ? "one atom per thread (y_atom_parallel: true)" : "one atom per block (y_atom_parallel: false)" )
+        lout << "snap_force_optim: Y " << ( ymulti ? "several atoms per block (y_atoms_per_block: "+std::to_string(ymulti)+")" : yatom ? std::string("one atom per thread (y_atom_parallel: true)") : std::string("one atom per block (y_atom_parallel: false)") )
              << ", " << gpairs << " neighbors per block, force kernel " << ( split ? "one direction per block (split_directions: true)" : "3 directions per block (split_directions: false)" )
              << ", " << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
         lout << "snap_force_optim: Y program "<<st.tables.view.n_yterms<<" terms, "<<st.tables.view.n_yrows<<" rows, "<<st.tables.view.n_ygroups<<" groups" << std::endl;
@@ -248,6 +254,12 @@ compute_force:
       // 3. + 4. per-atom kernels, one block (one wavefront) per owned atom
       onika::parallel::BlockParallelForOptions opts = {};
       opts.max_block_size = 64;
+      const long fbs = force_block_size.has_value() ? *force_block_size : 64;
+      if( fbs != 64 && fbs != 128 ) fatal_error() << "snap_force_optim: force_block_size must be 64 or 128" << std::endl;
+      onika::parallel::BlockParallelForOptions force_opts = {};
+      force_opts.max_block_size = fbs;
+      if( on_gpu && onika::parallel::ParallelExecutionContext::gpu_block_size() < 64 )
+        fatal_error() << "snap_force_optim: needs GPU blocks of at least 64 threads (onika gpu_block_size)" << std::endl;
       ParallelExecutionSpace<1> atoms = { {0} , {ssize_t(nowned)} };
       auto run_kernels = [&]( auto twoj_c , auto xform_c , auto g_c )
       {
@@ -264,17 +276,50 @@ compute_force:
         constexpr int NU = utot_size(TwoJ);
         const size_t ut_stride = ( ( nowned + YAtomLanes - 1 ) / YAtomLanes ) * YAtomLanes;
         RealT * ut_r = nullptr , * ut_i = nullptr;
-        if( yatom )
+        Cplx<RealT> * uh = nullptr;
+        if( ymulti != 0 )
+        {
+          grow( st.ut_r , ( nowned * NH * sizeof(Cplx<RealT>) + sizeof(double) - 1 ) / sizeof(double) );
+          uh = reinterpret_cast< Cplx<RealT>* >( st.ut_r.data() );
+        }
+        else if( ut_global )
         {
           grow( st.ut_r , NU * ut_stride );
           grow( st.ut_i , NU * ut_stride );
           ut_r = reinterpret_cast<RealT*>( st.ut_r.data() );
           ut_i = reinterpret_cast<RealT*>( st.ut_i.data() );
         }
-        block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm,GP>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+        if( ymulti != 0 )
+        {
+          // pair list, then U per (atom, group of GP neighbors) accumulated atomically on half elements
+          block_parallel_for( atoms, SnapOptimPairListFunctor<RealT,TwoJ,HasXForm>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+                                                                      , st.pair_j.data(), st.npair.data(), st.width, uh }
+                            , parallel_execution_context("pairs"), opts );
+          using UGroup = SnapOptimUGroupFunctor<RealT,TwoJ,HasXForm,GP>;
+          ParallelExecutionSpace<1> ugroups = { {0} , {ssize_t( nowned * UGroup::groups(st.width) )} };
+          block_parallel_for( ugroups, UGroup{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx, uh }
+                            , parallel_execution_context("ui"), opts );
+        }
+        else
+        {
+          block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm,GP>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
                                                                       , st.pair_j.data(), st.npair.data(), st.width, ut_r, ut_i, ut_stride }
-                          , parallel_execution_context( yatom ? "ui" : "ui_yi" ), opts );
+                            , parallel_execution_context( ut_global ? "ui" : "ui_yi" ), opts );
+        }
+        auto run_ymulti = [&]( auto a_c )
+        {
+          constexpr int A = decltype(a_c)::value;
+          onika::parallel::BlockParallelForOptions yopts = {};
+          yopts.max_block_size = 128;
+          ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( nowned + A - 1 ) / A )} };
+          block_parallel_for( yblocks, SnapOptimYMultiFunctor<RealT,TwoJ,A>{ st.tables.view, st.owned.data(), st.pos.data(), uh, nowned
+                                                                      , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
+                            , parallel_execution_context("yi"), yopts );
+        };
+        if( ymulti == 4 ) run_ymulti( std::integral_constant<int,4>{} );
+        if constexpr ( sizeof(RealT) == 4 ) { if( ymulti == 8 ) run_ymulti( std::integral_constant<int,8>{} ); }   // fp64: shared memory too large
+        else { if( ymulti == 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block: 8 is fp32 only (fp64: 4)" << std::endl; }
         if( yatom )
         {
           ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( ut_stride / YAtomLanes ) * st.tables.view.n_ygroups )} };
@@ -288,7 +333,7 @@ compute_force:
           ParallelExecutionSpace<1> pairs = { {0} , {ssize_t(nowned * ForceFunctor::blocks_per_atom(st.width))} };
           block_parallel_for( pairs, ForceFunctor{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
                                                                       , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
-                            , parallel_execution_context("force"), opts );
+                            , parallel_execution_context("force"), force_opts );
         };
         if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
         else        run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );

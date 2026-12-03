@@ -26,13 +26,15 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | Paper | Here |
 |---|---|
 | Adjoint refactorisation: Y = dE/dU, no Z or dB storage | same; Y only on the half elements |
-| Separate kernels per stage | pack / (index list) / U+Y(+E) / forces / unpack (`snap_optim_kernels.h`) |
-| U recursion in shared memory, threads over the elements of a level | same, G = 2 (fp64) or 4 (fp32) neighbors per block, threads over neighbors x elements |
+| Separate kernels per stage | pack / (index list) / U+Y(+E) / forces / unpack (`snap_optim_kernels.h`); with `y_atoms_per_block`: pair list / U / Y(+E) / forces |
+| U recursion in shared memory, threads over the elements of a level | same, G = 2 (fp64) or 8 (fp32) neighbors per block, threads over neighbors x elements; recursion recipes packed (one 32-bit source pair + one vector load of the 4 multipliers per element), levels stored as complex pairs |
+| Ui per (atom, neighbor) with atomic accumulation | with `y_atoms_per_block`: one block per (atom, group of G neighbors), level sums over the G neighbors added atomically to the atom's half-element accumulator; self term and the other half of Utot completed in the Y kernel |
 | u_j symmetry halves memory | levels stored and computed on half elements only; the other elements are read through precomputed source recipes (`snap_optim_tables.h`): no division, no branch in the inner loops |
-| dU recomputed and fused with the force contraction | same, one block per (atom, group of G neighbors), contraction as each element is computed |
+| dU recomputed and fused with the force contraction | same, one block per (atom, group of G neighbors), contraction as each element is computed. GPU: one level buffer instead of two, level j computed into registers then stored after a barrier (half the shared memory, twice the resident blocks); Y stored premultiplied by the contraction weights |
 | dU split per direction (occupancy) | option `split_directions` (default: true in HIP builds, false otherwise): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
 | Atom index fastest (coalescing) | option `y_atom_parallel` (default: true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
-| Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions |
+| Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions; option `force_block_size` (64 or 128 GPU threads per block of the force kernel, default 64) |
+| Several atoms per Y computation | option `y_atoms_per_block` (4, or 8 in fp32; default 4 in fp32 on GPU, 0 = off otherwise): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -70,8 +72,31 @@ All 12 combinations of `pairs_per_block` x `split_directions` x `y_atom_parallel
 `snap_force_fp64`. Here: best 4 neighbors per block, fused force kernel (162 ms vs 193 with the defaults); atom-parallel
 Y ~1% faster. This GPU is fp64-throughput bound: the MI250X choice comes from `Benchmarking/exastamp_lammps_bench/snap_optim_sweep.sh`.
 
+## fp32 vs LAMMPS-KOKKOS mixed precision (2026-12-03, laptop RTX PRO 1000 Blackwell)
+
+LAMMPS `KOKKOS_PREC=mixed` (SNAP and ZBL in float, accumulation in double; same precision model as the `_fp32`
+operators), W SNAP + ZBL, LAMMPS initial state, 200 steps: same thermo (64K atoms, T 560.855 K at step 200 vs
+LAMMPS 560.853). ms per step at 64K atoms (16K in parentheses):
+
+| | total | SNAP | per kernel |
+|---|---|---|---|
+| LAMMPS mixed | 53.8 (13.1) | ~53.5 | FusedDeidrj 32.2, Yi 13.2, Ui 4.1, others ~3; ZBL 0.28 |
+| `snap_force_fp32` | 131.6 (29.9) | 109.4 (24.5) | |
+| `snap_force_optim_fp32`, 2026-12-02 defaults | 161.8 (38.3) | 139.5 (32.1) | force 75.8, U+Y 50.6 (G=8) |
+| `snap_force_optim_fp32`, 2026-12-03 defaults | 108 (25.1) | 85.6 (19.6) | force 53.6, Y 21.2, U 13.0, pair list 2.7 |
+
+The remaining difference in the total is ZBL: `zbl_multi_force` is fp64 only (21.7 ms here, 1/64-rate fp64; a few
+`exp`/`pow` per pair, negligible on MI250X). Steps from 139.5 ms: staged single-buffer force kernel (-17 ms), U per
+neighbor group + Y for 4 atoms per block (-25 ms), pairs_per_block 8 in fp32, packed recipes and premultiplied Y
+(a few %). Without GPU counters (profiling restricted to admin on this machine), the force kernel is latency
+bound: ~2000 SM cycles per pair against ~165 of issued instructions.
+
 ## Next optimisations
 
-- Y: several atoms per block so that the term tables are read once for all of them (the table read dominates).
-- Forces: occupancy (shared memory: ~14 KB per block), number of neighbors per block (G) to tune on MI250X.
-- Per-direction split of dU (paper) if registers or shared memory limit occupancy on MI250X.
+- Measure on MI250X (fp64): `Benchmarking/exastamp_lammps_bench/snap_optim_sweep.sh` now also sweeps the Y variants
+  (block / atom / multi4) and `force_block_size`; then set the fp64 GPU defaults (still G = 2, split on HIP, Y one
+  atom per thread). The split force kernel does not have the single-buffer staging yet.
+- Forces (53.6 ms vs LAMMPS 32.2 here): fewer, wider pairs in flight (register use 159 at G = 8), or LAMMPS's
+  row-by-row recursion (one row per level in shared memory, warp-synchronous).
+- Y (21 ms vs 13.2): shared-memory bank conflicts of the random Utot reads, 8 atoms per block in fp32 (occupancy
+  limited by 28 KB of shared memory).

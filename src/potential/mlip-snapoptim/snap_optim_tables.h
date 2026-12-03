@@ -68,6 +68,9 @@ namespace exaStamp
     static inline constexpr int YTermChunkSize = 32;
     static inline constexpr int YGroupTerms = 2048;   // atom-parallel Y: about this many terms per group of half elements
 
+    // recursion recipe of one half element, packed for one vector load: multipliers of A and B
+    template<class T> struct alignas(4*sizeof(T)) ElemCoef { T ca_r, ca_i, cb_r, cb_i; };
+
     // read-only view passed to the kernels (plain pointers into the tables below)
     struct SnapOptimTablesView
     {
@@ -87,6 +90,10 @@ namespace exaStamp
       const double * __restrict__ elem_cb_i = nullptr;
       const double * __restrict__ contr_w_r = nullptr;    // [h]: force contraction weights: 2, or 1 and -1 (centre: conjugated, half weight)
       const double * __restrict__ contr_w_i = nullptr;
+      const uint32_t * __restrict__ elem_src = nullptr;   // [h]: elem_src_a | elem_src_b << 16
+      const ElemCoef<double> * __restrict__ elem_coef = nullptr;  // [h]: elem_ca_r, elem_ca_i, elem_cb_r, elem_cb_i
+      const ElemCoef<float> * __restrict__ elem_coef_f = nullptr;
+      template<class T> ONIKA_HOST_DEVICE_FUNC inline const ElemCoef<T> * elem_coef_as() const { if constexpr ( sizeof(T) == 4 ) return elem_coef_f; else return elem_coef; }
       // single precision copies of the per-element and per-term coefficients (snap_force_optim_fp32)
       const float * __restrict__ yterm_coef_f = nullptr;
       const float * __restrict__ elem_ca_r_f = nullptr;
@@ -139,6 +146,9 @@ namespace exaStamp
       onika::memory::CudaMMVector<double> species_energy0;
       onika::memory::CudaMMVector<int16_t> elem_src_a, elem_src_b;
       onika::memory::CudaMMVector<double> elem_ca_r, elem_ca_i, elem_cb_r, elem_cb_i, contr_w_r, contr_w_i;
+      onika::memory::CudaMMVector<uint32_t> elem_src;
+      onika::memory::CudaMMVector< ElemCoef<double> > elem_coef;
+      onika::memory::CudaMMVector< ElemCoef<float> > elem_coef_f;
       onika::memory::CudaMMVector<uint16_t> ylin_u2, yrow_u1;
       onika::memory::CudaMMVector<int> yrow_begin;
       onika::memory::CudaMMVector<double> ylin_coef;
@@ -321,6 +331,14 @@ namespace exaStamp
         view.elem_ca_r = elem_ca_r.data(); view.elem_ca_i = elem_ca_i.data();
         view.elem_cb_r = elem_cb_r.data(); view.elem_cb_i = elem_cb_i.data();
         view.contr_w_r = contr_w_r.data(); view.contr_w_i = contr_w_i.data();
+        elem_src.assign( nhalf , 0 ); elem_coef.assign( nhalf , ElemCoef<double>{} ); elem_coef_f.assign( nhalf , ElemCoef<float>{} );
+        for(int h=0;h<nhalf;h++)
+        {
+          elem_src[h] = uint32_t( uint16_t(elem_src_a[h]) ) | ( uint32_t( uint16_t(elem_src_b[h]) ) << 16 );
+          elem_coef[h] = ElemCoef<double>{ elem_ca_r[h], elem_ca_i[h], elem_cb_r[h], elem_cb_i[h] };
+          elem_coef_f[h] = ElemCoef<float>{ float(elem_ca_r[h]), float(elem_ca_i[h]), float(elem_cb_r[h]), float(elem_cb_i[h]) };
+        }
+        view.elem_src = elem_src.data(); view.elem_coef = elem_coef.data(); view.elem_coef_f = elem_coef_f.data();
         auto to_float = []( const auto & src , auto & dst ) { dst.assign( src.begin() , src.end() ); };
         to_float( yterm_coef , yterm_coef_f );
         to_float( elem_ca_r , elem_ca_r_f ); to_float( elem_ca_i , elem_ca_i_f );
