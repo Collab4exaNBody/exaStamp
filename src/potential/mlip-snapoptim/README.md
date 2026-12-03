@@ -34,7 +34,7 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | dU split per direction (occupancy) | option `split_directions` (default false): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
 | Atom index fastest (coalescing) | option `y_atom_parallel` (with `y_atoms_per_block: 0`; then default true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
 | Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions; option `force_block_size` (64 or 128 GPU threads per block of the force kernel, default 64) |
-| Several atoms per Y computation | option `y_atoms_per_block` (4, or 8 in fp32; default 4 on GPU, 0 = off on CPU): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
+| Several atoms per Y computation | option `y_atoms_per_block` (2, 4, or 8 in fp32; default on GPU 2 in fp64, 4 in fp32; 0 = off on CPU): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -112,7 +112,17 @@ threads; G = 2 in fp64, 8 in fp32.
 rocprofv3 kernel trace with these defaults (`Benchmarking/results/snapopt_trace_newdef`, median per step): force
 40.8 ms (128 VGPR, 8.7 KB LDS, 52 B scratch), Y 16.0 (28.6 KB LDS), U 13.7, pair list 0.5; ZBL 2.3. Since then:
 the force sums reuse the du buffer on the GPU (8.7 -> ~5.6 KB of LDS per block), and `y_atoms_per_block: 2`
-(14.8 KB of LDS in fp64) is available; both to be measured on MI250X.
+(14.8 KB of LDS in fp64) is available. Measured (`snap_sweep_20261203_143213`, all 8 variants identical thermo):
+
+| fused | force block 64 | force block 128 |
+|---|---|---|
+| G=2, Y 2 atoms per block | **58.3** | 61.3 |
+| G=2, Y 4 atoms per block | 61.0 | 63.7 |
+| G=4, Y 2 atoms per block | 63.9 | 60.8 |
+| G=4, Y 4 atoms per block | 66.7 | 63.7 |
+
+Best 58.3 ms: x3.27 vs `snap_force_fp64` (190.5), 0.96x LAMMPS (55.8). New default: `y_atoms_per_block` 2 in fp64
+on GPU (4 in fp32).
 
 ## Next optimisations
 
