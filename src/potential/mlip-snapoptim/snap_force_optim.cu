@@ -125,7 +125,8 @@ namespace exaStamp
     ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Only with y_atoms_per_block: 0. Default then: true on GPU, false on CPU"} );
     ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 8 in fp32)"} );
     ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 2, 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default on GPU: 2 in fp64, 4 in fp32; 0 on CPU"} );
-    ADD_SLOT( long                  , force_block_size  , INPUT , OPTIONAL , DocString{"GPU threads per block of the force kernel: 64 or 128 (default 64)"} );
+    ADD_SLOT( long                  , force_block_size  , INPUT , OPTIONAL , DocString{"GPU threads per block of the force kernel: 64 or 128 (default 64; 128 with force_rows)"} );
+    ADD_SLOT( bool                  , force_rows        , INPUT , OPTIONAL , DocString{"GPU force kernel row by row: 2J+1 lanes per neighbor, previous row exchanged between lanes by shuffles (no u/du shared memory), as many neighbors per warp as fit. Default: true on GPU (ignored on CPU)"} );
     ADD_SLOT( bool                  , split_directions  , INPUT , OPTIONAL , DocString{"force kernel: one block per direction (less shared memory per block, u recomputed 3 times). Default: false"} );
 
     static inline constexpr bool has_energy_field = GridHasField<GridT,EpFieldT>::value;
@@ -230,6 +231,7 @@ compute_force:
 
       // force kernel variant: 3 directions per block by default (MI250X fp64 and NVIDIA fp32 sweeps, 2026-12-03)
       const bool split = split_directions.has_value() ? *split_directions : false;
+      const bool rows = on_gpu && ( force_rows.has_value() ? *force_rows : true );
       // GPU default from the MI250X fp64 sweep (2 atoms: half the shared memory, 58.3 vs 61.0 ms) and the fp32 laptop sweep (4)
       const long ymulti = y_atoms_per_block.has_value() ? *y_atoms_per_block : ( on_gpu ? ( sizeof(RealT) == 8 ? 2 : 4 ) : 0 );
       if( ymulti != 0 && ymulti != 2 && ymulti != 4 && ymulti != 8 ) fatal_error() << "snap_force_optim: y_atoms_per_block must be 0, 2, 4 or 8" << std::endl;
@@ -241,7 +243,7 @@ compute_force:
       if( ! st.variant_logged )
       {
         lout << "snap_force_optim: Y " << ( ymulti ? "several atoms per block (y_atoms_per_block: "+std::to_string(ymulti)+")" : yatom ? std::string("one atom per thread (y_atom_parallel: true)") : std::string("one atom per block (y_atom_parallel: false)") )
-             << ", " << gpairs << " neighbors per block, force kernel " << ( split ? "one direction per block (split_directions: true)" : "3 directions per block (split_directions: false)" )
+             << ", " << gpairs << " neighbors per block, force kernel " << ( rows ? "row by row (force_rows: true), "+std::to_string( ( force_block_size.has_value() ? *force_block_size : 128 ) / snap_optim::RowWarpSize * ( snap_optim::RowWarpSize / ( st.tables.twoj + 1 ) ) )+" neighbors per block" : split ? std::string("one direction per block (split_directions: true)") : std::string("3 directions per block (split_directions: false)") )
              << ", " << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
         lout << "snap_force_optim: Y program "<<st.tables.view.n_yterms<<" terms, "<<st.tables.view.n_yrows<<" rows, "<<st.tables.view.n_ygroups<<" groups" << std::endl;
         st.variant_logged = true;
@@ -250,12 +252,14 @@ compute_force:
       // 3. + 4. per-atom kernels, one block (one wavefront) per owned atom
       onika::parallel::BlockParallelForOptions opts = {};
       opts.max_block_size = 64;
-      const long fbs = force_block_size.has_value() ? *force_block_size : 64;
+      const long fbs = force_block_size.has_value() ? *force_block_size : ( rows ? 128 : 64 );
       if( fbs != 64 && fbs != 128 ) fatal_error() << "snap_force_optim: force_block_size must be 64 or 128" << std::endl;
       onika::parallel::BlockParallelForOptions force_opts = {};
       force_opts.max_block_size = fbs;
       if( on_gpu && onika::parallel::ParallelExecutionContext::gpu_block_size() < 64 )
         fatal_error() << "snap_force_optim: needs GPU blocks of at least 64 threads (onika gpu_block_size)" << std::endl;
+      if( rows && onika::parallel::ParallelExecutionContext::gpu_block_size() < fbs )
+        fatal_error() << "snap_force_optim: force_rows needs GPU blocks of force_block_size ("<<fbs<<") threads (onika gpu_block_size)" << std::endl;
       ParallelExecutionSpace<1> atoms = { {0} , {ssize_t(nowned)} };
       auto run_kernels = [&]( auto twoj_c , auto xform_c , auto g_c )
       {
@@ -332,8 +336,15 @@ compute_force:
                                                                       , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
                             , parallel_execution_context("force"), force_opts );
         };
-        if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
-        else        run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
+        if( rows )
+        {
+          {
+            if( fbs == 64 )  run_force( TypeTag< SnapOptimForceRowFunctor<RealT,TwoJ,HasXForm,has_virial_field,64> >{} );
+            if( fbs == 128 ) run_force( TypeTag< SnapOptimForceRowFunctor<RealT,TwoJ,HasXForm,has_virial_field,128> >{} );
+          }
+        }
+        else if( split ) run_force( TypeTag< SnapOptimForceFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
+        else             run_force( TypeTag< SnapOptimForceFusedFunctor<RealT,TwoJ,HasXForm,has_virial_field,GP> >{} );
       };
       auto dispatch_g = [&]( auto twoj_c , auto xform_c )
       {
