@@ -1,4 +1,4 @@
-# TATB crystal built by lattice_molecule from a Tripos mol2 template (species = atom type column, mol2 charges), symmetry given as operations, 4x4x1 cells, 768 atoms.
+# TATB crystal built by lattice_molecule from a Tripos mol2 template (SYBYL atom types, species = atom name column, mol2 charges), symmetry given as operations, 4x4x1 cells, 768 atoms.
 includes:
   - config_molecule.msp
   - tatb_ff.cfg
@@ -15,7 +15,7 @@ setup_system:
       templates:
         - name: TATB
           file: tatb.mol2
-          species_key: type
+          species_key: name
           charges: template
   - molecule_force_field
 
