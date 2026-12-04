@@ -1,0 +1,23 @@
+# Flexible molecules: TATB crystal (periodic) read from an FAtomes file without DONNEES file, the reaction field and
+# the long range correction being given in the input file. The references were generated with
+# stampinput: "DONNEES_tatb_condensed" (ReactionField 1, ReactionField_epsilon 2.2, ReactionField_rc 12.5e-10,
+# CorrectionVdwLongueDistance 1) instead of the two slots. rc is omitted here : its default, the largest LJ/Exp6
+# cutoff of FAtomes_tatb_condensed, is 12.5 ang.
+includes:
+  - ../common.yaml
+  - config_molecule.msp
+
+setup_system:
+  - domain:
+      cell_size: 4.45 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_tatb_condensed"
+      reaction_field: { epsilon: 2.2 }       # rc omitted : largest LJ/Exp6 cutoff (12.5 ang)
+      long_range_correction: true
+  - physics_regression_noise
+
++global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang

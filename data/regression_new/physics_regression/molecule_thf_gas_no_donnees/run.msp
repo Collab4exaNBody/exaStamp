@@ -1,0 +1,31 @@
+# Flexible molecules: molecule_thf_gas with the DONNEES file settings given in the input file (read_fatomes_mol
+# reaction_field and long_range_correction slots). The references are copies of those of molecule_thf_gas : both ways
+# of giving the settings must produce the same system (energies included, the reaction field self pairs only change
+# the energy).
+includes:
+  - ../common.yaml
+  - config_molecule.msp
+
+compute_bonding_forces:
+  - compute_force_bond
+  - compute_force_bend
+  - compute_force_torsion
+  - compute_force_improper
+  - intramolecular_pair_force
+
+setup_system:
+  - domain:
+      cell_size: 10. ang
+      periodic: [ false, false, false ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_thf_gas"
+      # DONNEES_thf_gas : ReactionField 1, ReactionField_epsilon 100.0, ReactionField_rc 12.5e-10, ReactionField_selfpairs 1
+      reaction_field: { epsilon: 100.0, rc: 12.5 ang, self_pairs: true }
+      # DONNEES_thf_gas : CorrectionVdwLongueDistance 1
+      long_range_correction: true
+  - physics_regression_noise
+
++global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
