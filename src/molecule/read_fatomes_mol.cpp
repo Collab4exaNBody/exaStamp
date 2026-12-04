@@ -74,6 +74,38 @@ under the License.
 
 namespace exaStamp
 {
+  // reaction field parameters given in the input file instead of the DONNEES file
+  struct FAtomesReactionField
+  {
+    double m_epsilon = 0.0;
+    double m_rc = -1.0;        // < 0 : largest LJ/Exp6 cutoff
+    bool m_self_pairs = false;
+  };
+}
+
+namespace YAML
+{
+  template<> struct convert< exaStamp::FAtomesReactionField >
+  {
+    static inline bool decode(const Node& node, exaStamp::FAtomesReactionField& rf)
+    {
+      if( ! node.IsMap() ) return false;
+      for(const auto& kv : node)
+      {
+        const std::string k = kv.first.as<std::string>();
+        if( k!="epsilon" && k!="rc" && k!="self_pairs" ) { onika::lerr << "read_fatomes_mol: unknown reaction_field key '"<<k<<"'" << std::endl; return false; }
+      }
+      if( ! node["epsilon"] ) { onika::lerr << "read_fatomes_mol: reaction_field needs epsilon" << std::endl; return false; }
+      rf.m_epsilon = node["epsilon"].as<double>();
+      if( node["rc"] ) rf.m_rc = node["rc"].as<onika::physics::Quantity>().convert();
+      if( node["self_pairs"] ) rf.m_self_pairs = node["self_pairs"].as<bool>();
+      return true;
+    }
+  };
+}
+
+namespace exaStamp
+{
   using namespace exanb;
 
   // Reads FAtomes files (ASCII). The sections must come in this order: atom types, Potentiel, PositionDesAtomes,
@@ -84,7 +116,8 @@ namespace exaStamp
   {
     ADD_SLOT( MPI_Comm                         , mpi                      , INPUT       , MPI_COMM_WORLD  );
     ADD_SLOT( std::string                      , filename                 , INPUT       , REQUIRED , DocString{"FAtomes file"} );
-    ADD_SLOT( std::string                      , stampinput               , INPUT       , OPTIONAL , DocString{"DONNEES file : reaction field, long range correction, reaction field self pairs"} );
+    ADD_SLOT( std::string                      , stampinput               , INPUT       , OPTIONAL , DocString{"DONNEES file : reaction field, long range correction, reaction field self pairs. Exclusive with reaction_field"} );
+    ADD_SLOT( FAtomesReactionField             , reaction_field           , INPUT       , OPTIONAL , DocString{"Reaction field instead of the DONNEES file : { epsilon: <dielectric constant>, rc: <cutoff> (default : largest LJ/Exp6 cutoff), self_pairs: <bool> (default false) }"} );
     ADD_SLOT( Domain                           , domain                   , INPUT_OUTPUT );
     ADD_SLOT( GridT                            , grid                     , INPUT_OUTPUT );
     
@@ -98,8 +131,8 @@ namespace exaStamp
     ADD_SLOT( IntramolecularPairWeighting      , mol_pair_weights         , INPUT_OUTPUT, IntramolecularPairWeighting{} , DocString{"Intramolecular pair weights for each pair of species"} );
     
     ADD_SLOT( IntraFFtypes                     , ffnameVector             , INPUT_OUTPUT , DocString{"Force field type names, indexed by force field type id"} );
-    ADD_SLOT( bool                             , rf_self_pairs            , OUTPUT      , false , DocString{"Reaction field self pairs, from the DONNEES file"} );
-    ADD_SLOT( bool                             , long_range_correction    , OUTPUT      , false , DocString{"Long range correction, from the DONNEES file"} );
+    ADD_SLOT( bool                             , rf_self_pairs            , OUTPUT      , false , DocString{"Reaction field self pairs, from reaction_field or the DONNEES file"} );
+    ADD_SLOT( bool                             , long_range_correction    , INPUT_OUTPUT, false , DocString{"Long range correction. Set it here, or with CorrectionVdwLongueDistance in the DONNEES file"} );
     ADD_SLOT( double                           , rcut_max                 , INPUT_OUTPUT, 0.0 , DocString{"Maximum cutoff, updated with the pair potential cutoffs"} );
 
   public:
@@ -108,8 +141,10 @@ namespace exaStamp
       return R"EOF(
 Reads a molecular system and its force field from an FAtomes file (ASCII) : atom types, pair potentials (cross pairs
 without parameters from mixing rules), positions, velocities, charges, bonded potentials and intramolecular pair weights.
-The optional stampinput file (DONNEES) gives the reaction field parameters (added to all pairs, rf-only for pairs without
-pair potential), the long range correction and the reaction field self pairs.
+The reaction field (added to all pairs, rf-only for pairs without pair potential) and its self pairs are given either by
+the reaction_field slot or by the optional stampinput file (DONNEES, keys ReactionField, ReactionField_epsilon,
+ReactionField_rc, ReactionField_selfpairs), not both. The long range correction is the long_range_correction slot, or
+CorrectionVdwLongueDistance in the DONNEES file. Without either, there is no reaction field and no long range correction.
 )EOF";
     }
 
@@ -1067,13 +1102,27 @@ pair potential), the long range correction and the reaction field self pairs.
           *rcut_max = std::max( *rcut_max , pot.m_params.m_rcut );
         }
         
-        // if available, open and read Stamp init file to get reaction field parameters
+        // reaction field and long range correction : from the reaction_field / long_range_correction slots, or from
+        // the DONNEES file (stampinput)
+        if( stampinput.has_value() && reaction_field.has_value() )
+        {
+          fatal_error() << "read_fatomes_mol: give the reaction field with reaction_field or with the DONNEES file (stampinput), not both" << std::endl;
+        }
+        bool use_rf = false;
+        double rf_epsilon = 0.0;
+        double rf_rc = -1.0;
+        if( reaction_field.has_value() )
+        {
+          use_rf = true;
+          rf_epsilon = reaction_field->m_epsilon;
+          rf_rc = reaction_field->m_rc;
+          *rf_self_pairs = reaction_field->m_self_pairs;
+        }
         if( stampinput.has_value() )
         {
+          file.clear();
           file.open( onika::data_file_path( *stampinput ) );
-        }
-        if( file.good() )
-        {
+          if( ! file ) fatal_error() << "read_fatomes_mol: cannot open DONNEES file "<<*stampinput << std::endl;
           ldbg << "Reading additional init file "<< *stampinput << std::endl;
           lineno = -1;
           std::map< std::string , double > init;
@@ -1084,18 +1133,28 @@ pair potential), the long range correction and the reaction field self pairs.
             next_line() >> k >> v;
             init[k] = v;
           }
-          if( init["CorrectionVdwLongueDistance"] == 1 ) {
-            *long_range_correction = true;
+          file.close();
+          if( init.count("CorrectionVdwLongueDistance") )
+          {
+            const bool lrc = ( init["CorrectionVdwLongueDistance"] == 1 );
+            if( *long_range_correction && ! lrc )
+            {
+              fatal_error() << "read_fatomes_mol: long_range_correction is true but CorrectionVdwLongueDistance is 0 in "<<*stampinput << std::endl;
+            }
+            *long_range_correction = lrc;
           }
           if( init["ReactionField"] == 1 )
           {
-            if( init["ReactionField_selfpairs"] == 1 ) {
-              *rf_self_pairs = true;
-            }
-            double rf_epsilon = init["ReactionField_epsilon"];
-            double rf_rc = init["ReactionField_rc"];
-            rf_rc = EXASTAMP_QUANTITY( rf_rc * m ); // StampV4 has implicit meter unit for distances
-
+            use_rf = true;
+            *rf_self_pairs = ( init["ReactionField_selfpairs"] == 1 );
+            rf_epsilon = init["ReactionField_epsilon"];
+            rf_rc = init["ReactionField_rc"];
+            if( rf_rc >= 0.0 ) rf_rc = EXASTAMP_QUANTITY( rf_rc * m ); // StampV4 has implicit meter unit for distances
+          }
+        }
+        if( use_rf )
+        {
+          {
             /* if rf_rc < 0, the convention is to take rf_rc = max (rc from LJ/Exp6)*/
             if (rf_rc < 0.0) rf_rc = *rcut_max;
 
