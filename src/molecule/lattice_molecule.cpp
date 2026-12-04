@@ -147,7 +147,11 @@ fractional. The force field is given separately, with molecule_force_field.
 Template keys :
   name        molecule name
   atoms       inline atoms : [ species, x, y, z ] or [ species, x, y, z, charge ]
-  file        .mol (MDL V2000) or .mol2 (Tripos) file, instead of atoms
+  file        .mol (MDL V2000), .mol2 (Tripos) or Stamp FAtomes file, instead of atoms
+  format      mol, sdf, mol2 or fatomes (default : from the extension, fatomes for names starting with FAtomes)
+  molecule    FAtomes : index of the molecule of the file (molecules numbered from the bonds by smallest atom id),
+              needed if the file holds several molecules. Atom types (nom) are the species, the Zmatrice neighbour
+              order is kept, charges default to the atom charges of the file, Reactivite sets the reactivity
   species_key mol2 column mapped to species : type (default), name or element. In .mol files, the element symbol
   species_map map from file key to species name, e.g. { C.ar: Cno2 }
   species     list of species names, one per atom, overrides the file keys
@@ -472,7 +476,7 @@ operation.
     inline LatticeMoleculeResolved resolve_template( const YAML::Node& node , const Mat3d& inv_H )
     {
       static const std::set<std::string> keys = { "name","atoms","file","species_key","species_map","species","coordinates",
-                                                  "bonds","connectivity","bond_tolerance","charges","reactivity" };
+                                                  "bonds","connectivity","bond_tolerance","charges","reactivity","format","molecule" };
       for(const auto& kv : node)
       {
         const std::string k = kv.first.as<std::string>();
@@ -488,15 +492,26 @@ operation.
 
       if( node["atoms"].IsDefined() == node["file"].IsDefined() ) fatal_error() << "lattice_molecule: template "<<raw.m_name<<" needs either atoms or file" << std::endl;
       bool file_bonds = false;
+      bool is_fatomes = false;
       if( node["file"] )
       {
         const std::string fname = onika::data_file_path( node["file"].as<std::string>() );
         std::string ext = fname.substr( fname.rfind('.')+1 );
         for(auto& ch : ext) ch = std::tolower(static_cast<unsigned char>(ch));
         const std::string skey = node["species_key"] ? node["species_key"].as<std::string>() : "type";
-        if( ext == "mol" || ext == "sdf" ) read_mdl_molfile( fname, raw );
-        else if( ext == "mol2" ) read_tripos_mol2( fname, skey, raw );
-        else fatal_error() << "lattice_molecule: "<<fname<<" : unknown template file format (.mol, .sdf or .mol2)" << std::endl;
+        std::string fmt;
+        if( node["format"] ) fmt = node["format"].as<std::string>();
+        else
+        {
+          const std::string base = fname.substr( fname.rfind('/')+1 );
+          if( ext == "mol" || ext == "sdf" || ext == "mol2" ) fmt = ext;
+          else if( base.compare(0,7,"FAtomes") == 0 ) fmt = "fatomes";
+        }
+        if( node["molecule"] && fmt != "fatomes" ) fatal_error() << "lattice_molecule: template key molecule is for FAtomes files" << std::endl;
+        if( fmt == "mol" || fmt == "sdf" ) read_mdl_molfile( fname, raw );
+        else if( fmt == "mol2" ) read_tripos_mol2( fname, skey, raw );
+        else if( fmt == "fatomes" ) { read_fatomes_template( fname, node["molecule"] ? node["molecule"].as<long>() : -1 , raw ); is_fatomes = true; }
+        else fatal_error() << "lattice_molecule: "<<fname<<" : unknown template file format (.mol, .sdf, .mol2, or format: fatomes)" << std::endl;
         if( raw.m_fractional ) fatal_error() << "lattice_molecule: template files have cartesian coordinates" << std::endl;
         file_bonds = true;
       }
@@ -534,7 +549,8 @@ operation.
       for(const auto& s : sp_names) tp.m_type.push_back( species_index(s) );
 
       // charges
-      const std::string charges = node["charges"] ? node["charges"].as<std::string>() : "species";
+      // FAtomes : the charges of the atoms (individual changes included), as read_fatomes_mol
+      const std::string charges = node["charges"] ? node["charges"].as<std::string>() : ( is_fatomes ? "template" : "species" );
       if( charges == "species" ) { for(int t : tp.m_type) tp.m_charge.push_back( species->at(t).m_charge ); }
       else if( charges == "template" )
       {
@@ -582,7 +598,23 @@ operation.
       else bonds = raw.m_bonds;
 
       tp.m_neighbors.assign( na , std::array<int,4>{-1,-1,-1,-1} );
-      if( cnode )
+      const bool file_connectivity = ! bnode && ! cnode && ! raw.m_connectivity.empty();
+      if( file_connectivity )
+      {
+        // ordered neighbour lists of the file (FAtomes Zmatrice), kept as given
+        tp.m_neighbors = raw.m_connectivity;
+        for(size_t a=0;a<na;a++) for(int k=0;k<4;k++)
+        {
+          const int b = tp.m_neighbors[a][k];
+          if( b < 0 ) continue;
+          if( std::find( tp.m_neighbors[b].begin(), tp.m_neighbors[b].end(), int(a) ) == tp.m_neighbors[b].end() )
+          {
+            fatal_error() << "lattice_molecule: template "<<raw.m_name<<" : atom "<<a+1<<" lists "<<b+1<<" as neighbour, but not the reverse" << std::endl;
+          }
+          if( int(a) < b ) bonds.push_back( { int(a) , b } );
+        }
+      }
+      else if( cnode )
       {
         // ordered neighbour lists (the order sets the atom order of improper torsions), kept as given
         if( ! cnode.IsSequence() || cnode.size() != na ) fatal_error() << "lattice_molecule: template "<<raw.m_name<<" : connectivity needs one list per atom ("<<na<<")" << std::endl;
@@ -617,7 +649,7 @@ operation.
         }
         fatal_error() << "lattice_molecule: template "<<raw.m_name<<" : atom "<<a+1<<" has more than 4 bonds" << std::endl;
       };
-      if( ! cnode ) for(const auto& b : bonds)
+      if( ! cnode && ! file_connectivity ) for(const auto& b : bonds)
       {
         if( b.first<0 || b.second<0 || size_t(b.first)>=na || size_t(b.second)>=na || b.first==b.second )
         {
@@ -650,6 +682,11 @@ operation.
           if( ! polymer_reactivity_from_name(s,r) ) fatal_error() << "lattice_molecule: unknown reactivity '"<<s<<"'" << std::endl;
           tp.m_reactivity.push_back( r );
         }
+        tp.m_has_reactivity = true;
+      }
+      else if( ! raw.m_reactivity.empty() )
+      {
+        tp.m_reactivity = raw.m_reactivity;
         tp.m_has_reactivity = true;
       }
 

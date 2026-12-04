@@ -26,6 +26,10 @@ under the License.
 #include <onika/physics/units.h>
 #include <onika/log.h>
 #include <yaml-cpp/yaml.h>
+#include <exanb/defbox/deformation.h>
+#include <exanb/defbox/deformation_math.h>
+#include <exaStamp/molecule/molecule_numbering.h>
+#include <exaStamp/molecule/polymer_state.h>
 
 #include <string>
 #include <vector>
@@ -292,6 +296,8 @@ namespace exaStamp
     bool m_has_charges = false;
     bool m_fractional = false;
     std::vector< std::pair<int,int> > m_bonds; // 0-based atom indices
+    std::vector< std::array<int,4> > m_connectivity; // ordered neighbour lists (FAtomes Zmatrice), empty if none
+    std::vector<int> m_reactivity;             // POLY_* codes (FAtomes Reactivite), empty if none
   };
 
   // MDL molfile V2000 : cartesian coordinates (ang), element symbols, bond table (1-based)
@@ -722,6 +728,198 @@ namespace exaStamp
       mols.push_back( std::move(m) );
     }
     return mols;
+  }
+
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Stamp FAtomes file as a molecule template : atom type names (species names, the 'nom' of the atom types),
+  // cartesian positions (PositionDesAtomesCart), individual charges (ModificationChargeDesAtomes, otherwise the charge
+  // of the atom type), connectivity (Zmatrice, neighbour order kept) and reactivity (Reactivite). The molecules of the
+  // file are numbered from the bonds in increasing order of their smallest atom id (as idmol in read_fatomes_mol);
+  // molecule_index selects one (-1 : the file must hold a single molecule). The molecule is made whole with the
+  // periodic cell of the file (maille_long, maille_angle).
+  inline void read_fatomes_template( const std::string& file_name, long molecule_index, LatticeMoleculeTemplate& tpl )
+  {
+    std::ifstream f( file_name );
+    if( ! f ) onika::fatal_error() << "lattice_molecule: cannot open " << file_name << std::endl;
+    std::vector<std::string> lines;
+    {
+      std::string line;
+      while( std::getline(f,line) )
+      {
+        const auto com = line.find('*');
+        if( com != std::string::npos ) line = line.substr(0,com);
+        while( ! line.empty() && std::isspace(static_cast<unsigned char>(line.back())) ) line.pop_back();
+        size_t b = 0; while( b<line.size() && std::isspace(static_cast<unsigned char>(line[b])) ) ++b;
+        if( b < line.size() ) lines.push_back( line.substr(b) );
+      }
+    }
+    auto unit_name = [](std::string u) -> std::string
+    {
+      static const std::map<std::string,std::string> rep = { {"deg","degree"}, {"metre","m"} };
+      const auto it = rep.find(u);
+      return it!=rep.end() ? it->second : u;
+    };
+
+    std::map<std::string,double> type_charge;
+    std::string cur_type;
+    double La=0., Lb=0., Lc=0., an_a=90., an_b=90., an_c=90.;
+    bool cell_read = false;
+    std::vector<std::string> atype;
+    std::vector<Vec3d> pos;
+    std::vector<double> charge;
+    std::vector< std::array<int64_t,4> > con;
+    std::vector<int> react;
+    bool has_con = false;
+
+    auto count_after = [&](size_t& i, const std::string& kw) -> size_t
+    {
+      if( i+1 >= lines.size() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : no count after "<<kw << std::endl;
+      ++i;
+      return std::stoul( lines[i] );
+    };
+
+    for(size_t i=0;i<lines.size();i++)
+    {
+      std::istringstream iss( lines[i] );
+      std::string kw; iss >> kw;
+      if( kw == "nom" ) { iss >> cur_type; }
+      else if( kw == "charge" && ! cur_type.empty() )
+      {
+        double q; std::string u; iss >> q >> u;
+        type_charge[cur_type] = onika::physics::make_quantity( q , u.empty() ? "e-" : u ).convert();
+      }
+      else if( kw == "maille_long" && ! cell_read ) { iss >> La >> Lb >> Lc; }
+      else if( kw == "maille_angle" && ! cell_read ) { iss >> an_a >> an_b >> an_c; cell_read = true; }
+      else if( kw == "PositionDesAtomesCart" )
+      {
+        std::string u; iss >> u; u = unit_name( u.empty() ? "ang" : u );
+        const size_t n = count_after( i , kw );
+        for(size_t k=0;k<n;k++)
+        {
+          std::istringstream l( lines.at(++i) );
+          std::string t; double x,y,z;
+          if( ! ( l >> t >> x >> y >> z ) ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad position line '"<<lines[i]<<"'" << std::endl;
+          atype.push_back( t );
+          pos.push_back( Vec3d{ onika::physics::make_quantity(x,u).convert() , onika::physics::make_quantity(y,u).convert() , onika::physics::make_quantity(z,u).convert() } );
+        }
+        charge.assign( n , 0.0 );
+        for(size_t k=0;k<n;k++)
+        {
+          const auto it = type_charge.find( atype[k] );
+          if( it == type_charge.end() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : atom type "<<atype[k]<<" has no description" << std::endl;
+          charge[k] = it->second;
+        }
+        con.assign( n , std::array<int64_t,4>{-1,-1,-1,-1} );
+      }
+      else if( kw == "ModificationChargeDesAtomes" )
+      {
+        std::string u; iss >> u; u = unit_name( u.empty() ? "e-" : u );
+        const size_t n = count_after( i , kw );
+        for(size_t k=0;k<n;k++)
+        {
+          std::istringstream l( lines.at(++i) );
+          int64_t id; double q; l >> id >> q;
+          if( id < 0 || size_t(id) >= charge.size() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad atom id "<<id<<" in ModificationChargeDesAtomes" << std::endl;
+          charge[id] = onika::physics::make_quantity(q,u).convert();
+        }
+      }
+      else if( kw == "Zmatrice" )
+      {
+        const size_t n = count_after( i , kw );
+        has_con = true;
+        for(size_t k=0;k<n;k++)
+        {
+          std::istringstream l( lines.at(++i) );
+          int64_t id, c[4] = {-1,-1,-1,-1};
+          l >> id >> c[0] >> c[1] >> c[2] >> c[3];
+          if( id < 0 || size_t(id) >= con.size() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad atom id "<<id<<" in Zmatrice" << std::endl;
+          for(int m=0;m<4;m++) con[id][m] = c[m];
+        }
+      }
+      else if( kw == "Reactivite" )
+      {
+        const size_t n = count_after( i , kw );
+        react.assign( atype.size() , POLY_INERT );
+        for(size_t k=0;k<n;k++)
+        {
+          std::istringstream l( lines.at(++i) );
+          int64_t id; std::string rn; l >> id >> rn;
+          int r = POLY_INERT;
+          if( id < 0 || size_t(id) >= react.size() || ! polymer_reactivity_from_name(rn,r) ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad Reactivite entry '"<<lines[i]<<"'" << std::endl;
+          react[id] = r;
+        }
+      }
+    }
+    const size_t n = atype.size();
+    if( n == 0 ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : no PositionDesAtomesCart section" << std::endl;
+    if( ! has_con ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : no Zmatrice section (bonds)" << std::endl;
+
+    // molecules of the file, numbered as read_fatomes_mol does
+    std::vector<uint64_t> ids( n ), mol_index;
+    std::vector< std::array<uint64_t,4> > ucon( n );
+    for(size_t k=0;k<n;k++) { ids[k] = k; for(int m=0;m<4;m++) ucon[k][m] = con[k][m] < 0 ? std::numeric_limits<uint64_t>::max() : uint64_t(con[k][m]); }
+    const size_t nmol = number_molecules_by_connectivity( ids, ucon, mol_index );
+    if( molecule_index < 0 )
+    {
+      if( nmol != 1 ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" holds "<<nmol<<" molecules : choose one with the template key molecule (0 to "<<nmol-1<<")" << std::endl;
+      molecule_index = 0;
+    }
+    if( size_t(molecule_index) >= nmol ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" holds "<<nmol<<" molecules, molecule "<<molecule_index<<" does not exist" << std::endl;
+
+    std::vector<int> local( n , -1 );
+    std::vector<size_t> atoms;
+    for(size_t k=0;k<n;k++) if( mol_index[k] == uint64_t(molecule_index) ) { local[k] = atoms.size(); atoms.push_back(k); }
+
+    // whole molecule : each atom at the image closest to the neighbour it was reached from
+    Mat3d H = onika::math::make_identity_matrix();
+    const bool periodic = cell_read && La > 0.0 && Lb > 0.0 && Lc > 0.0;
+    if( periodic )
+    {
+      if( an_a!=90 || an_b!=90 || an_c!=90 ) H = deformation_to_matrix( Deformation{ { an_a*M_PI/180, an_b*M_PI/180, an_c*M_PI/180 } , { La , Lb , Lc } } );
+      else H = onika::math::make_diagonal_matrix( Vec3d{ La , Lb , Lc } );
+    }
+    const Mat3d inv_H = inverse(H);
+    std::vector<Vec3d> wpos( n );
+    std::vector<int> done( n , 0 );
+    std::vector<size_t> stack = { atoms.front() };
+    wpos[ atoms.front() ] = pos[ atoms.front() ];
+    done[ atoms.front() ] = 1;
+    while( ! stack.empty() )
+    {
+      const size_t a = stack.back(); stack.pop_back();
+      for(int m=0;m<4;m++)
+      {
+        const int64_t b = con[a][m];
+        if( b < 0 || done[b] ) continue;
+        Vec3d d = pos[b] - pos[a];
+        if( periodic ) d = H * frac_min_image( inv_H * d );
+        wpos[b] = wpos[a] + d;
+        done[b] = 1;
+        stack.push_back( b );
+      }
+    }
+
+    tpl.m_atom_key.clear(); tpl.m_atom_z.clear(); tpl.m_atom_pos.clear(); tpl.m_atom_charge.clear();
+    tpl.m_connectivity.clear(); tpl.m_reactivity.clear(); tpl.m_bonds.clear();
+    for(size_t a : atoms)
+    {
+      tpl.m_atom_key.push_back( atype[a] );
+      tpl.m_atom_z.push_back( 0 );
+      tpl.m_atom_pos.push_back( wpos[a] );
+      tpl.m_atom_charge.push_back( charge[a] );
+      std::array<int,4> nb = {-1,-1,-1,-1};
+      for(int m=0;m<4;m++)
+      {
+        const int64_t b = con[a][m];
+        if( b < 0 ) continue;
+        if( local[b] < 0 ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : atom "<<a<<" is bonded to atom "<<b<<" of another molecule" << std::endl;
+        nb[m] = local[b];
+      }
+      tpl.m_connectivity.push_back( nb );
+      if( ! react.empty() ) tpl.m_reactivity.push_back( react[a] );
+    }
+    tpl.m_has_charges = true;
   }
 
 }
