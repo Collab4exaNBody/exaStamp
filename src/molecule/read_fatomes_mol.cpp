@@ -132,6 +132,7 @@ namespace exaStamp
     
     ADD_SLOT( IntraFFtypes                     , ffnameVector             , INPUT_OUTPUT , DocString{"Force field type names, indexed by force field type id"} );
     ADD_SLOT( bool                             , rf_self_pairs            , OUTPUT      , false , DocString{"Reaction field self pairs, from reaction_field or the DONNEES file"} );
+    ADD_SLOT( bool                             , force_field_only         , INPUT       , false , DocString{"Read the species and the force field only : no atom is created and the domain is not changed (the system is built by another operator, e.g. lattice_molecule)"} );
     ADD_SLOT( bool                             , long_range_correction    , INPUT_OUTPUT, false , DocString{"Long range correction. Set it here, or with CorrectionVdwLongueDistance in the DONNEES file"} );
     ADD_SLOT( double                           , rcut_max                 , INPUT_OUTPUT, 0.0 , DocString{"Maximum cutoff, updated with the pair potential cutoffs"} );
 
@@ -145,6 +146,9 @@ The reaction field (added to all pairs, rf-only for pairs without pair potential
 the reaction_field slot or by the optional stampinput file (DONNEES, keys ReactionField, ReactionField_epsilon,
 ReactionField_rc, ReactionField_selfpairs), not both. The long range correction is the long_range_correction slot, or
 CorrectionVdwLongueDistance in the DONNEES file. Without either, there is no reaction field and no long range correction.
+With force_field_only, only the species and the force field are read (with the reaction field and long range correction
+settings) : no atom is created and the domain is left unchanged, for a system built by another operator such as
+lattice_molecule (which can take its molecule template from the same FAtomes file).
 )EOF";
     }
 
@@ -1192,102 +1196,111 @@ CorrectionVdwLongueDistance in the DONNEES file. Without either, there is no rea
         }
         ldbg << "global pair potential rcut = "<< *rcut_max << std::endl;
         
-        double cell_size = domain->cell_size() > 0.0 ? domain->cell_size() : 8.0 ;
-        ldbg << "cell_size = "<<cell_size << std::endl;
-        const IJK grid_dims = { static_cast<ssize_t>(ceil(Lx/cell_size)) , static_cast<ssize_t>(ceil(Ly/cell_size)) , static_cast<ssize_t>(ceil(Lz/cell_size)) };
-        if( grid_dims.i==grid_dims.j && grid_dims.j==grid_dims.k )
+        if( *force_field_only )
         {
-          double cell_size_ratio = ( Lx / grid_dims.i ) / cell_size;
-          if( cell_size_ratio > 0.5 && cell_size_ratio < 1.5 )
-          {
-            cell_size = Lx / grid_dims.i;
-            ldbg << "modify cell_size to "<<cell_size<<" to avoid XForm"<<std::endl;
-          }
+          ldbg << "force_field_only : "<<count<<" atoms of the file are not created, the domain is unchanged" << std::endl;
+          molecules->m_molecules.clear();
+          molecules->m_molecule_type.clear();
         }
-        domain->set_cell_size( cell_size );
+        else
+        {
+          double cell_size = domain->cell_size() > 0.0 ? domain->cell_size() : 8.0 ;
+          ldbg << "cell_size = "<<cell_size << std::endl;
+          const IJK grid_dims = { static_cast<ssize_t>(ceil(Lx/cell_size)) , static_cast<ssize_t>(ceil(Ly/cell_size)) , static_cast<ssize_t>(ceil(Lz/cell_size)) };
+          if( grid_dims.i==grid_dims.j && grid_dims.j==grid_dims.k )
+          {
+            double cell_size_ratio = ( Lx / grid_dims.i ) / cell_size;
+            if( cell_size_ratio > 0.5 && cell_size_ratio < 1.5 )
+            {
+              cell_size = Lx / grid_dims.i;
+              ldbg << "modify cell_size to "<<cell_size<<" to avoid XForm"<<std::endl;
+            }
+          }
+          domain->set_cell_size( cell_size );
 
-        domain->set_grid_dimension( grid_dims );
-        ldbg << "domain grid = "<<grid_dims<< std::endl;
-        Vec3d dom_size = grid_dims * cell_size;
-        ldbg << "domain size = "<< dom_size << std::endl;
-        domain->set_bounds( { {0.0,0.0,0.0} , dom_size } );
-        const Mat3d dom_H = make_diagonal_matrix( dom_size );
-        domain->set_xform( H * inverse( dom_H ) );
-        ldbg << "domain = " << *domain << std::endl;
-        const Mat3d dom_xform = domain->xform() ;
+          domain->set_grid_dimension( grid_dims );
+          ldbg << "domain grid = "<<grid_dims<< std::endl;
+          Vec3d dom_size = grid_dims * cell_size;
+          ldbg << "domain size = "<< dom_size << std::endl;
+          domain->set_bounds( { {0.0,0.0,0.0} , dom_size } );
+          const Mat3d dom_H = make_diagonal_matrix( dom_size );
+          domain->set_xform( H * inverse( dom_H ) );
+          ldbg << "domain = " << *domain << std::endl;
+          const Mat3d dom_xform = domain->xform() ;
 
-        const Vec3d xform_a = { dom_xform.m11, dom_xform.m12, dom_xform.m13 };
-        const Vec3d xform_b = { dom_xform.m21, dom_xform.m22, dom_xform.m23 };
-        const Vec3d xform_c = { dom_xform.m31, dom_xform.m32, dom_xform.m33 };
-        const double xform_Lx = norm(xform_a);
-        const double xform_Ly = norm(xform_b);
-        const double xform_Lz = norm(xform_c);
-        ldbg << "xform_a = " << xform_a << " , norm = " << xform_Lx << std::endl;        
-        ldbg << "xform_b = " << xform_b << " , norm = " << xform_Ly << std::endl;        
-        ldbg << "xform_x = " << xform_c << " , norm = " << xform_Lz << std::endl;        
-        ldbg << "xform angle a.b = " << (180/M_PI) * acos( dot(xform_a,xform_b) / ( xform_Lx*xform_Ly ) ) << std::endl;        
-        ldbg << "xform angle a.c = " << (180/M_PI) * acos( dot(xform_a,xform_c) / ( xform_Lx*xform_Lz ) ) << std::endl;        
-        ldbg << "xform angle b.c = " << (180/M_PI) * acos( dot(xform_b,xform_c) / ( xform_Ly*xform_Lz ) ) << std::endl;        
+          const Vec3d xform_a = { dom_xform.m11, dom_xform.m12, dom_xform.m13 };
+          const Vec3d xform_b = { dom_xform.m21, dom_xform.m22, dom_xform.m23 };
+          const Vec3d xform_c = { dom_xform.m31, dom_xform.m32, dom_xform.m33 };
+          const double xform_Lx = norm(xform_a);
+          const double xform_Ly = norm(xform_b);
+          const double xform_Lz = norm(xform_c);
+          ldbg << "xform_a = " << xform_a << " , norm = " << xform_Lx << std::endl;        
+          ldbg << "xform_b = " << xform_b << " , norm = " << xform_Ly << std::endl;        
+          ldbg << "xform_x = " << xform_c << " , norm = " << xform_Lz << std::endl;        
+          ldbg << "xform angle a.b = " << (180/M_PI) * acos( dot(xform_a,xform_b) / ( xform_Lx*xform_Ly ) ) << std::endl;        
+          ldbg << "xform angle a.c = " << (180/M_PI) * acos( dot(xform_a,xform_c) / ( xform_Lx*xform_Lz ) ) << std::endl;        
+          ldbg << "xform angle b.c = " << (180/M_PI) * acos( dot(xform_b,xform_c) / ( xform_Ly*xform_Lz ) ) << std::endl;        
                                     
-        // dense molecule numbering from bond connectivity, and molecule type of each molecule
-        molecules->m_molecule_type = number_molecules_of_atoms( atom_data , atom_molecule_name , molecule_name_map );
-        ldbg << molecules->m_molecule_type.size() << " molecules" << std::endl;
+          // dense molecule numbering from bond connectivity, and molecule type of each molecule
+          molecules->m_molecule_type = number_molecules_of_atoms( atom_data , atom_molecule_name , molecule_name_map );
+          ldbg << molecules->m_molecule_type.size() << " molecules" << std::endl;
 
-        // polymerisation : the monomer of an atom is its molecule in the file
-        if( ! atom_reactivity.empty() )
-        {
-          for(uint64_t i=0;i<count;i++) atom_data[i][field::polystate] = polymer_state_encode( atom_data[i][field::idmol] , atom_reactivity[i] );
-        }
+          // polymerisation : the monomer of an atom is its molecule in the file
+          if( ! atom_reactivity.empty() )
+          {
+            for(uint64_t i=0;i<count;i++) atom_data[i][field::polystate] = polymer_state_encode( atom_data[i][field::idmol] , atom_reactivity[i] );
+          }
 
-        grid->set_offset( IJK{0,0,0} );
-        grid->set_origin( domain->bounds().bmin );
-        grid->set_cell_size( domain->cell_size() );
-        grid->set_dimension( domain->grid_dimension() );
+          grid->set_offset( IJK{0,0,0} );
+          grid->set_origin( domain->bounds().bmin );
+          grid->set_cell_size( domain->cell_size() );
+          grid->set_dimension( domain->grid_dimension() );
 
-        AABB dom_bbox = { {0.0,0.0,0.0} , {0.0,0.0,0.0} }; bool dom_bbox_init=true;
-        for(auto& tp : atom_data)
-        {
-          Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
-          r = r * dom_size;
-          IJK loc = domain_periodic_location( *domain, r ); // grid->locate_cell( r );
-          tp[field::rx] = r.x; tp[field::ry] = r.y; tp[field::rz] = r.z;
-          if( dom_bbox_init )
+          AABB dom_bbox = { {0.0,0.0,0.0} , {0.0,0.0,0.0} }; bool dom_bbox_init=true;
+          for(auto& tp : atom_data)
           {
-            dom_bbox_init = false;
-            dom_bbox.bmin = dom_bbox.bmax = r;
+            Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
+            r = r * dom_size;
+            IJK loc = domain_periodic_location( *domain, r ); // grid->locate_cell( r );
+            tp[field::rx] = r.x; tp[field::ry] = r.y; tp[field::rz] = r.z;
+            if( dom_bbox_init )
+            {
+              dom_bbox_init = false;
+              dom_bbox.bmin = dom_bbox.bmax = r;
+            }
+            else
+            {
+              dom_bbox.bmin = min( dom_bbox.bmin , r );
+              dom_bbox.bmax = max( dom_bbox.bmax , r );
+            }
+            const uint64_t at_id = tp[field::id];
+            if( ! grid->contains(loc) )
+            {
+              fatal_error() <<"particle #"<<at_id<<", ro="<<r<<", r="<<r<<"<< in cell "<<loc<<" not in grid : offset="<<grid->offset()<< " dims="<<grid->dimension() << std::endl;
+            }
+            if( ! is_inside(grid->cell_bounds(loc),r) )
+            {
+              fatal_error()<<"particle #"<<at_id<<", ro="<<r<<", r="<<r<<"<< in cell "<<loc<<" not inside cell bounds ="<<grid->cell_bounds(loc)<<std::endl;
+            }
           }
-          else
-          {
-            dom_bbox.bmin = min( dom_bbox.bmin , r );
-            dom_bbox.bmax = max( dom_bbox.bmax , r );
-          }
-          const uint64_t at_id = tp[field::id];
-          if( ! grid->contains(loc) )
-          {
-            fatal_error() <<"particle #"<<at_id<<", ro="<<r<<", r="<<r<<"<< in cell "<<loc<<" not in grid : offset="<<grid->offset()<< " dims="<<grid->dimension() << std::endl;
-          }
-          if( ! is_inside(grid->cell_bounds(loc),r) )
-          {
-            fatal_error()<<"particle #"<<at_id<<", ro="<<r<<", r="<<r<<"<< in cell "<<loc<<" not inside cell bounds ="<<grid->cell_bounds(loc)<<std::endl;
-          }
-        }
-        ldbg << "dom_bbox=" << dom_bbox <<std::endl;
+          ldbg << "dom_bbox=" << dom_bbox <<std::endl;
 
-        ldbg <<std::endl << "Atomes maille elementaire : "<<atom_data.size()<<std::endl;
-        for(const auto& tp : atom_data)
-        {
-          const Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
-          IJK loc = grid->locate_cell( r ); // domain_periodic_location( *domain, r );
-          grid->cell(loc).push_back( tp );
-        }
+          ldbg <<std::endl << "Atomes maille elementaire : "<<atom_data.size()<<std::endl;
+          for(const auto& tp : atom_data)
+          {
+            const Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
+            IJK loc = grid->locate_cell( r ); // domain_periodic_location( *domain, r );
+            grid->cell(loc).push_back( tp );
+          }
 
         
-        molecules->m_molecules.clear();
-        for(const auto& p : molecule_name_map)
-        {
-          MoleculeSpecies mol = {};
-          mol.set_name( p.first );
-          molecules->m_molecules.push_back( mol );
+          molecules->m_molecules.clear();
+          for(const auto& p : molecule_name_map)
+          {
+            MoleculeSpecies mol = {};
+            mol.set_name( p.first );
+            molecules->m_molecules.push_back( mol );
+          }
         }
       }
 
@@ -1396,11 +1409,22 @@ CorrectionVdwLongueDistance in the DONNEES file. Without either, there is no rea
       /////////////////////////////////////////////////////////////////////////////////////////////
 
       // Broadcast domain parameters computed on MPI rank 0
-      MPI_Bcast( domain.get_pointer() , sizeof(Domain), MPI_CHARACTER, 0, *mpi);
-      assert( check_domain(*domain) );
+      if( ! *force_field_only )
+      {
+        MPI_Bcast( domain.get_pointer() , sizeof(Domain), MPI_CHARACTER, 0, *mpi);
+        assert( check_domain(*domain) );
+      }
 
       // pair potential cutoff, computed on rank 0 only : every process must derive the same ghost distance from it
       MPI_Bcast( rcut_max.get_pointer() , 1 , MPI_DOUBLE , 0 , *mpi );
+
+      if( *force_field_only )
+      {
+        lout << "Force field only : species and force field read, no particle created"<<std::endl;
+        lout << "Pair cutoff max  = "<<*rcut_max<<std::endl;
+        lout << "================================="<< std::endl;
+        return;
+      }
 
       grid->set_offset( IJK{0,0,0} );
       grid->set_origin( domain->bounds().bmin );
