@@ -47,6 +47,7 @@ namespace exaStamp
   // YAML inputs of lattice_molecule : the cell is decoded here, templates are kept as YAML nodes and decoded in
   // execute(), once the species are known.
   struct LatticeMoleculeTemplateInput { YAML::Node m_node; };
+  struct LatticeMoleculeCifInput { YAML::Node m_node; };
   using LatticeMoleculeTemplateInputs = std::vector<LatticeMoleculeTemplateInput>;
 }
 
@@ -64,6 +65,15 @@ namespace YAML
       if( node["alpha"] ) c.alpha = exaStamp::lattice_molecule_angle_rad( node["alpha"] );
       if( node["beta"]  ) c.beta  = exaStamp::lattice_molecule_angle_rad( node["beta"] );
       if( node["gamma"] ) c.gamma = exaStamp::lattice_molecule_angle_rad( node["gamma"] );
+      return true;
+    }
+  };
+  template<> struct convert< exaStamp::LatticeMoleculeCifInput >
+  {
+    static inline bool decode(const Node& node, exaStamp::LatticeMoleculeCifInput& t)
+    {
+      if( ! node.IsMap() ) return false;
+      t.m_node = Clone(node);
       return true;
     }
   };
@@ -86,6 +96,7 @@ namespace exaStamp
   struct LatticeMoleculeResolved
   {
     std::string m_name;
+    int m_moltype = 0;                             // molecule type (index in the molecule names)
     std::vector<int> m_type;                       // species index
     std::vector<double> m_charge;
     std::vector<int> m_reactivity;                 // POLY_* codes
@@ -113,11 +124,12 @@ namespace exaStamp
     ADD_SLOT( ParticleSpecies       , species             , INPUT , REQUIRED , DocString{"Declared species"} );
     ADD_SLOT( MoleculeSpeciesVector , molecules           , INPUT_OUTPUT , MoleculeSpeciesVector{} , DocString{"Molecule descriptions"} );
 
-    ADD_SLOT( LatticeMoleculeCell   , cell                , INPUT , REQUIRED , DocString{"Crystal cell : a, b, c (ang by default) and alpha, beta, gamma (degree by default, 90 if omitted). a is along x, b in the xy plane"} );
+    ADD_SLOT( LatticeMoleculeCell   , cell                , INPUT , OPTIONAL , DocString{"Crystal cell : a, b, c (ang by default) and alpha, beta, gamma (degree by default, 90 if omitted). a is along x, b in the xy plane"} );
     ADD_SLOT( std::string           , space_group         , INPUT , OPTIONAL , DocString{"Space group name (Hermann-Mauguin, standard setting), e.g. P-1, P21/c, P21/n, Pbca"} );
     ADD_SLOT( StringVector          , symmetry_operations , INPUT , OPTIONAL , DocString{"Symmetry operations as in CIF files, e.g. [ \"x,y,z\", \"-x+1/2,y+1/2,-z+1/2\" ]. Exclusive with space_group"} );
     ADD_SLOT( IJK                   , repeat              , INPUT , IJK{1,1,1} , DocString{"Number of unit cells along a, b and c"} );
-    ADD_SLOT( LatticeMoleculeTemplateInputs , templates   , INPUT , REQUIRED , DocString{"Molecule templates : name, atoms (inline) or file (.mol, .mol2), bonds, ... (see the documentation)"} );
+    ADD_SLOT( LatticeMoleculeTemplateInputs , templates   , INPUT , OPTIONAL , DocString{"Molecule templates : name, atoms (inline) or file (.mol, .mol2), bonds, ... (see the documentation)"} );
+    ADD_SLOT( LatticeMoleculeCifInput , cif               , INPUT , OPTIONAL , DocString{"Crystal from a CIF file, instead of cell, symmetry and templates : { file, name, block, species_key, species_map, bond_tolerance }"} );
     ADD_SLOT( double                , symmetry_tolerance  , INPUT , 0.1 , DocString{"Distance (ang) under which two atoms of symmetry images coincide : an image equal to an existing molecule is dropped (molecule on a special position)"} );
 
   public:
@@ -148,6 +160,20 @@ Template keys :
   bond_tolerance  auto bonds : d < bond_tolerance * (r_cov_i + r_cov_j), default 1.15
   charges     species (default) or template (charges of the atoms list or of the mol2 file)
   reactivity  polymerisation reactivity of each atom (ACCEPTEUR, DONNEUR, GRAINE, INERTE, ...), sets polystate
+
+CIF file (cif slot, instead of cell, space_group / symmetry_operations and templates) : the cell, the symmetry
+operations (or the space group name) and the atoms of the asymmetric unit are read from the file. The sites are
+expanded by symmetry (images closer than symmetry_tolerance are one atom), atoms are bonded by covalent radii across
+periodic boundaries and each group of bonded atoms is a molecule. Disordered sites (occupancy < 1, disorder group) and
+polymeric or framework crystals are not supported, hydrogen atoms must be in the file. Keys :
+  file        CIF file
+  name        molecule name of all the molecules
+  block       data block name (default : the first block)
+  species_key site column mapped to species : label (default, e.g. C1, N2) or symbol (type symbol, e.g. C, N)
+  species_map map from site label (or symbol) to species name, e.g. { C1: Cno2, C2: Cnh2, O1: O }
+  bond_tolerance  d < bond_tolerance * (r_cov_i + r_cov_j), default 1.15
+Neighbours of an atom are ordered as the atoms of the molecule : by site (order of the CIF file), then by symmetry
+operation.
 )EOF";
     }
 
@@ -161,52 +187,74 @@ Template keys :
 
       lout << "======== lattice_molecule ========" << std::endl;
 
-      // 1. cell and symmetry operations
-      const Mat3d H = cell->matrix();
-      const Mat3d inv_H = inverse(H);
-      if( space_group.has_value() == symmetry_operations.has_value() )
-      {
-        fatal_error() << "lattice_molecule: give either space_group or symmetry_operations" << std::endl;
-      }
-      std::vector<SymmetryOperation> ops;
-      if( space_group.has_value() ) ops = space_group_operations( *space_group );
-      else for(const auto& s : *symmetry_operations) ops.push_back( parse_symmetry_operation(s) );
-      check_symmetry_group( ops );
-
-      // 2. templates
-      std::vector<LatticeMoleculeResolved> tpls;
-      for(const auto& in : *templates) tpls.push_back( resolve_template( in.m_node , inv_H ) );
-
-      // 3. unit cell content : images of each template, whole, centre wrapped in the cell, duplicates dropped
       const double tol = *symmetry_tolerance;
+      Mat3d H;
+      std::vector<SymmetryOperation> ops;
+      std::string symmetry_origin;
+      std::vector<LatticeMoleculeResolved> tpls;
       std::vector<LatticeMoleculeInstance> ucell;
-      for(size_t t=0;t<tpls.size();t++)
-      {
-        const auto& tp = tpls[t];
-        const size_t na = tp.m_frac.size();
-        for(const auto& op : ops)
-        {
-          LatticeMoleculeInstance mi;
-          mi.m_template = t;
-          mi.m_operation = op.text;
-          mi.m_frac.resize( na );
-          Vec3d centre = {0.,0.,0.};
-          for(size_t a=0;a<na;a++) { mi.m_frac[a] = op.apply( tp.m_frac[a] ); centre = centre + mi.m_frac[a]; }
-          centre = centre / double(na);
-          const Vec3d shift = { std::floor(centre.x+1.e-9) , std::floor(centre.y+1.e-9) , std::floor(centre.z+1.e-9) };
-          for(auto& f : mi.m_frac) f = f - shift;
+      std::vector<std::string> moltype_names;
 
-          bool duplicate = false;
-          for(const auto& other : ucell)
+      if( cif.has_value() )
+      {
+        if( cell.has_value() || space_group.has_value() || symmetry_operations.has_value() || templates.has_value() )
+        {
+          fatal_error() << "lattice_molecule: with cif, the cell, symmetry and molecules come from the CIF file : remove cell, space_group, symmetry_operations and templates" << std::endl;
+        }
+        build_from_cif( cif->m_node, tol, H, ops, symmetry_origin, tpls, ucell, moltype_names );
+      }
+      else
+      {
+        if( ! cell.has_value() || ! templates.has_value() ) fatal_error() << "lattice_molecule: give cell and templates, or cif" << std::endl;
+
+        // 1. cell and symmetry operations
+        H = cell->matrix();
+        const Mat3d inv_H = inverse(H);
+        if( space_group.has_value() == symmetry_operations.has_value() )
+        {
+          fatal_error() << "lattice_molecule: give either space_group or symmetry_operations" << std::endl;
+        }
+        if( space_group.has_value() ) { ops = space_group_operations( *space_group ); symmetry_origin = "space group " + *space_group; }
+        else { for(const auto& s : *symmetry_operations) ops.push_back( parse_symmetry_operation(s) ); symmetry_origin = "symmetry_operations"; }
+        check_symmetry_group( ops );
+
+        // 2. templates
+        for(const auto& in : *templates)
+        {
+          tpls.push_back( resolve_template( in.m_node , inv_H ) );
+          tpls.back().m_moltype = moltype_names.size();
+          moltype_names.push_back( tpls.back().m_name );
+        }
+
+        // 3. unit cell content : images of each template, whole, centre wrapped in the cell, duplicates dropped
+        for(size_t t=0;t<tpls.size();t++)
+        {
+          const auto& tp = tpls[t];
+          const size_t na = tp.m_frac.size();
+          for(const auto& op : ops)
           {
-            const int m = count_coincident_atoms( H, mi, tpls[t], other, tpls[other.m_template], tol );
-            if( m == 0 ) continue;
-            if( other.m_template == int(t) && size_t(m) == na ) { duplicate = true; break; }
-            fatal_error() << "lattice_molecule: the image of "<<tp.m_name<<" by '"<<op.text<<"' overlaps the molecule "
-                          << tpls[other.m_template].m_name<<" ('"<<other.m_operation<<"') with "<<m<<" atoms closer than "
-                          << tol<<" ang : check the template position, the symmetry and symmetry_tolerance" << std::endl;
+            LatticeMoleculeInstance mi;
+            mi.m_template = t;
+            mi.m_operation = op.text;
+            mi.m_frac.resize( na );
+            Vec3d centre = {0.,0.,0.};
+            for(size_t a=0;a<na;a++) { mi.m_frac[a] = op.apply( tp.m_frac[a] ); centre = centre + mi.m_frac[a]; }
+            centre = centre / double(na);
+            const Vec3d shift = { std::floor(centre.x+1.e-9) , std::floor(centre.y+1.e-9) , std::floor(centre.z+1.e-9) };
+            for(auto& f : mi.m_frac) f = f - shift;
+
+            bool duplicate = false;
+            for(const auto& other : ucell)
+            {
+              const int m = count_coincident_atoms( H, mi, tpls[t], other, tpls[other.m_template], tol );
+              if( m == 0 ) continue;
+              if( other.m_template == int(t) && size_t(m) == na ) { duplicate = true; break; }
+              fatal_error() << "lattice_molecule: the image of "<<tp.m_name<<" by '"<<op.text<<"' overlaps the molecule "
+                            << tpls[other.m_template].m_name<<" ('"<<other.m_operation<<"') with "<<m<<" atoms closer than "
+                            << tol<<" ang : check the template position, the symmetry and symmetry_tolerance" << std::endl;
+            }
+            if( ! duplicate ) ucell.push_back( std::move(mi) );
           }
-          if( ! duplicate ) ucell.push_back( std::move(mi) );
         }
       }
       check_close_contacts( H, ucell, tpls );
@@ -244,17 +292,17 @@ Template keys :
       const uint64_t n_cells_ucell = uint64_t(rep.i) * rep.j * rep.k;
       const uint64_t n_molecules = n_cells_ucell * mols_per_cell;
       const uint64_t n_atoms = n_cells_ucell * atoms_per_cell;
-      if( tpls.size() > 255 ) fatal_error() << "lattice_molecule: at most 255 templates" << std::endl;
+      if( moltype_names.size() > 255 ) fatal_error() << "lattice_molecule: at most 255 molecule types" << std::endl;
       molecules->m_molecules.clear();
       molecules->m_bridge_molecules.clear();
-      for(const auto& tp : tpls)
+      for(const auto& name : moltype_names)
       {
         MoleculeSpecies mol = {};
-        mol.set_name( tp.m_name );
+        mol.set_name( name );
         molecules->m_molecules.push_back( mol );
       }
       molecules->m_molecule_type.resize( n_molecules );
-      for(uint64_t g=0;g<n_molecules;g++) molecules->m_molecule_type[g] = ucell[ g % mols_per_cell ].m_template;
+      for(uint64_t g=0;g<n_molecules;g++) molecules->m_molecule_type[g] = tpls[ ucell[ g % mols_per_cell ].m_template ].m_moltype;
       molecules->m_unfold_anchor_id.clear();
       molecules->m_unfold_anchor_pos.clear();
 
@@ -295,12 +343,15 @@ Template keys :
       if( total_atoms != n_atoms ) fatal_error() << "lattice_molecule: generated "<<total_atoms<<" atoms, expected "<<n_atoms << std::endl;
 
       // 7. report
-      lout << "Symmetry ops     = "<<ops.size() << ( space_group.has_value() ? " ("+(*space_group)+")" : std::string() ) << std::endl;
-      for(size_t t=0;t<tpls.size();t++)
+      lout << "Symmetry ops     = "<<ops.size() << " ("<<symmetry_origin<<")" << std::endl;
+      for(size_t t=0;t<moltype_names.size();t++)
       {
         size_t z = 0;
-        for(const auto& mi : ucell) if( mi.m_template == int(t) ) ++z;
-        lout << "Template         = "<<tpls[t].m_name<<" : "<<tpls[t].m_frac.size()<<" atoms, Z = "<<z<< std::endl;
+        std::set<size_t> sizes;
+        for(const auto& mi : ucell) if( tpls[mi.m_template].m_moltype == int(t) ) { ++z; sizes.insert( mi.m_frac.size() ); }
+        std::string sz;
+        for(auto n : sizes) sz += ( sz.empty() ? "" : "/" ) + std::to_string(n);
+        lout << "Molecule         = "<<moltype_names[t]<<" : "<<sz<<" atoms, Z = "<<z<< std::endl;
       }
       lout << "Unit cell        = "<<mols_per_cell<<" molecules, "<<atoms_per_cell<<" atoms"<< std::endl;
       lout << "Repeat           = "<<rep<< std::endl;
@@ -318,6 +369,96 @@ Template keys :
     }
 
   private:
+
+    // CIF : cell, symmetry and sites from the file, molecules from the bonds of the unit cell atoms. Each molecule of the
+    // unit cell is its own template (instance with the identity), all with molecule type 0.
+    inline void build_from_cif( const YAML::Node& node, double tol, Mat3d& H, std::vector<SymmetryOperation>& ops, std::string& symmetry_origin,
+                                std::vector<LatticeMoleculeResolved>& tpls, std::vector<LatticeMoleculeInstance>& ucell,
+                                std::vector<std::string>& moltype_names )
+    {
+      static const std::set<std::string> keys = { "file","name","block","species_key","species_map","bond_tolerance" };
+      for(const auto& kv : node)
+      {
+        const std::string k = kv.first.as<std::string>();
+        if( keys.find(k) == keys.end() ) fatal_error() << "lattice_molecule: unknown cif key '"<<k<<"'" << std::endl;
+      }
+      if( ! node["file"] || ! node["name"] ) fatal_error() << "lattice_molecule: cif needs file and name" << std::endl;
+      const std::string fname = onika::data_file_path( node["file"].as<std::string>() );
+      const auto blocks = read_cif_file( fname );
+      const CifBlock* blk = &blocks.front();
+      if( node["block"] )
+      {
+        const std::string bn = node["block"].as<std::string>();
+        blk = nullptr;
+        for(const auto& b : blocks) if( b.m_name == bn ) blk = &b;
+        if( blk == nullptr ) fatal_error() << "lattice_molecule: no data block "<<bn<<" in "<<fname << std::endl;
+      }
+      else if( blocks.size() > 1 ) lout << "lattice_molecule: "<<fname<<" has "<<blocks.size()<<" data blocks, the first one ("<<blk->m_name<<") is used" << std::endl;
+
+      const LatticeMoleculeCell c = cif_cell( *blk );
+      H = c.matrix();
+      ops = cif_symmetry_operations( *blk , symmetry_origin );
+      check_symmetry_group( ops );
+      const auto sites = cif_sites( *blk );
+      const auto atoms = cif_expand_sites( H, sites, ops, tol );
+
+      // species of each site
+      const std::string skey = node["species_key"] ? node["species_key"].as<std::string>() : "label";
+      if( skey != "label" && skey != "symbol" ) fatal_error() << "lattice_molecule: cif species_key must be label or symbol" << std::endl;
+      std::map<std::string,std::string> smap;
+      if( node["species_map"] ) smap = node["species_map"].as< std::map<std::string,std::string> >();
+      std::vector<int> site_type( sites.size() );
+      std::vector<double> site_rcov( sites.size() );
+      for(size_t s=0;s<sites.size();s++)
+      {
+        std::string k = ( skey == "label" ) ? sites[s].m_label : sites[s].m_symbol;
+        const auto it = smap.find(k);
+        if( it != smap.end() ) k = it->second;
+        site_type[s] = species_index( k );
+        site_rcov[s] = covalent_radius( element_atomic_number( sites[s].m_symbol ) );
+        if( site_rcov[s] == 0.0 ) fatal_error() << "lattice_molecule: CIF atom "<<sites[s].m_label<<" : unknown element '"<<sites[s].m_symbol<<"'" << std::endl;
+      }
+
+      std::vector<double> rcov;
+      std::vector<std::string> names;
+      for(const auto& a : atoms)
+      {
+        rcov.push_back( site_rcov[a.m_site] );
+        names.push_back( sites[a.m_site].m_label + " ('" + ops[a.m_op].text + "')" );
+      }
+      const double btol = node["bond_tolerance"] ? node["bond_tolerance"].as<double>() : 1.15;
+      const auto mols = cif_molecules( H, atoms, rcov, btol, names );
+
+      const std::string mname = node["name"].as<std::string>();
+      moltype_names = { mname };
+      std::set< std::vector<int> > compositions;
+      for(const auto& m : mols)
+      {
+        LatticeMoleculeResolved tp;
+        tp.m_name = mname;
+        tp.m_moltype = 0;
+        for(int i : m.m_atoms)
+        {
+          tp.m_type.push_back( site_type[ atoms[i].m_site ] );
+          tp.m_charge.push_back( species->at( tp.m_type.back() ).m_charge );
+        }
+        tp.m_frac = m.m_frac;
+        tp.m_neighbors = m.m_neighbors;
+        std::vector<int> comp = tp.m_type; std::sort( comp.begin(), comp.end() ); compositions.insert( comp );
+        LatticeMoleculeInstance mi;
+        mi.m_template = tpls.size();
+        mi.m_operation = "x,y,z";
+        mi.m_frac = m.m_frac;
+        tpls.push_back( std::move(tp) );
+        ucell.push_back( std::move(mi) );
+      }
+      lout << "CIF file         = "<<fname<<" (block "<<blk->m_name<<") : "<<sites.size()<<" sites, "<<atoms.size()<<" atoms and "<<mols.size()<<" molecules in the unit cell" << std::endl;
+      lout << "Cell             = a "<<c.a<<" , b "<<c.b<<" , c "<<c.c<<" ang , alpha "<<c.alpha*180/M_PI<<" , beta "<<c.beta*180/M_PI<<" , gamma "<<c.gamma*180/M_PI<<" degree" << std::endl;
+      if( compositions.size() > 1 )
+      {
+        lout << "lattice_molecule: WARNING, the CIF unit cell holds molecules of "<<compositions.size()<<" different compositions, all named "<<mname << std::endl;
+      }
+    }
 
     inline int species_index( const std::string& name )
     {

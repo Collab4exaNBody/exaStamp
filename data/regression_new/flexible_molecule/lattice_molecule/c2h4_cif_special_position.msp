@@ -1,0 +1,29 @@
+# Geometry test of lattice_molecule with a CIF file : a C2H4-shaped molecule on the inversion centre of P21/n, whose
+# asymmetric unit is half the molecule (3 sites). The symmetry images of the sites are merged and the molecules
+# rebuilt from the bonds : Z = 2 (not 4), 6 atoms per molecule, 2x2x2 cells, 96 atoms. The TATB force field only
+# provides the species (no bonded parameters for this molecule) : no time step is done, the check is on positions.
+includes:
+  - config_molecule.msp
+  - tatb_ff.cfg
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - lattice_molecule:
+      cif: { file: c2h4_half.cif, name: C2H4, species_key: symbol, species_map: { C: Cnh2 } }
+      repeat: [ 2, 2, 2 ]
+  - molecule_force_field
+
+simulation_epilog:
+  - molecule_check_numbering: { expected_molecules: 16 }
+  - check_values: { file: c2h4_cif_special_position.dat , samples: 96 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e30 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

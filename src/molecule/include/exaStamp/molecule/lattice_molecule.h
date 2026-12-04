@@ -36,6 +36,8 @@ under the License.
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <limits>
+#include <deque>
 
 namespace exaStamp
 {
@@ -372,6 +374,354 @@ namespace exaStamp
       }
     }
     tpl.m_has_charges = all_charges && ! tpl.m_atom_pos.empty();
+  }
+
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // CIF files (Crystallographic Information File, CIF 1.1 syntax) : data items and loops of one data block.
+  // Tags are stored in lower case. Values keep their text (quotes removed).
+  struct CifBlock
+  {
+    std::string m_name;
+    std::map<std::string,std::string> m_items;
+    std::map<std::string,std::vector<std::string>> m_loops;
+
+    inline const std::string* item( std::initializer_list<const char*> tags ) const
+    {
+      for(const char* t : tags) { const auto it = m_items.find(t); if( it != m_items.end() ) return &it->second; }
+      return nullptr;
+    }
+    inline const std::vector<std::string>* column( std::initializer_list<const char*> tags ) const
+    {
+      for(const char* t : tags) { const auto it = m_loops.find(t); if( it != m_loops.end() ) return &it->second; }
+      return nullptr;
+    }
+  };
+
+  inline std::string cif_lower( std::string s ) { for(auto& c : s) c = std::tolower(static_cast<unsigned char>(c)); return s; }
+
+  // value is unknown ('?') or inapplicable ('.')
+  inline bool cif_missing( const std::string& v ) { return v.empty() || v=="?" || v=="."; }
+
+  // number with optional standard uncertainty, "8.900(2)" -> 8.9
+  inline double cif_number( const std::string& v , const std::string& what )
+  {
+    if( cif_missing(v) ) onika::fatal_error() << "lattice_molecule: CIF value of "<<what<<" is missing" << std::endl;
+    std::string s = v.substr( 0 , v.find('(') );
+    try { size_t pos = 0; const double x = std::stod(s,&pos); if( pos == s.size() ) return x; } catch(...) {}
+    onika::fatal_error() << "lattice_molecule: CIF value '"<<v<<"' of "<<what<<" is not a number" << std::endl;
+    return 0.0;
+  }
+
+  inline std::vector<CifBlock> read_cif_file( const std::string& file_name )
+  {
+    std::ifstream f( file_name );
+    if( ! f ) onika::fatal_error() << "lattice_molecule: cannot open " << file_name << std::endl;
+
+    // tokens : (text, quoted). Text fields (lines between two lines starting with ';') are single quoted tokens
+    std::vector< std::pair<std::string,bool> > tok;
+    std::string line;
+    while( std::getline(f,line) )
+    {
+      if( ! line.empty() && line.back()=='\r' ) line.pop_back();
+      if( ! line.empty() && line[0]==';' )
+      {
+        std::string text = line.substr(1);
+        bool closed = false;
+        while( std::getline(f,line) )
+        {
+          if( ! line.empty() && line.back()=='\r' ) line.pop_back();
+          if( ! line.empty() && line[0]==';' ) { closed = true; break; }
+          text += "\n" + line;
+        }
+        if( ! closed ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : unterminated text field" << std::endl;
+        tok.push_back( { text , true } );
+        continue;
+      }
+      size_t i = 0;
+      const size_t n = line.size();
+      while( i < n )
+      {
+        while( i<n && std::isspace(static_cast<unsigned char>(line[i])) ) ++i;
+        if( i>=n || line[i]=='#' ) break;
+        if( line[i]=='\'' || line[i]=='"' )
+        {
+          const char q = line[i];
+          size_t j = i+1;
+          while( j<n && !( line[j]==q && ( j+1==n || std::isspace(static_cast<unsigned char>(line[j+1])) ) ) ) ++j;
+          if( j>=n ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : unterminated quoted string in '"<<line<<"'" << std::endl;
+          tok.push_back( { line.substr(i+1,j-i-1) , true } );
+          i = j+1;
+        }
+        else
+        {
+          size_t j = i;
+          while( j<n && ! std::isspace(static_cast<unsigned char>(line[j])) ) ++j;
+          tok.push_back( { line.substr(i,j-i) , false } );
+          i = j;
+        }
+      }
+    }
+
+    auto is_keyword = [](const std::pair<std::string,bool>& t) -> bool
+    {
+      if( t.second ) return false;
+      const std::string l = cif_lower(t.first);
+      return l[0]=='_' || l=="loop_" || l.compare(0,5,"data_")==0 || l.compare(0,5,"save_")==0 || l=="global_" || l=="stop_";
+    };
+
+    std::vector<CifBlock> blocks;
+    size_t i = 0;
+    while( i < tok.size() )
+    {
+      const auto& t = tok[i];
+      const std::string l = t.second ? std::string() : cif_lower(t.first);
+      if( ! t.second && l.compare(0,5,"data_")==0 ) { blocks.push_back( CifBlock{} ); blocks.back().m_name = t.first.substr(5); ++i; continue; }
+      if( blocks.empty() ) { ++i; continue; }
+      CifBlock& b = blocks.back();
+      if( ! t.second && l == "loop_" )
+      {
+        ++i;
+        std::vector<std::string> tags;
+        while( i<tok.size() && ! tok[i].second && tok[i].first[0]=='_' ) { tags.push_back( cif_lower(tok[i].first) ); ++i; }
+        std::vector<std::string> values;
+        while( i<tok.size() && ! is_keyword(tok[i]) ) { values.push_back( tok[i].first ); ++i; }
+        if( tags.empty() || values.size() % tags.size() != 0 )
+        {
+          onika::fatal_error() << "lattice_molecule: "<<file_name<<" : loop with "<<tags.size()<<" tags and "<<values.size()<<" values" << std::endl;
+        }
+        for(size_t k=0;k<tags.size();k++)
+        {
+          auto& col = b.m_loops[ tags[k] ];
+          col.clear();
+          for(size_t v=k; v<values.size(); v+=tags.size()) col.push_back( values[v] );
+        }
+        continue;
+      }
+      if( ! t.second && l[0]=='_' )
+      {
+        if( i+1>=tok.size() || is_keyword(tok[i+1]) ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : no value for "<<t.first << std::endl;
+        b.m_items[ l ] = tok[i+1].first;
+        i += 2;
+        continue;
+      }
+      ++i;
+    }
+    if( blocks.empty() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : no data_ block" << std::endl;
+    return blocks;
+  }
+
+  // atom site of the asymmetric unit
+  struct CifSite
+  {
+    std::string m_label;
+    std::string m_symbol;   // element symbol (type_symbol without charge, or from the label)
+    Vec3d m_frac;
+  };
+
+  // element symbol from a CIF type symbol ("O2-" -> "O") or label ("C12" -> "C", "Cl3" -> "Cl", "H1A" -> "H")
+  inline std::string cif_element( const std::string& s )
+  {
+    std::string e;
+    for(char c : s) { if( std::isalpha(static_cast<unsigned char>(c)) ) e.push_back(c); else break; }
+    if( e.empty() ) return e;
+    e[0] = std::toupper(static_cast<unsigned char>(e[0]));
+    for(size_t k=1;k<e.size();k++) e[k] = std::tolower(static_cast<unsigned char>(e[k]));
+    if( e.size() >= 2 && element_atomic_number(e.substr(0,2)) != 0 ) return e.substr(0,2);
+    return e.substr(0,1);
+  }
+
+  inline LatticeMoleculeCell cif_cell( const CifBlock& b )
+  {
+    auto num = [&](const char* tag) -> double
+    {
+      const std::string* v = b.item({tag});
+      if( v == nullptr ) onika::fatal_error() << "lattice_molecule: CIF block "<<b.m_name<<" has no "<<tag << std::endl;
+      return cif_number( *v , tag );
+    };
+    LatticeMoleculeCell c;
+    c.a = num("_cell_length_a"); c.b = num("_cell_length_b"); c.c = num("_cell_length_c");
+    c.alpha = num("_cell_angle_alpha") * M_PI/180.0;
+    c.beta  = num("_cell_angle_beta")  * M_PI/180.0;
+    c.gamma = num("_cell_angle_gamma") * M_PI/180.0;
+    return c;
+  }
+
+  // symmetry operations of the block, or of its space group name if the operations are not listed
+  inline std::vector<SymmetryOperation> cif_symmetry_operations( const CifBlock& b , std::string& origin )
+  {
+    std::vector<SymmetryOperation> ops;
+    if( const auto* col = b.column({"_space_group_symop_operation_xyz","_symmetry_equiv_pos_as_xyz"}) )
+    {
+      for(const auto& s : *col) ops.push_back( parse_symmetry_operation(s) );
+      origin = std::to_string(ops.size()) + " operations listed in the CIF file";
+      return ops;
+    }
+    if( const auto* v = b.item({"_space_group_symop_operation_xyz","_symmetry_equiv_pos_as_xyz"}) )
+    {
+      ops.push_back( parse_symmetry_operation(*v) );
+      origin = "1 operation listed in the CIF file";
+      return ops;
+    }
+    const std::string* hm = b.item({"_space_group_name_h-m_alt","_symmetry_space_group_name_h-m"});
+    if( hm == nullptr || cif_missing(*hm) ) onika::fatal_error() << "lattice_molecule: CIF block "<<b.m_name<<" has neither symmetry operations nor space group name" << std::endl;
+    origin = "space group " + *hm + " of the CIF file";
+    return space_group_operations( *hm );
+  }
+
+  inline std::vector<CifSite> cif_sites( const CifBlock& b )
+  {
+    const auto* lab = b.column({"_atom_site_label"});
+    const auto* fx = b.column({"_atom_site_fract_x"});
+    const auto* fy = b.column({"_atom_site_fract_y"});
+    const auto* fz = b.column({"_atom_site_fract_z"});
+    if( lab==nullptr || fx==nullptr || fy==nullptr || fz==nullptr )
+    {
+      onika::fatal_error() << "lattice_molecule: CIF block "<<b.m_name<<" needs an atom_site loop with label and fract_x, fract_y, fract_z" << std::endl;
+    }
+    const auto* sym = b.column({"_atom_site_type_symbol"});
+    const auto* occ = b.column({"_atom_site_occupancy"});
+    const auto* dis = b.column({"_atom_site_disorder_group"});
+    std::vector<CifSite> sites;
+    for(size_t i=0;i<lab->size();i++)
+    {
+      const std::string& l = (*lab)[i];
+      if( occ && ! cif_missing((*occ)[i]) && std::fabs( cif_number((*occ)[i],"occupancy of "+l) - 1.0 ) > 1.e-3 )
+      {
+        onika::fatal_error() << "lattice_molecule: CIF atom "<<l<<" has occupancy "<<(*occ)[i]<<" : disordered structures are not supported, keep one component with occupancy 1" << std::endl;
+      }
+      if( dis && ! cif_missing((*dis)[i]) )
+      {
+        onika::fatal_error() << "lattice_molecule: CIF atom "<<l<<" belongs to disorder group "<<(*dis)[i]<<" : disordered structures are not supported" << std::endl;
+      }
+      CifSite s;
+      s.m_label = l;
+      s.m_symbol = cif_element( ( sym && ! cif_missing((*sym)[i]) ) ? (*sym)[i] : l );
+      s.m_frac = Vec3d{ cif_number((*fx)[i],"fract_x of "+l) , cif_number((*fy)[i],"fract_y of "+l) , cif_number((*fz)[i],"fract_z of "+l) };
+      sites.push_back( s );
+    }
+    if( sites.empty() ) onika::fatal_error() << "lattice_molecule: CIF block "<<b.m_name<<" has no atom" << std::endl;
+    return sites;
+  }
+
+  // atom of the unit cell, image of a site by a symmetry operation
+  struct CifCellAtom
+  {
+    int m_site = 0;
+    int m_op = 0;
+    Vec3d m_frac;        // in [0,1)
+  };
+
+  inline Vec3d frac_min_image( Vec3d d ) { return d - Vec3d{ std::round(d.x) , std::round(d.y) , std::round(d.z) }; }
+
+  // unit cell atoms : images of the sites, atoms closer than tol (ang) are the same atom (site on a special position)
+  inline std::vector<CifCellAtom> cif_expand_sites( const Mat3d& H, const std::vector<CifSite>& sites, const std::vector<SymmetryOperation>& ops, double tol )
+  {
+    std::vector<CifCellAtom> atoms;
+    for(size_t s=0;s<sites.size();s++)
+    {
+      for(size_t o=0;o<ops.size();o++)
+      {
+        Vec3d f = ops[o].apply( sites[s].m_frac );
+        f = Vec3d{ frac_mod1(f.x) , frac_mod1(f.y) , frac_mod1(f.z) };
+        bool dup = false;
+        for(const auto& a : atoms)
+        {
+          if( norm( H * frac_min_image( f - a.m_frac ) ) < tol )
+          {
+            if( a.m_site != int(s) )
+            {
+              onika::fatal_error() << "lattice_molecule: CIF atoms "<<sites[s].m_label<<" (by '"<<ops[o].text<<"') and "<<sites[a.m_site].m_label
+                                   <<" are closer than "<<tol<<" ang" << std::endl;
+            }
+            dup = true; break;
+          }
+        }
+        if( ! dup ) atoms.push_back( CifCellAtom{ int(s) , int(o) , f } );
+      }
+    }
+    return atoms;
+  }
+
+  // molecule of the unit cell built from bonded atoms
+  struct CifMolecule
+  {
+    std::vector<int> m_atoms;                        // unit cell atom indices, increasing (site, then operation)
+    std::vector<Vec3d> m_frac;                       // whole molecule, centre in the unit cell
+    std::vector< std::array<int,4> > m_neighbors;    // local indices, increasing
+  };
+
+  // bonds : d < bond_tolerance * (r_cov_i + r_cov_j), across periodic boundaries. A molecule that is bonded to its own
+  // periodic image (polymer, framework) is an error.
+  inline std::vector<CifMolecule> cif_molecules( const Mat3d& H, const std::vector<CifCellAtom>& atoms, const std::vector<double>& rcov,
+                                                 double bond_tolerance, const std::vector<std::string>& atom_names )
+  {
+    const size_t n = atoms.size();
+    struct Bond { int j; IJK s; };                   // neighbour j at image shift s : r_j + s - r_i is the bond
+    std::vector< std::vector<Bond> > bonds( n );
+    for(size_t i=0;i<n;i++) for(size_t j=i;j<n;j++)
+    {
+      const double rmax = bond_tolerance * ( rcov[i] + rcov[j] );
+      const Vec3d d0 = atoms[j].m_frac - atoms[i].m_frac;
+      for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) for(int z=-1;z<=1;z++)
+      {
+        if( i==j && x==0 && y==0 && z==0 ) continue;
+        if( norm( H * ( d0 + Vec3d{double(x),double(y),double(z)} ) ) >= rmax ) continue;
+        if( i==j ) onika::fatal_error() << "lattice_molecule: CIF atom "<<atom_names[i]<<" is bonded to its own periodic image : polymeric or framework crystals are not supported" << std::endl;
+        bonds[i].push_back( Bond{ int(j) , IJK{x,y,z} } );
+        bonds[j].push_back( Bond{ int(i) , IJK{-x,-y,-z} } );
+      }
+    }
+
+    std::vector<CifMolecule> mols;
+    std::vector<int> visited( n , 0 );
+    std::vector<IJK> shift( n , IJK{0,0,0} );
+    for(size_t start=0;start<n;start++)
+    {
+      if( visited[start] ) continue;
+      CifMolecule m;
+      std::deque<int> queue = { int(start) };
+      visited[start] = 1;
+      while( ! queue.empty() )
+      {
+        const int i = queue.front(); queue.pop_front();
+        m.m_atoms.push_back( i );
+        for(const auto& b : bonds[i])
+        {
+          const IJK sj = IJK{ shift[i].i + b.s.i , shift[i].j + b.s.j , shift[i].k + b.s.k };
+          if( ! visited[b.j] ) { visited[b.j] = 1; shift[b.j] = sj; queue.push_back( b.j ); }
+          else if( shift[b.j].i!=sj.i || shift[b.j].j!=sj.j || shift[b.j].k!=sj.k )
+          {
+            onika::fatal_error() << "lattice_molecule: the molecule of CIF atom "<<atom_names[start]<<" is bonded to its own periodic image : polymeric or framework crystals are not supported" << std::endl;
+          }
+        }
+      }
+      std::sort( m.m_atoms.begin() , m.m_atoms.end() );
+      std::map<int,int> local;
+      for(size_t k=0;k<m.m_atoms.size();k++) local[ m.m_atoms[k] ] = k;
+      Vec3d centre = {0.,0.,0.};
+      for(int i : m.m_atoms)
+      {
+        const Vec3d f = atoms[i].m_frac + Vec3d{ double(shift[i].i) , double(shift[i].j) , double(shift[i].k) };
+        m.m_frac.push_back( f );
+        centre = centre + f;
+      }
+      centre = centre / double( m.m_atoms.size() );
+      const Vec3d cs = { std::floor(centre.x+1.e-9) , std::floor(centre.y+1.e-9) , std::floor(centre.z+1.e-9) };
+      for(auto& f : m.m_frac) f = f - cs;
+      for(int i : m.m_atoms)
+      {
+        std::vector<int> nb;
+        for(const auto& b : bonds[i]) nb.push_back( local.at(b.j) );
+        std::sort( nb.begin() , nb.end() );
+        if( nb.size() > 4 ) onika::fatal_error() << "lattice_molecule: CIF atom "<<atom_names[i]<<" has "<<nb.size()<<" bonds, 4 at most (check bond_tolerance)" << std::endl;
+        std::array<int,4> a = {-1,-1,-1,-1};
+        for(size_t k=0;k<nb.size();k++) a[k] = nb[k];
+        m.m_neighbors.push_back( a );
+      }
+      mols.push_back( std::move(m) );
+    }
+    return mols;
   }
 
 }

@@ -1,0 +1,33 @@
+# TATB crystal built by lattice_molecule from a CIF file (P-1, asymmetric unit = one molecule, symmetry operations
+# listed in the file), 4x4x1 cells, 768 atoms. The site labels are mapped to the force field species. Same system as
+# tatb_mol2_symops (the CIF coordinates are given at full precision).
+includes:
+  - config_molecule.msp
+  - tatb_ff.cfg
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - lattice_molecule:
+      cif:
+        file: tatb.cif
+        name: TATB
+        species_map: { C1: Cno2, C2: Cnh2, C3: Cno2, C4: Cnh2, C5: Cno2, C6: Cnh2, N1: No2, O1: O, O2: O, N2: No2, O3: O, O4: O, N3: No2, O5: O, O6: O, N4: Nh2, H1: H, H2: H, N5: Nh2, H3: H, H4: H, N6: Nh2, H5: H, H6: H }
+      repeat: [ 4, 4, 1 ]
+  - molecule_force_field
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_cif_p1bar.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 10
+  simulation_thermostate_screen_frequency: 5
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
