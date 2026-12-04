@@ -1,0 +1,57 @@
+# TATB crystal (P-1, Z=2) built by lattice_molecule from an inline template with ordered connectivity (same system as molxyz/tatb_triclinic_xyz, molecule 2 placed by the exact inversion), 4x4x1 cells, 768 atoms.
+includes:
+  - config_molecule.msp
+  - tatb_ff.cfg
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - lattice_molecule:
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      space_group: P-1
+      repeat: [ 4, 4, 1 ]
+      templates:
+        - name: TATB
+          atoms:
+            - [ Cno2, 4.1096048143, 0.5877625985, 1.6421792123 ]
+            - [ Cnh2, 3.4099630934, -0.6478667298, 1.5903815035 ]
+            - [ Cno2, 1.9800935671, -0.6114992818, 1.5903815035 ]
+            - [ Cnh2, 1.2628917506, 0.6154526721, 1.6057289728 ]
+            - [ Cno2, 2.0047683522, 1.8341112084, 1.5616049986 ]
+            - [ Cnh2, 3.4264133004, 1.8518499138, 1.6114842738 ]
+            - [ No2, 5.5145552500, 0.5784124043, 1.7233929039 ]
+            - [ O, 6.1581835352, 1.6172914031, 1.8033276397 ]
+            - [ O, 6.1375442989, -0.4795365291, 1.6888610980 ]
+            - [ No2, 1.2689621991, -1.8178598845, 1.5775919458 ]
+            - [ O, 1.8558926422, -2.8970905749, 1.5200389360 ]
+            - [ O, 0.0493362521, -1.8380807939, 1.6146816632 ]
+            - [ No2, 1.2986189997, 3.0543046762, 1.5027730331 ]
+            - [ O, 0.0685419499, 3.0867780078, 1.4733570503 ]
+            - [ O, 1.9004083768, 4.1369378130, 1.5264337149 ]
+            - [ Nh2, 4.0376585786, -1.7760178773, 1.5277126706 ]
+            - [ H, 4.8907192076, -1.7457446441, 1.5219573697 ]
+            - [ H, 3.6332202508, -2.4934947672, 1.6626425047 ]
+            - [ Nh2, -0.0352728565, 0.6400147519, 1.6485739912 ]
+            - [ H, -0.4568615951, 0.0219154989, 1.6242738315 ]
+            - [ H, -0.5546347926, 1.5462532117, 1.6242738315 ]
+            - [ Nh2, 4.0839467546, 2.9676661649, 1.6095658401 ]
+            - [ H, 3.6449604497, 3.7087326233, 1.5603260428 ]
+            - [ H, 4.9921748805, 2.9112977114, 1.4324304656 ]
+          connectivity: [ [6,2,7], [3,1,16], [4,10,2], [19,5,3], [13,6,4], [5,22,1], [1,8,9], [7], [7], [3,12,11], [10], [10], [14,15,5], [13], [13], [2,18,17], [16], [16], [21,20,4], [19], [19], [23,24,6], [22], [22] ]
+  - molecule_force_field
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_inline_p1bar.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 10
+  simulation_thermostate_screen_frequency: 5
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

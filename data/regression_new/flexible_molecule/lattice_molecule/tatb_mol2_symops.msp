@@ -1,0 +1,34 @@
+# TATB crystal built by lattice_molecule from a Tripos mol2 template (species = atom type column, mol2 charges), symmetry given as operations, 4x4x1 cells, 768 atoms.
+includes:
+  - config_molecule.msp
+  - tatb_ff.cfg
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - lattice_molecule:
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      symmetry_operations: [ "x,y,z", "-x,-y,-z" ]
+      repeat: [ 4, 4, 1 ]
+      templates:
+        - name: TATB
+          file: tatb.mol2
+          species_key: type
+          charges: template
+  - molecule_force_field
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_mol2_symops.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 10
+  simulation_thermostate_screen_frequency: 5
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
