@@ -118,6 +118,38 @@ replicate_molecule_domain:
   - id_map
   - molecule_numbering
 
+# Opens a periodic boundary (default x, see molecule_cut_boundary_bonds) : bonds crossing it are cut, the domain becomes
+# non-periodic along that axis (and expandable by default), particles are redistributed and molecules renumbered (cut
+# chains become separate molecules). Needs up to date ghosts and id_map, e.g. right after read_fatomes_mol or
+# replicate_molecule_domain :
+# setup_system:
+#     - read_fatomes_mol: { ... }
+#     - replicate_molecule_domain
+#     - molecule_cut_boundary
+# Its parameters are those of the operator, set at the top level of the input (a batch takes no parameters) :
+# molecule_cut_boundary_bonds:
+#   direction: y        # x (default), y or z
+#   expandable: true    # default; false only if no terminal atom is moved outside the box
+molecule_cut_boundary:
+  - nbh_dist
+  - move_particles
+  - load_balance_cost_model
+  - load_balance_rcb
+  - migrate_cell_particles
+  - ghost_comm_scheme
+  - ghost_update_all_impl
+  - id_map
+  - molecule_cut_boundary_bonds
+  - move_particles
+  - extend_domain
+  - load_balance_cost_model
+  - load_balance_rcb
+  - migrate_cell_particles
+  - ghost_comm_scheme
+  - ghost_update_all_impl
+  - id_map
+  - molecule_numbering
+
 ######################################################################################################
 ######################################################################################################
 
