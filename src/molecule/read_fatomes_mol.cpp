@@ -132,6 +132,7 @@ namespace exaStamp
     
     ADD_SLOT( IntraFFtypes                     , ffnameVector             , INPUT_OUTPUT , DocString{"Force field type names, indexed by force field type id"} );
     ADD_SLOT( bool                             , rf_self_pairs            , OUTPUT      , false , DocString{"Reaction field self pairs, from reaction_field or the DONNEES file"} );
+    ADD_SLOT( bool                             , read_reactivity          , INPUT       , false , DocString{"Read the polymerisation reactivity (Reactivite section, needed by in situ polymerisation). false (default) : the section is ignored and all atoms are inert"} );
     ADD_SLOT( bool                             , force_field_only         , INPUT       , false , DocString{"Read the species and the force field only : no atom is created and the domain is not changed (the system is built by another operator, e.g. lattice_molecule)"} );
     ADD_SLOT( bool                             , long_range_correction    , INPUT_OUTPUT, false , DocString{"Long range correction. Set it here, or with CorrectionVdwLongueDistance in the DONNEES file"} );
     ADD_SLOT( double                           , rcut_max                 , INPUT_OUTPUT, 0.0 , DocString{"Maximum cutoff, updated with the pair potential cutoffs"} );
@@ -1071,7 +1072,7 @@ lattice_molecule (which can take its molecule template from the same FAtomes fil
 
         // optional polymerisation reactivity (Reactivite section, after ContribDispRepIntra)
         std::vector<int> atom_reactivity;
-        while( !file.eof() )
+        while( *read_reactivity && !file.eof() )
         {
           std::string kw;
           next_line() >> kw;

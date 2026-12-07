@@ -1,8 +1,8 @@
 # Polymerisation of flexible molecules (port of the Stamp4 protocol). Include after config_molecule.msp, define
 # polymerisation_init (parameters) and langevin_thermostat (temperature, seed), and use
 #   numerical_scheme: verlet_polymerisation
-# The system must hold the polymerisation state of atoms : FAtomes Reactivite section, or a molecule dump written
-# with polymer: true.
+# The system must hold the polymerisation state of atoms : FAtomes Reactivite section, read with
+# read_fatomes_mol: { ..., read_reactivity: true } (not read by default), or a molecule dump written with polymer: true.
 
 +init_epilog:
   - polymerisation_init

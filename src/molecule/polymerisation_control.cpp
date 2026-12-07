@@ -21,6 +21,9 @@ under the License.
 #include <onika/log.h>
 
 #include <exaStamp/molecule/polymer_links.h>
+#include <exaStamp/molecule/polymer_state.h>
+#include <exanb/core/make_grid_variant_operator.h>
+#include <exanb/core/grid.h>
 
 #include <limits>
 #include <fstream>
@@ -32,8 +35,11 @@ namespace exaStamp
 {
   using namespace exanb;
 
+  template< class GridT , class = AssertGridHasFields< GridT, field::_polystate > >
   class PolymerisationInit : public OperatorNode
   {
+    ADD_SLOT( MPI_Comm , mpi                , INPUT , MPI_COMM_WORLD );
+    ADD_SLOT( GridT    , grid               , INPUT , REQUIRED );
     ADD_SLOT( double , time_freq            , INPUT , REQUIRED , DocString{"Time between two polymerisation steps (Polymerisation_TimeFreq)"} );
     ADD_SLOT( double , time_start           , INPUT , 0.0 , DocString{"No polymerisation step before this time"} );
     ADD_SLOT( double , time_end             , INPUT , std::numeric_limits<double>::max() , DocString{"No polymerisation step after this time"} );
@@ -62,6 +68,9 @@ to its nearest free acceptor (polymerisation_bond_create), then the system goes 
 polymerisation_phase : approach of rigid monomers, thermalisation of angles and torsions, minimisation, high friction
 Langevin, Langevin. Initializes the polymerisation clock so that the first polymerisation step happens at the first
 time step after time_start.
+A new polymerisation (no state_file) stops with an error if no atom is reactive : the polymerisation state must come
+from the FAtomes Reactivite section (read_fatomes_mol with read_reactivity: true, not read by default) or from a
+molecule dump written with polymer: true.
 )EOF";
     }
 
@@ -86,6 +95,7 @@ time step after time_start.
       }
       else if( ! polymerisation_state->m_initialized )
       {
+        check_reactive_atoms();
         *polymerisation_state = PolymerisationState{};
         polymerisation_state->m_clock = p.m_time_freq;
         polymerisation_state->m_initialized = true;
@@ -94,6 +104,27 @@ time step after time_start.
     }
 
   private:
+    // a new polymerisation needs reactive atoms : without them it would silently run as plain molecular dynamics
+    inline void check_reactive_atoms()
+    {
+      auto cells = grid->cells_accessor();
+      const auto ps_field = grid->field_accessor( field::polystate );
+      const size_t n_cells = grid->number_of_cells();
+      unsigned long n_reactive = 0;
+      for(size_t c=0;c<n_cells;c++) if( ! grid->is_ghost_cell(c) )
+      {
+        const size_t n = cells[c].size();
+        for(size_t p=0;p<n;p++) if( polymer_reactivity( cells[c][ps_field][p] ) != POLY_INERT ) ++ n_reactive;
+      }
+      MPI_Allreduce( MPI_IN_PLACE, &n_reactive, 1, MPI_UNSIGNED_LONG, MPI_SUM, *mpi );
+      if( n_reactive == 0 )
+      {
+        fatal_error() << "polymerisation_init : no reactive atom (all atoms are inert). Read the FAtomes Reactivite section with"
+                      << " read_fatomes_mol: { ..., read_reactivity: true }, or start from a molecule dump written with polymer: true" << std::endl;
+      }
+      lout << "polymerisation : "<<n_reactive<<" reactive atoms" << std::endl;
+    }
+
     inline void read_state( const std::string& fname )
     {
       std::ifstream in( fname );
@@ -112,6 +143,8 @@ time step after time_start.
       s.m_rebuild = true; // connectivity terms of the current phase
     }
   };
+
+  template<class GridT> using PolymerisationInitTmpl = PolymerisationInit<GridT>;
 
   // Writes the polymerisation state next to a restart file (<filename>.poly)
   class WritePolymerisationState : public OperatorNode
@@ -191,7 +224,7 @@ update of the step (steepest descent during the minimisation phase).
 
   ONIKA_AUTORUN_INIT(polymerisation_control)
   {
-    OperatorNodeFactory::instance()->register_factory( "polymerisation_init", make_simple_operator< PolymerisationInit > );
+    OperatorNodeFactory::instance()->register_factory( "polymerisation_init", make_grid_variant_operator< PolymerisationInitTmpl > );
     OperatorNodeFactory::instance()->register_factory( "polymerisation_step_begin", make_simple_operator< PolymerisationStepBegin > );
     OperatorNodeFactory::instance()->register_factory( "write_polymerisation_state", make_simple_operator< WritePolymerisationState > );
   }
