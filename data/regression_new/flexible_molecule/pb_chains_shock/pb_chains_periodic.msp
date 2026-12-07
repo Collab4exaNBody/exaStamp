@@ -1,0 +1,57 @@
+# Polymer chains wrapped across the periodic boundaries, replicated, kept periodic : reference for pb_chains_shock.msp.
+# FAtomes_pb_chains (data/potentials) : 20 polybutadiene chains of 25 units (5040 atoms), 50 A periodic cube, chains
+# crossing every periodic boundary (made with flexible_molecule/pb_chains_unwrap/make_pb_chains.py).
+# replicate_molecule_domain (config_molecule.msp) unfolds the chains, replicates the box 2x1x1 (10080 atoms,
+# 100 x 50 x 50 A) and renumbers molecules : replicas are separate molecules, 40 chains. Then 200 steps of NVE at
+# 300 K (0.1 ps), xyz snapshots (id, velocity, idmol) every 10 steps in xyz_folder/.
+# molecule_check_numbering and molecule_check_bonds (missing, one-sided or long bonds) stop with an error, before and
+# after the run.
+includes:
+  - config_molecule.msp
+
+replicate_domain_cmol:
+  repeat: [ 2 , 1 , 1 ]
+
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_pb_chains"
+      stampinput: "DONNEES_pb_condensed"
+  - replicate_molecule_domain
+  - molecule_check_numbering: { expected_molecules: 40 }
+  - molecule_check_bonds
+  - init_temperature_new: { T: 300. K }
+
++simulation_epilog:
+  - molecule_numbering
+  - molecule_check_numbering: { expected_molecules: 40 }
+  - molecule_check_bonds
+
+compute_bonding_forces:
+  - compute_force_bond
+  - compute_force_bend
+  - compute_force_torsion
+  - compute_force_improper
+  - intramolecular_pair_force
+
+write_snapshot:
+  - timestep_file: "xyz_folder/position_%09d.xyz" # Prefix separated by "/" create folders automatically for write_xyz operator
+  - message: { mesg: "Write xyz " , endl: false }
+  - print_dump_file:
+      rebind: { mesg: filename }
+      body:
+        - message: { endl: true }
+  - write_xyz:
+      fields: ["id", "velocity", "idmol"] # /!\ only short name "velocity" works for output velocity in xyz, to be discussed.
+      units: {velocity: "m/s"}   # conversion unit works fine (tested in ovito)
+  
+global:
+  dt: 0.5 fs
+  rcut_inc: 2.0 ang
+  max_iteration: 200
+  simulation_thermostate_screen_frequency: 10
+  simulation_snapshot_frequency: 10
+  simulation_restart_frequency: -1
