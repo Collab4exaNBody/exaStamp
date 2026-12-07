@@ -1,0 +1,92 @@
+includes:
+  - config_molecule.msp  # to include files necessary to compute molecular systems
+
+# input files defining the potential and the atom position and velocities
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ false, true, true ]
+  - read_fatomes_mol:
+      filename: FAtomes
+      long_range_correction: false
+      reaction_field: { epsilon: 50.0 , rc: 12.5 ang }
+#      stampinput: DONNEES
+      
+# general information about the simulation
+global:
+  dt: 1.0e-16 s # timestep duration
+  max_iteration: 1000 #100000000 # total number of timesteps
+  simulation_restart_frequency: 10000 # period at which the restart files (....MpiIO) are written
+  simulation_snapshot_frequency: 100 #10000 # period at which the snapshot files position_XXXX.xyz are created
+  simulation_thermostate_file_frequency: 10 # period at which the thermodynamic properties are printed in thermodynamic_state.csv (file)
+  simulation_thermostate_screen_frequency: 10 #100  # period at which a summary of the thermodynamic properties is printed in stdout (log)
+  rcut_inc: 4.0 ang   # additional distance so that we don't have to rebuild neighbor list each time step
+
+# add the moving wall to the force calculation
++compute_force:
+  - move_plane_wall:
+      init_cutoff: 12.5 ang
+      init_normal: [ 1.0, 0.0, 0.0 ]
+      init_offset: -6.0 ang # 6 ang before the first atoms (x ~ 0): E = eps*(1-cutoff/d)^12 needs d > ~cutoff/2 at start
+      init_epsilon: 0.076 kcal/mol
+      init_time: 0 ps
+      init_velocity: 3000 m/s # 500 m/s (P1) 3000 m/s (P17)
+      init_exponent: 12
+  - plane_wall
+  - move_plane_wall:
+      init_cutoff: 12.5 ang
+      init_normal: [ 1.0, 0.0, 0.0 ]
+      init_offset: 68.5 ang # 6 ang after the last atoms (x ~ 62.5 ang)
+      init_epsilon: 0.076 kcal/mol
+      init_time: 0 ps
+      init_velocity: 0 m/s
+      init_exponent: 12
+  - plane_wall
+
+# a definition of a snapshot in the xyz format
+write_snapshot:
+  - timestep_file: "xyz_folder/position_%09d.xyz" # Prefix separated by "/" create folders automatically for write_xyz operator
+  - message: { mesg: "Write xyz " , endl: false }
+  - print_dump_file:
+      rebind: { mesg: filename }
+      body:
+        - message: { endl: true }
+  - write_xyz:
+      fields: ["id", "velocity"] # /!\ only short name "velocity" works for output velocity in xyz, to be discussed.
+      units: {velocity: "m/s"}   # conversion unit works fine (tested in ovito)
+  - resize_grid_cell_values      # /!\ required before atom_cell_projection
+  - atom_cell_projection:        # /!\ required to use grid_particle_slicing: atoms->grid->slicing
+      fields: ["vx", "vy", "vz"]
+  - grid_particle_slicing:       # /!\ conversion units yet. -> velocities in ang/ps
+      fields: ["vx", "vy", "vz"]
+      thickness: 3. ang
+      direction: [1,0,0]
+      average: ["vx", "vy", "vz"]
+      caption:
+        "vx": "Velocity X"
+        "vy": "Velocity Y"
+        "vz": "Velocity Z"
+  - timestep_file: "slice_folder/sliced_data_%09d" # No .xyz extension (file automatically named with .csv). /!\ slice_folder needs to exist before run here.
+  - message: { mesg: "write sliced data " , endl: false }
+  - print_dump_file:
+      rebind: { mesg: filename }
+      body:
+        - message: { endl: true }
+  - write_plot1d:
+      plot_names: [ "vx", "vy", "vz" ]
+      separator: " "
+      multicolumns: true
+
+compute_bonding_forces:
+  - compute_force_bond
+  - compute_force_bend
+  - compute_force_torsion
+  - compute_force_improper
+  - intramolecular_pair_force
+
+#overload of the component trigger_thermostate_file, to avoid writing the first iteration of thermodynamic_state.csv
+trigger_thermostate_file:
+  rebind: { freq: simulation_thermostate_file_frequency , result: trigger_thermostate_file }
+  body:
+    - nth_timestep: { first: false }
+
