@@ -1,0 +1,63 @@
+# In situ polymerisation of butadiene, set up as the Stamp4 production case of this folder (DONNEES.in, FAtomes.in) :
+# the FAtomes monomer (1 C4H6 in an 8 A cubic cell, Reactivite LIBRE_A1 / LIBRE_D1 : all monomers free) is repeated by
+# lattice_molecule (dense monomer ids, one per molecule), the seeds are drawn by polymerisation_seeds
+# (Polymerisation_Ngraines), the force field and the reaction field come from FAtomes.in and DONNEES.in.
+# Regression : 4x4x5 cells (80 monomers, 800 atoms, 32 x 32 x 40 A), 8 seeds, polymerisation from the first step with
+# a short period (time_freq 0.04 ps, 200 steps per cycle). The production input is production/pb_polymerisation.msp.
+includes:
+  - config_molecule.msp
+  - config_polymerisation.msp
+
+compute_bonding_forces: [ compute_force_bond, compute_force_bend, compute_force_torsion, compute_force_improper, intramolecular_pair_force ]
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes.in"
+      stampinput: "DONNEES.in"
+      force_field_only: true
+  - lattice_molecule:
+      cell: { a: 8. ang, b: 8. ang, c: 8. ang }
+      symmetry_operations: [ "x,y,z" ]
+      repeat: [ 4, 4, 5 ]
+      templates:
+        - { name: PB, file: "FAtomes.in" }
+  - polymerisation_seeds: { count: 8, random_seed: 2311061115 }
+  - init_temperature_new: { T: 300. K, deterministic_noise: true }
+
+polymerisation_init:
+  time_start: 0. ps
+  time_freq: 0.04 ps
+  gamma: 1. ps
+  coeff_langevin: 100.
+  max_bond_length: 3.3 ang
+  tmax_approach: 12000
+  frac_long_bonds: 0.5
+  fmax: 5.0e-8 J/m
+  lim_force: 1.0e-7 J/m
+  destroy_search_radius: 9. ang
+
+langevin_thermostat: { T: 300. K, seed: 2026 }
+
+numerical_scheme: verlet_polymerisation
+
++simulation_epilog:
+  - polymer_state_stats: { link_lengths: true }
+
+# no file output (final restart and polymerisation state)
+write_dump_molecule: nop
+write_polymerisation_state: nop
+
+global:
+  dt: 0.2 fs
+  rcut_inc: 2.0 ang
+  deterministic_noise: true
+  max_iteration: 400
+  simulation_thermostate_screen_frequency: 20
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
+  simulation_analysis_frequency: -1

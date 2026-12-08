@@ -679,7 +679,7 @@ operation.
         for(const auto& s : rn)
         {
           int r = POLY_INERT;
-          if( ! polymer_reactivity_from_name(s,r) ) fatal_error() << "lattice_molecule: unknown reactivity '"<<s<<"'" << std::endl;
+          if( ! polymer_reactivity_from_name(s,r) ) fatal_error() << "lattice_molecule: template "<<raw.m_name<<" : "<<polymer_reactivity_name_error(s) << std::endl;
           tp.m_reactivity.push_back( r );
         }
         tp.m_has_reactivity = true;

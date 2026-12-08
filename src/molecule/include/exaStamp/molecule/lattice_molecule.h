@@ -846,7 +846,8 @@ namespace exaStamp
           std::istringstream l( lines.at(++i) );
           int64_t id; std::string rn; l >> id >> rn;
           int r = POLY_INERT;
-          if( id < 0 || size_t(id) >= react.size() || ! polymer_reactivity_from_name(rn,r) ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad Reactivite entry '"<<lines[i]<<"'" << std::endl;
+          if( id < 0 || size_t(id) >= react.size() ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : bad atom id in Reactivite entry '"<<lines[i]<<"'" << std::endl;
+          if( ! polymer_reactivity_from_name(rn,r) ) onika::fatal_error() << "lattice_molecule: "<<file_name<<" : Reactivite entry '"<<lines[i]<<"' : "<<polymer_reactivity_name_error(rn) << std::endl;
           react[id] = r;
         }
       }

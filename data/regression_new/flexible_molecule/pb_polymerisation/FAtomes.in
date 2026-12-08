@@ -1,0 +1,177 @@
+*#####################################################################*
+*                       Fichier issu de Stamp                         *
+*                        (Iteration  5800000)                         *
+*#####################################################################*
+*
+* ======================= 
+* Bibliotheque des atomes 
+* ======================= 
+NbTypesAtomes    4
+* Description du type atomique    1
+nom	CT
+nomXYZ	C
+nomFF	CT
+type	Atome
+masse	 1.2011000000e-02 kg/mol
+charge	-1.2000000000e-01 e-
+structure	FICHIER
+maille_long	8.0 8.0 8.0 ang
+maille_angle	90.000000 90.000000 90.000000 deg
+maille_orient	0
+maille_ref	1
+* Description du type atomique    2
+nom	CM
+nomXYZ	C
+nomFF	CM
+type	Atome
+masse	 1.2011000000e-02 kg/mol
+charge	-1.1500000000e-01 e-
+* Description du type atomique    3
+nom	HT
+nomXYZ	H
+nomFF	HT
+type	Atome
+masse	 1.0008000000e-03 kg/mol
+charge	 6.0000000000e-02 e-
+* Description du type atomique    4
+nom	HM
+nomXYZ	H
+nomFF	HM
+type	Atome
+masse	 1.0008000000e-03 kg/mol
+charge	 1.1500000000e-01 e-
+* ============================ 
+* Potentiels intermoleculaires 
+* ============================ 
+Potentiel  CT  CT  LJ sigma 3.50 ang epsilon 0.066 kcal/mol rc 12.5 ang
+Potentiel  CM  CM  LJ sigma 3.55 ang epsilon 0.076 kcal/mol rc 12.5 ang
+Potentiel  HT  HT  LJ sigma 2.50 ang epsilon 0.030 kcal/mol rc 12.5 ang
+Potentiel  HM  HM  LJ sigma 2.42 ang epsilon 0.030 kcal/mol rc 12.5 ang
+* =================== 
+* Positions atomiques 
+* =================== 
+PositionDesAtomesCart ang
+10
+        CT       0.31908045     1.37275022     3.03808975
+        CM       0.89084464     2.37225160     2.08049171
+        CM       2.11204487     2.78856638     2.15417769
+        CT       3.10829831     2.52706504     3.22686461
+        HT       0.11926720     0.49750488     2.44589709
+        HT       0.85300104     1.13297470     3.96307664
+        HM       0.24301028     2.77700824     1.36767371
+        HM       2.44962278     3.59947361     1.48345971
+        HT       4.09464932     2.46709237     3.82437931
+        HT       2.98193742     3.40386416     3.89242332
+* 
+* ================== 
+* Vitesses atomiques 
+* ================== 
+VitesseDesAtomes m/s
+    785.1925902248      91.3652310803    -217.5797880106
+    213.1448110457    -415.6929541806       4.7381804741
+   -322.1778062647    -263.6981661283    1057.0327147240
+    967.2555130943    -432.9392941131     593.3969476650
+    428.4104068391     -81.8817164250     253.0152784152
+  -2874.0658846013    -295.6237460797    -834.3703329506
+     84.5496791894     948.3752921335    1156.6492880265
+   1202.8336030678    -620.4451545909    1251.3975793267
+    561.7333211827     510.4555009210     563.3697103698
+   -352.5162624176      72.0587203499      99.5756822253
+* 
+* =============== 
+* Champ de forces 
+* =============== 
+ChampDeForces
+22
+bond_opls     CT  CT     1.529 ang       268.0 kcal/mol/ang2   0.0 -   0.0 -
+bond_opls     CT  CM     1.510 ang       317.0 kcal/mol/ang2   0.0 -   0.0 -
+bond_opls     CT  HT     1.090 ang       340.0 kcal/mol/ang2   0.0 -   0.0 -
+bond_opls     CM  CM     1.340 ang       549.0 kcal/mol/ang2   0.0 -   0.0 -
+bond_opls     CM  HM     1.080 ang       340.0 kcal/mol/ang2   0.0 -   0.0 -
+angle_opls     HT  CT  HT     107.8 degre   33.0  kcal/mol          0.0 -   0.0 -
+angle_opls     CT  CT  HT     110.7 degre   37.5  kcal/mol          0.0 -   0.0 -
+angle_opls     HT  CT  CM     109.5 degre   35.0  kcal/mol          0.0 -   0.0 -
+angle_opls     CT  CM  HM     117.0 degre   35.0  kcal/mol          0.0 -   0.0 -
+angle_opls     CT  CM  CM     124.0 degre   70.0  kcal/mol          0.0 -   0.0 -
+angle_opls     HM  CM  CM     120.0 degre   35.0  kcal/mol          0.0 -   0.0 -
+angle_opls     CT  CT  CM     111.1 degre   63.0  kcal/mol          0.0 -   0.0 -
+torsion_opls    HT  CT  CT  HT      0.000  kcal/mol 0.000  kcal/mol         0.300  kcal/mol
+torsion_opls    HT  CT  CT  CM      0.000  kcal/mol 0.000  kcal/mol         0.366  kcal/mol
+torsion_opls    CT  CT  CM  HM      0.000  kcal/mol 0.000  kcal/mol         0.000  kcal/mol
+torsion_opls    HT  CT  CM  HM      0.000  kcal/mol 0.000  kcal/mol         0.318  kcal/mol
+torsion_opls    CM  CM  CT  CT      0.346  kcal/mol 0.405  kcal/mol         -0.940  kcal/mol
+torsion_opls    CT  CM  CM  CT      0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls    HM  CM  CM  HM      0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls    CT  CM  CM  HM      0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls    HT  CT  CM  CM      0.000  kcal/mol 0.000  kcal/mol         -0.372  kcal/mol
+torsion_opls    CM  CT  CT  CM      1.300  kcal/mol -0.05  kcal/mol         0.200  kcal/mol
+* ==============================================================================
+*         Description de la structure moleculaire de la maille (Z-matrice)
+* ==============================================================================
+Zmatrice
+10
+0 1 4 5
+1 0 2 6
+2 1 3 7
+3 2 8 9
+4 0
+5 0
+6 1
+7 2
+8 3
+9 3
+* 
+* ======================================================== 
+* Contribution de dispersion/repulsion en intramoleculaire 
+* ======================================================== 
+*         Lennard-Jones                    Electrostatique
+ContribDispRepIntra
+10
+CT CT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT CM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM CM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HT HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HT HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HM HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+* 
+* ========== 
+* Reactivite 
+* ========== 
+Reactivite
+* INERTE/ 
+* LIBRE_D1/GRAINE_D1/ENCOURSBOUTDECHAINE_D1/ENCOURSMONOSEUL_D1/TERMINE_D1
+* LIBRE_A1/GRAINE_A1/ENCOURSBOUTDECHAINE_A1/ENCOURSMONOSEUL_A1/TERMINE_A1
+*
+* LIBRE_D2/GRAINE_D2/ENCOURSBOUTDECHAINE_D2/ENCOURSMONOSEUL_D2/TERMINE_D2
+* LIBRE_A2/GRAINE_A2/ENCOURSBOUTDECHAINE_A2/ENCOURSMONOSEUL_A2/TERMINE_A2
+*
+* LIBRE_D3/GRAINE_D3/ENCOURSBOUTDECHAINE_D3/ENCOURSMONOSEUL_D3/TERMINE_D3
+* LIBRE_A3/GRAINE_A3/ENCOURSBOUTDECHAINE_A3/ENCOURSMONOSEUL_A3/TERMINE_A3
+*
+* LIBRE_D4/GRAINE_D4/ENCOURSBOUTDECHAINE_D4/ENCOURSMONOSEUL_D4/TERMINE_D4
+* LIBRE_A4/GRAINE_A4/ENCOURSBOUTDECHAINE_A4/ENCOURSMONOSEUL_A4/TERMINE_A4
+*
+* ACC_RETICULATION / DON_RETICULATION / GRAINE_RETICULATION / RETICULE
+* 
+2
+0 LIBRE_A1
+3 LIBRE_D1
+* ========= 
+* Monomeres 
+* ========= 
+Monomere
+10 1
+0 0
+1 0
+2 0
+3 0
+4 0
+5 0
+6 0
+7 0
+8 0
+9 0

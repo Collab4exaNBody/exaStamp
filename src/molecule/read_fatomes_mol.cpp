@@ -1089,7 +1089,8 @@ lattice_molecule (which can take its molecule template from the same FAtomes fil
             int r = POLY_INERT;
             if( at_id < 0 || uint64_t(at_id) >= count || ! polymer_reactivity_from_name(rname,r) )
             {
-              fatal_error() << "Reactivite : bad entry '"<<at_id<<" "<<rname<<"' at line "<<lineno<<std::endl;
+              fatal_error() << "Reactivite : bad entry '"<<at_id<<" "<<rname<<"' at line "<<lineno<<" : "
+                            << ( ( at_id < 0 || uint64_t(at_id) >= count ) ? std::string("bad atom id") : polymer_reactivity_name_error(rname) ) <<std::endl;
             }
             atom_reactivity[at_id] = r;
           }

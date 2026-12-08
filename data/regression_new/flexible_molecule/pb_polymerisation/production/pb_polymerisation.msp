@@ -1,0 +1,106 @@
+# Production run : in situ polymerisation of butadiene, exaStamp version of the Stamp4 case ../DONNEES.in + ../FAtomes.in
+# (run with Stamp4_20260304_rmRFcoulomb). Run from this folder (reads ../FAtomes.in and ../DONNEES.in). Not a ctest :
+# the regression of this setup is ../pb_polymerisation_short.msp.
+#
+# Stamp4 keyword                    -> exaStamp
+#   FAtomes.in, Decoupage 12 12 15  -> lattice_molecule, repeat [12,12,15] : 2160 monomers, 21600 atoms, 96x96x120 A
+#                                      (one monomer id per molecule, as Stamp4's Monomere section renumbered per copy)
+#   ReactionField*, Correction-     -> read_fatomes_mol with stampinput : ../DONNEES.in (rc < 0 : largest pair cutoff,
+#   VdwLongueDistance, Molecule_*      12.5 A ; RF self pairs ; long range correction ; 1-4 weights of the FAtomes)
+#   Ensemble LNVT, FrictionLangevin -> langevin_thermostat T 300 K, gamma 1 ps (1/1e12 s)
+#   Deltatemps 0.2e-15, StepLimit   -> dt 0.2 fs, max_iteration 1000000 (200 ps)
+#   Polymerisation_Ngraines 72,     -> polymerisation_seeds count 72, random_seed 2311061115 (same count, uniform among
+#   RandSeed -2311061115               the free donors, not the same atoms as Stamp4 : different generator)
+#   Polymerisation_TimeStart 100e-12-> polymerisation_init time_start 100 ps
+#   Polymerisation_TimeFreq 1e-12   -> time_freq 1 ps
+#   Polymerisation_Fmax 5e-8        -> fmax 5e-8 J/m        Polymerisation_LimForce 1e-7   -> lim_force 1e-7 J/m
+#   Polymerisation_CoeffLangevin 100-> coeff_langevin 100   Polymerisation_MaxLongueurLiaison 3.3e-10 -> max_bond_length
+#   Polymerisation_tmaxRapprochement-> tmax_approach 12000  Polymerisation_FracGrandesLiaisons 0.5 -> frac_long_bonds
+#   Polymerisation_Rayon 0.5 (m)    -> polymerisation_bond_create default (any acceptor of the ghost layer)
+#   XyzFrequence, Protection 10000  -> simulation_snapshot_frequency, simulation_restart_frequency 10000
+#   DefProgBoite 1 with ../TableauDeformations.tab (cell 8 x 8 x 8 A at t=0 -> 4.977 x 4.977 x 3.982 A at 1 ps, angles 90)
+#                                   -> xform_time_interpolate_byparts (config_deformation.msp) : F linear in time from
+#                                      I to diag(L_final / 8 A), then kept. Volume / 5.19, 0.18 -> 0.94 g/cm3. Same as
+#                                      Stamp4 (affine, lengths linear in time) since the angles stay at 90 degrees
+# Differences with the Stamp4 run :
+#   - the compression starts at t = 0 instead of 0.2e-15 s (first time of TableauDeformations.tab);
+#   - DtAdapt 1 (dt changed by powers of 2 so that vmax*dt stays near 0.02 A) : exaStamp runs at fixed dt 0.2 fs;
+#   - the initial velocities are drawn at 300 K (lattice_molecule builds the system at rest).
+# Restart : replace setup_system by
+#   - domain: ...                                  (same as below)
+#   - read_fatomes_mol: { filename: "../FAtomes.in", stampinput: "../DONNEES.in", force_field_only: true }
+#   - read_dump_molecule: { filename: "molecule_<step>.MpiIO", polymer: true }
+# and add  state_file: "molecule_<step>.MpiIO.poly"  to polymerisation_init.
+includes:
+  - config_molecule.msp
+  - config_deformation.msp
+  - config_polymerisation.msp
+
+compute_bonding_forces: [ compute_force_bond, compute_force_bend, compute_force_torsion, compute_force_improper, intramolecular_pair_force ]
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "../FAtomes.in"
+      stampinput: "../DONNEES.in"
+      force_field_only: true
+  - lattice_molecule:
+      cell: { a: 8. ang, b: 8. ang, c: 8. ang }
+      symmetry_operations: [ "x,y,z" ]
+      repeat: [ 12, 12, 15 ]
+      templates:
+        - { name: PB, file: "../FAtomes.in" }
+  - polymerisation_seeds: { count: 72, random_seed: 2311061115 }
+  - init_temperature_new: { T: 300. K, deterministic_noise: true }
+
+polymerisation_init:
+  time_start: 100. ps
+  time_freq: 1. ps
+  gamma: 1. ps
+  coeff_langevin: 100.
+  max_bond_length: 3.3 ang
+  tmax_approach: 12000
+  frac_long_bonds: 0.5
+  fmax: 5.0e-8 J/m
+  lim_force: 1.0e-7 J/m
+  destroy_search_radius: 9. ang
+
+langevin_thermostat: { T: 300. K, seed: 2311061115 }
+
+numerical_scheme: verlet_polymerisation
+
+# compression of ../TableauDeformations.tab (time in ps; F = final cell lengths / initial cell lengths 8 A)
+xform_time_interpolate_byparts:
+  time_serie: [ 0.0, 1.0 ]
+  xform_serie: [ [ [ 1., 0., 0. ], [ 0., 1., 0. ], [ 0., 0., 1. ] ],
+                 [ [ 0.62212540358, 0., 0. ], [ 0., 0.62212540358, 0. ], [ 0., 0., 0.49770032286 ] ] ]
+xform_function: xform_time_interpolate_byparts
+
++simulation_epilog:
+  - polymer_state_stats: { link_lengths: true }
+
+# xyz snapshots : atom id, molecule id (chains), polymerisation state as stored : monomer = (polystate >> 16) - 1,
+# reactivity = (polystate & 65535) - 100 (Stamp4 2023 codes, class*100 + 0 ACCEPTEUR, 2 ANCIENA, 10 DONNEUR, 11 GRAINE, ...)
+write_snapshot:
+  - timestep_file: "xyz/position_%09d.xyz"
+  - message: { mesg: "Write xyz " , endl: false }
+  - print_dump_file:
+      rebind: { mesg: filename }
+      body:
+        - message: { endl: true }
+  - write_xyz:
+      fields: [ "id", "idmol", "polystate" ]
+
+global:
+  dt: 0.2 fs
+  rcut_inc: 2.0 ang
+  deterministic_noise: true
+  max_iteration: 1000000
+  simulation_thermostate_screen_frequency: 100
+  simulation_thermostate_file_frequency: 100
+  simulation_snapshot_frequency: 10000
+  simulation_restart_frequency: 10000
+  simulation_analysis_frequency: -1

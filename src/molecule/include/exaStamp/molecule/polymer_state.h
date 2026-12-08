@@ -17,6 +17,7 @@ under the License.
 
 #pragma once
 
+#include <cctype>
 #include <cstdint>
 #include <string>
 #include <onika/cuda/cuda.h>
@@ -64,10 +65,50 @@ namespace exaStamp
   ONIKA_HOST_DEVICE_FUNC inline bool polymer_is_old_donor( int r )      { return polymer_kind(r) == POLY_OLD_DONOR; }
   ONIKA_HOST_DEVICE_FUNC inline bool polymer_is_old_acceptor( int r )   { return polymer_kind(r) == POLY_OLD_ACCEPTOR; }
 
-  // reactivity names of the FAtomes Reactivite section (no class number means class 1). Returns false if unknown.
-  inline bool polymer_reactivity_from_name( const std::string& name , int& r )
+  // Reactivity names of Stamp4 versions from 2026 : <order>_<A|D><class>, order LIBRE, GRAINE, ENCOURSBOUTDECHAINE,
+  // ENCOURSMONOSEUL or TERMINE, type A (acceptor) or D (donor). For chains grown from donor seeds they are the states
+  // above under other names. The states of acceptor-seeded chains (GRAINE_A, ENCOURSBOUTDECHAINE_A, ENCOURSMONOSEUL_D)
+  // have no equivalent here (kind -1 : not supported).
+  struct PolymerNewReactivityName { const char* order; char type; int kind; };
+  static inline constexpr PolymerNewReactivityName polymer_new_reactivity_names[] = {
+    {"LIBRE",'A',POLY_ACCEPTOR}, {"LIBRE",'D',POLY_DONOR},
+    {"GRAINE",'A',-1}, {"GRAINE",'D',POLY_SEED},
+    {"ENCOURSBOUTDECHAINE",'A',-1}, {"ENCOURSBOUTDECHAINE",'D',POLY_OLD_SEED},
+    {"ENCOURSMONOSEUL",'A',POLY_OLD_FREE_ACC}, {"ENCOURSMONOSEUL",'D',-1},
+    {"TERMINE",'A',POLY_OLD_ACCEPTOR}, {"TERMINE",'D',POLY_OLD_DONOR} };
+
+  // new name -> (kind, class), kind -1 if not supported. Accepts <order>_<A|D><class> and the class 1 short forms
+  // <order><A|D> (e.g. GRAINED, TERMINEA). Returns false if the name has none of these forms.
+  inline bool polymer_new_reactivity_kind( const std::string& name , int& kind , int& cls )
   {
+    for(const auto& n : polymer_new_reactivity_names)
+    {
+      const std::string o = n.order;
+      if( name.size() < o.size()+1 || name.compare(0,o.size(),o) != 0 ) continue;
+      std::string rest = name.substr( o.size() );
+      int c = 1;
+      if( rest.size() == 3 && rest[0] == '_' && rest[2] >= '1' && rest[2] <= '0'+POLY_MAX_CLASS ) { c = rest[2]-'0'; rest = rest.substr(1,1); }
+      if( rest.size() == 1 && rest[0] == n.type ) { kind = n.kind; cls = c; return true; }
+    }
+    return false;
+  }
+
+  // reactivity names of the FAtomes Reactivite section : names of Stamp4 2023 (ACCEPTEUR, DONNEUR, GRAINE, ANCIENA, ...,
+  // no class number means class 1) and of Stamp4 2026 (LIBRE_A1, GRAINE_D1, ...), case insensitive. Returns false if
+  // unknown or not supported (polymer_reactivity_name_error tells why).
+  inline bool polymer_reactivity_from_name( const std::string& name_in , int& r )
+  {
+    std::string name = name_in;
+    for(auto& ch : name) ch = static_cast<char>( std::toupper( static_cast<unsigned char>(ch) ) );
     if( name == "INERTE" ) { r = POLY_INERT; return true; }
+    {
+      int kind = -1, cls = 1;
+      if( polymer_new_reactivity_kind( name , kind , cls ) )
+      {
+        if( kind < 0 ) return false;
+        r = polymer_code( cls , kind ); return true;
+      }
+    }
     static const struct { const char* n; int k; } kinds[] = {
       {"ACCEPTEUR",POLY_ACCEPTOR}, {"ANCIENALIBRE",POLY_OLD_FREE_ACC}, {"ANCIENA",POLY_OLD_ACCEPTOR},
       {"DONNEUR",POLY_DONOR}, {"GRAINE",POLY_SEED}, {"ANCIENNEGRAINE",POLY_OLD_SEED}, {"ANCIEND",POLY_OLD_DONOR} };
@@ -81,6 +122,20 @@ namespace exaStamp
       }
     }
     return false;
+  }
+
+  // why polymer_reactivity_from_name rejected a name, for error messages
+  inline std::string polymer_reactivity_name_error( const std::string& name_in )
+  {
+    std::string name = name_in;
+    for(auto& ch : name) ch = static_cast<char>( std::toupper( static_cast<unsigned char>(ch) ) );
+    int kind = -1, cls = 1;
+    if( polymer_new_reactivity_kind( name , kind , cls ) && kind < 0 )
+    {
+      return "reactivity '"+name_in+"' belongs to chains seeded by an acceptor (GRAINE_A, ENCOURSBOUTDECHAINE_A, ENCOURSMONOSEUL_D), not supported";
+    }
+    if( name.find("RETICUL") != std::string::npos ) return "reactivity '"+name_in+"' : cross-linking is not supported";
+    return "unknown reactivity '"+name_in+"'";
   }
 
   inline std::string polymer_reactivity_name( int r )

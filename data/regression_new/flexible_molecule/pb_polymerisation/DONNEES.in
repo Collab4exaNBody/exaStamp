@@ -1,0 +1,130 @@
+* ----------------------------------------------------------
+* Definition de la molecule (geometrie, maille et potentiel)
+* ----------------------------------------------------------
+FichierAtomes					./FAtomes.in
+EcritureFichierFAtomes          10000 # periode a laquelle sont ecrits les fichiers FAtomes en nombre d'iterations
+* ----------------------------------------------------------
+*	Parallelisation
+* ----------------------------------------------------------
+Parallele					2 2 2 # nombre de processus MPI
+ReductionNbCellules				2 2 4
+* ----------------------------------------------------------
+*	Dimension et forme du systeme
+* ----------------------------------------------------------
+Decoupage					12 12 15 # facteur multiplicatif du FAtomes initial dans chaque direction
+* ----------------------------------------------------------
+* Ensemble thermodynamique
+* ----------------------------------------------------------
+Ensemble					LNVT # ensemble thermo, choix entre NVE, LNVT et NPT
+FrictionLangevin				1.e12
+Trequis						300.0
+*Pextaniso               			1e5 1e5 1e5
+*NPTiso                 				1
+*TauNVT                  			1.e-14
+*TauNPT                  			1e-12 1e-12 1e-12
+* ----------------------------------------------------------
+* Table de marche
+* ----------------------------------------------------------
+StepLimit					1000000 # nombre total d'iterations
+StepAvg						100 # periode à laquelle est ecrit la ligne avec les resumes des proprietes thermo dans le stdout / RESULTAT.log
+*StopInitialisation				1
+Deltatemps					0.2e-15 # valeur du pas de temps en s
+*-----------------------------------------------------------
+* Deformation progressive
+*-----------------------------------------------------------
+DefProgBoite                                    1
+DefProgBoite_fichier                            ./TableauDeformations.tab
+* ----------------------------------------------------------
+* Pas de temps adaptatif
+* ----------------------------------------------------------
+DtAdapt						1
+DtAdaptbase					2
+DtAdaptdr					0.02e-10
+* ----------------------------------------------------------
+* Conditons aux limites
+* ----------------------------------------------------------
+ConditionX					Periodique
+ConditionY					Periodique
+ConditionZ					Periodique
+* ----------------------------------------------------------
+* Protection / reprise
+* ----------------------------------------------------------
+Protection					10000
+Reprise						0
+* ----------------------------------------------------------
+* Sorties ParaView
+* ----------------------------------------------------------
+ParaViewSortie					0
+ParaViewFrequence				5000
+* ----------------------------------------------------------
+* Sorties xyz
+* ----------------------------------------------------------
+XyzSortie 					1
+XyzOrdonnee 					1
+XyzFrequence					10000
+* ----------------------------------------------------------
+* Reglages divers
+* ----------------------------------------------------------
+Schema						verlet
+drVerlet					2.e-10
+Vitesse						1
+TransfertDesForces  				1
+* --------------------------------------------------------------------
+*	Systemes Moleculaires
+* --------------------------------------------------------------------
+Molecule                      1
+Molecule_CalculIntra          1       ** 0=SANS_INTRA ; 1=SANS_LISTE_DDL ; 2=AVEC_LISTE_DDL
+Molecule_ContribVdwIntra12    0.
+Molecule_ContribVdwIntra13    0.
+Molecule_ContribVdwIntra14    0.5
+*ExclusionVdWIntra14                1
+CorrectionVdwLongueDistance     1
+* --------------------------------------------------------------------
+* Reaction Field : methode pour le calcul des interactions electrostatiques
+* --------------------------------------------------------------------
+ReactionField                                   1
+ReactionField_epsilon                           2
+ReactionField_rc                                -10.e-10
+ReactionField_selfpairs				1
+* --------------------------------------------------------------------
+*	Polymerisation
+* --------------------------------------------------------------------
+Polymerisation                                  1
+Polymerisation_Ngraines                         72 * pour faire 72 chaines de 30 monomeres en moyenne
+*	Le temps (en s) auquel la polymerisation commence. Si 0.0, la polymerisation commence tout de suite
+Polymerisation_TimeStart	    100.e-12
+********* POur l'instant ne pas toucher aux autres parmaetres de polymerisation *************
+*	La duree (en s) d'un pas de polymerisation (ou plus precisement des phases 2, 3, 5 et 6)
+Polymerisation_TimeFreq			1.0e-12
+*	Le temps auquel la polymerisation finit (en general la polymerisation finit avant quand il n'y a plus de monomeres libres,
+*	mais parfois quand l'algorithme tourne a vide et qu'il reste quelques monomeres libres qui n'arrivent pas a trouver de chaines
+*	auxquelles etre rattaches, c'est pratique de forcer l'arret de la polymerisation)
+Polymerisation_TimeEnd			1
+*	La force maximale sur un atome qui peut etre utilisee pour rapprocher un monomere libre d'un bout de chaine (en N)
+Polymerisation_Fmax			5.0e-8
+*	Le coefficient par lequel multiplie le coefficient de friction du thermostat de Langevin, x100 correspond en gros a des forces
+*	aleatoires plus importantes que les forces du potentiel, ca permet de rapprocher et de requilibrer efficacement
+Polymerisation_CoeffLangevin		100.0
+*	La force maximale (en N) sur tous les atomes pour quitter la phase de minimisation qui suit la creation de la liaison (cette phase ne dure
+*	qu'un seul pas de temps en pratique et est quasi inutile)
+Polymerisation_LimForce			1.0e-7
+*	La distance autour de laquelle un bout de chaine cherche un monomere libre a ajouter a la chaine (en m).
+*	0.5 m correspond a un rayon infini. En fait la recherche de monomere libre est limite aux cellules fantomes, au-dela
+*	un bout de chaine ne "voit" rien.
+Polymerisation_Rayon			5.0e-1
+*	La longueur maximale de la liaison (en m) creee (entre un bout de chaine et un monomere libre) acceptee.
+*	Si au bout de la phase de rapprochement, la liaison est plus grande que 3.3 angstrom, le code considere qu'il y a
+*	un probleme et detruit la liaison creee.
+Polymerisation_MaxLongueurLiaison	3.3e-10
+*	Temps maximal (en pas de temps) que peut durer la phase de rapprochement. Souvent, la phase de rapprochement dure moins longtemps
+*	et s'arrete quand tous les monomeres libres sont plus proches de leur bout de chaine que Polymerisation_MaxLongueurLiaison
+Polymerisation_tmaxRapprochement	12000
+*	Fractions maximales de liaisons qui peuvent etre detruites a la fin de la phase de rapprochement (si elles sont trop grandes),
+*	par rapport au nombre total de liaisons creees. S'il y a plus de grandes liaisons, la phase de rapprochement continue
+*	au-dela de 12000 pas de temps
+Polymerisation_FracGrandesLiaisons	0.5
+* --------------------------------------------------------------------
+* Performances
+* --------------------------------------------------------------------
+ModeEcoMem                                      1 * mode qui permet d'economiser de la memoire
+RandSeed                                -2311061115
