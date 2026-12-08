@@ -9,7 +9,7 @@
 # - x becomes non-periodic and expandable, y and z stay periodic; molecules are renumbered.
 #   x is the default axis; another one is set at the top level : molecule_cut_boundary_bonds: { direction: y }
 # A piston (repulsive wall, x normal) then pushes the sample from x- at 3000 m/s against a fixed wall at x+ :
-# 2000 steps of 0.5 fs (1 ps), xyz snapshots (id, velocity, idmol) every 100 steps in xyz_folder/.
+# Regression: 10 steps of 0.5 fs (set max_iteration: 2000 for the full 1 ps shock), xyz snapshots (id, velocity, idmol) every 100 steps in xyz_folder/.
 # If repeat changes : update expected_molecules (setup and epilog), the x+ wall offset and this header.
 includes:
   - config_molecule.msp
@@ -90,7 +90,7 @@ write_snapshot:
 global:
   dt: 0.5 fs
   rcut_inc: 3.0 ang
-  max_iteration: 2000
+  max_iteration: 10 # regression: a few steps only (large case, 64800 atoms); 2000 for the full shock
   simulation_thermostate_screen_frequency: 20
   simulation_snapshot_frequency: 100
   simulation_restart_frequency: -1
