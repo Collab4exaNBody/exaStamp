@@ -94,7 +94,6 @@ namespace exaStamp
       static constexpr bool vflag = std::is_same_v<Mat3dT, Mat3d>;
 
       Mat3dT _vir;
-      double _en = 0.;
       double _fx = 0.;
       double _fy = 0.;
       double _fz = 0.;

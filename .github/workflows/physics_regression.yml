@@ -2,7 +2,7 @@ name: Physics regression
 
 # Builds exaStamp with every plugin the cases need and runs data/regression_new/physics_regression (one case per
 # interatomic potential, compared to committed references): on each push to main, on every pull request, and again
-# at each push to a branch with an open pull request. cmake.yml checks the default build separately.
+# at each push to a branch with an open pull request. cmake_gcc.yml / cmake_clang.yml check the default build separately.
 on:
   push:
     branches: [ main ]
@@ -34,7 +34,13 @@ jobs:
         sudo apt-get install -y libyaml-cpp-dev mpich libopenblas-dev
 
     - name: Get Onika
-      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/onika.git
+      # Use the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
     - name: Configure Onika
       run: cmake -B ${{github.workspace}}/onika/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install
       working-directory: ${{github.workspace}}/onika
@@ -42,7 +48,13 @@ jobs:
       run: cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 4
 
     - name: Get exaNBody
-      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/exaNBody.git
+      # Use the exaNBody branch of the same name when it exists (e.g. hip-compilation), else main.
+      run: |
+        URL=https://github.com/Collab4exaNBody/exaNBody.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using exaNBody branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
     - name: Configure exaNBody
       run: cmake -B ${{github.workspace}}/exaNBody/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -Donika_DIR=${{github.workspace}}/onika/install -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install -DEXANB_BUILD_CONTRIB_MD=ON -DSNAP_CPU_USE_LOCKS=ON -DSNAP_FP32_MATH=OFF
       working-directory: ${{github.workspace}}/exaNBody

@@ -132,9 +132,12 @@ namespace exaStamp {
     }
   };
   
+  // make_grid_variant_operator expects a template<class> class (the defaulted 2nd parameter is not matched by clang)
+  template<class GridT> using GetAvgVelMassTmpl = GetAvgVelMass<GridT>;
+
   // === register factories ===
   ONIKA_AUTORUN_INIT(avg_vel_m) {
-    OperatorNodeFactory::instance()->register_factory("avg_v_m", make_grid_variant_operator<GetAvgVelMass>);
+    OperatorNodeFactory::instance()->register_factory("avg_v_m", make_grid_variant_operator<GetAvgVelMassTmpl>);
   }
   
 }  // namespace exaDEM
