@@ -1,0 +1,30 @@
+######################################################################################################
+######################## ELL neighbor lists for the nonbonding forces of molecules ###################
+######################################################################################################
+# Include after config_molecule.msp. Same physics as ljexp6rf_pc, GPU-oriented layout: positions and charges packed
+# once per step, transposed fixed-width (ELL) neighbor lists decoded only when the neighbor lists are rebuilt, one
+# thread per atom. Full lists without pair weights only (the config_molecule.msp default, not the half lists).
+# Memory: 4 bytes x (max neighbors per atom) x (atoms + ghosts) for the ELL list.
+
+# per-particle offsets in the neighbor streams: the ELL decode runs one thread per atom instead of one per cell
+extramolecular_neighbors:
+  config:
+    free_scratch_memory: false
+    build_particle_offset: true
+    subcell_compaction: true
+    scratch_mem_per_cell: 1048576
+    stream_prealloc_factor: 1.05
+
+ljexp6rf_pc_ell:
+  enable_pair_weights: false
+  per_atom_charge: true
+  use_symmetry: false
+
+ljexp6rf_pc_ell_fp32:
+  enable_pair_weights: false
+  per_atom_charge: true
+  use_symmetry: false
+
+compute_nonbonding_forces:
+  rebind: { parameters: potentials_for_pairs }
+  body: [ ljexp6rf_pc_ell ]
