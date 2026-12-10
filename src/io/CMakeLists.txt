@@ -83,7 +83,11 @@ else()
     message(STATUS "HDF5 support disabled by user (WITH_HDF5=OFF)")
 endif()
 
-set(exaStampIO_LINK_LIBRARIES exaStampCompute exaStampThermoState exanbMPI exanbIO exanbDefBox exaStampParticleSpecies exanbGridCellParticles exanbParticleNeighbors libZIP stdc++fs)
+set(exaStampIO_LINK_LIBRARIES exaStampCompute exaStampThermoState exanbMPI exanbIO exanbDefBox exaStampParticleSpecies exanbGridCellParticles exanbParticleNeighbors libZIP)
+if(NOT APPLE)
+  # libc++ needs no stdc++fs
+  list(APPEND exaStampIO_LINK_LIBRARIES stdc++fs)
+endif()
 set(exaStampIO_INCLUDE_DIRS ${BASEN_INCLUDE_DIRS})
 
 onika_add_plugin(exaStampIO ${CMAKE_CURRENT_SOURCE_DIR})
