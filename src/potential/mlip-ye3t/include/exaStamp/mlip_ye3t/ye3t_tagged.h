@@ -649,7 +649,7 @@ namespace exaStamp
     }
 
     // tagged correction added into out (after or before the backbone, same bonds). gpu: the kernel runs on the GPU;
-    // mem_gb: budget of the per-atom scratch (GPU); pec: launcher (mlip_onika_launch.h or the emulator)
+    // mem_gb: budget of the per-atom scratch (GPU); pec: launcher (mlip_onika_launch.h)
     template<class LaunchT>
     inline void ye3t_tagged_compute( const Ye3tTaggedTables& T, Ye3tTaggedBuffers& buf, const mlip_utils::BondsView& bv, mlip_utils::OutputsView& out,
                                      bool gpu, double mem_gb, const LaunchT& pec )

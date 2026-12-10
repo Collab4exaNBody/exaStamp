@@ -21,7 +21,7 @@ under the License.
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h>
 #include <exaStamp/mlip_ye3t/ye3t_context.h>
-#include <exaStamp/mlip_ye3t/ye3t_driver.h>
+#include <exaStamp/mlip_utils/ace/ace_driver.h>
 #include <exaStamp/mlip_utils/mlip_flat_bonds.h>
 #include <exaStamp/mlip_utils/mlip_onika_launch.h>
 
@@ -39,15 +39,6 @@ under the License.
 namespace exaStamp
 {
   using namespace exanb;
-
-  namespace mlip_ye3t
-  {
-    // GPU code paths run on the host (ye3t_emul.cpp)
-    void ye3t_onika_emul( const Ye3tTables& T, Ye3tBuffers& buf, const mlip_utils::BondsView& bv, mlip_utils::OutputsView& out,
-                          int nthreads, double mem_gb, int& n_rho_limit );
-    void ye3t_tagged_emul( const Ye3tTaggedTables& T, Ye3tTaggedBuffers& buf, const mlip_utils::BondsView& bv, mlip_utils::OutputsView& out,
-                           int nthreads, double mem_gb );
-  }
 
   template <class GridT, class = AssertGridHasFields<GridT, field::_ep, field::_fx, field::_fy, field::_fz, field::_type>>
   class Ye3tForce : public OperatorNode
@@ -97,28 +88,28 @@ Per-atom energy: the atomic energy E_i of the model. Per-atom virial: the whole 
       mlip_utils::OutputsView out;
       static const bool prof = std::getenv( "YE3T_PROF" ) != nullptr;
       static double tg = 0.0, ts = 0.0;
-      auto T0 = std::chrono::steady_clock::now();
-      mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.rcut, has_virial_field, ctx.flat, bv, out, nth );
-      if( prof ) tg += std::chrono::duration<double>( std::chrono::steady_clock::now() - T0 ).count();
-
-      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_ye3t::ye3t_onika::BasisFunctor >
-                    && global_cuda_ctx() != nullptr && global_cuda_ctx()->has_devices();
+      // GPU: gather, kernels and scatter on the device; else everything on the host (OpenMP)
       const mlip_utils::OnikaLauncher<Ye3tForce> pec{ this };
+      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_ace::ace_onika::BasisFunctor > && pec.gpu();
+      
+      auto T0 = std::chrono::steady_clock::now();
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.ntypes(), ctx.rcut, has_virial_field, ctx.flat, bv, out, pec );
+      else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.rcut, has_virial_field, ctx.flat, bv, out, nth );
+      if( prof ) tg += std::chrono::duration<double>( std::chrono::steady_clock::now() - T0 ).count();
       int n_rho = 0;
       if( ctx.tables )
       {
         const mlip_ye3t::Ye3tTables& T = *ctx.tables;
-        if( ctx.emulate > 0 ) mlip_ye3t::ye3t_onika_emul( T, ctx.buf, bv, out, ctx.emulate, ctx.mem_gb, n_rho );
-        else mlip_ye3t::ye3t_onika_compute( T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec, n_rho );
+        mlip_ace::ace_onika_compute( T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec, n_rho );
       }
       if( n_rho > 0 ) fatal_error() << "ye3t_force: " << n_rho << " atom(s) with a density beyond rho_core_cutoff - drho_core_cutoff (outside the validity of the linear model)" << std::endl;
       if( ctx.tagged )
       {
-        if( ctx.emulate > 0 ) mlip_ye3t::ye3t_tagged_emul( *ctx.tagged, ctx.tbuf, bv, out, ctx.emulate, ctx.mem_gb );
-        else mlip_ye3t::ye3t_tagged_compute( *ctx.tagged, ctx.tbuf, bv, out, gpu, ctx.mem_gb, pec );
+        mlip_ye3t::ye3t_tagged_compute( *ctx.tagged, ctx.tbuf, bv, out, gpu, ctx.mem_gb, pec );
       }
       T0 = std::chrono::steady_clock::now();
-      mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
       if( prof ) { ts += std::chrono::duration<double>( std::chrono::steady_clock::now() - T0 ).count(); std::fprintf( stderr, "YE3T_PROF gather %.3f s scatter %.3f s\n", tg, ts ); }
     }
   };

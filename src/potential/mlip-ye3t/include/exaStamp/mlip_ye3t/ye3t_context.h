@@ -35,7 +35,6 @@ namespace exaStamp
     std::string file;
     bool analytic = false;      // radial functions evaluated directly instead of the splines (debug, not the reference)
     double mem_gb = 1.0;        // budget of the per-chunk buffers
-    int emulate = 0;            // debug: > 0 runs the GPU code paths on the host, blocks of that many threads
   };
 
   // model built by ye3t_init, with the flat arrays the force operator gathers into
@@ -46,9 +45,9 @@ namespace exaStamp
     double rcut = 0.0;                                     // bond cutoff of the gather
     std::vector<int> species_type;    // exaStamp species index -> model element (-1: not in the model)
     double mem_gb = 1.0;
-    int emulate = 0;
     mlip_utils::FlatBonds flat;
     mlip_ye3t::Ye3tBuffers buf;
+    inline int ntypes() const { int n = 0; for(int t : species_type) n = std::max( n , t + 1 ); return n; }
     mlip_ye3t::Ye3tTaggedBuffers tbuf;
   };
 }
@@ -60,12 +59,11 @@ namespace YAML
     static bool decode(const Node& node, exaStamp::Ye3tParams& v)
     {
       if( !node.IsMap() ) { return false; }
-      exaStamp::check_yaml_keys( node , { "file", "analytic", "mem_gb", "emulate" } , "ye3t parameters" );
+      exaStamp::check_yaml_keys( node , { "file", "analytic", "mem_gb" } , "ye3t parameters" );
       if( !node["file"] ) { return false; }
       v.file = node["file"].as<std::string>();
       if( node["analytic"] ) v.analytic = node["analytic"].as<bool>();
       if( node["mem_gb"] ) v.mem_gb = node["mem_gb"].as<double>();
-      if( node["emulate"] ) v.emulate = node["emulate"].as<int>();
       return true;
     }
   };
