@@ -336,6 +336,70 @@ namespace exaStamp
           if( out.vatom != nullptr ) for(int c=0;c<6;c++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + c ] , vi[c] );
         }
       };
+
+      // descriptors B_k = M_map(k) of a central atom and, if agg != nullptr, the force-signed aggregate of their
+      // gradients: for every bond, v = dB_k / dr_ij is added to agg[3k+c][i] and subtracted from agg[3k+c][j]
+      // (flat atom indices). A thread per central atom; dB_k / dM by the tape backward seeded at M_map(k).
+      struct DescriptorFunctor
+      {
+        MtpView t;
+        BondsView bv;
+        MtpChunk ch;
+        double* desc = nullptr;            // [n_nodes][nscal]
+        double* const* agg = nullptr;      // [3*nscal][n_nodes], or nullptr
+
+        ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t a ) const
+        {
+          const int i = ch.order[ch.c0+a], ti = bv.type[i];
+          const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
+          const double rc2 = t.rmax * t.rmax;
+          double* M = ch.M + a * size_t(t.nmom);
+          double* G = ch.G + a * size_t(t.nmom);
+          for(int k=0;k<t.ntimes;k++)
+          {
+            const int* tk = t.times + 4*k;
+            M[tk[3]] += tk[2] * M[tk[0]] * M[tk[1]];
+          }
+          for(int k=0;k<t.nscal;k++) desc[ size_t(i) * t.nscal + k ] = M[ t.mapping[k] ];
+          if( agg == nullptr ) return;
+          double R[kMtpMaxRadialFuncs], dR[kMtpMaxRadialFuncs];
+          for(int k=0;k<t.nscal;k++)
+          {
+            for(int q=0;q<t.nmom;q++) G[q] = 0.0;
+            G[ t.mapping[k] ] = 1.0;
+            for(int s=t.ntimes-1;s>=0;s--)
+            {
+              const int* tk = t.times + 4*s;
+              const double v0 = M[tk[0]], v1 = M[tk[1]], v3 = G[tk[3]];
+              G[tk[1]] += v3 * tk[2] * v0;
+              G[tk[0]] += v3 * tk[2] * v1;
+            }
+            for(int64_t b=b0;b<b1;b++)
+            {
+              double dist;
+              if( !bond_ok( bv, b, rc2, dist ) ) continue;
+              const int j = bv.j[b];
+              const double* d = bv.rij + 3*b;
+              radial_functions<true>( t, ti, bv.type[j], dist, R, dR );
+              BondPowers P;
+              P.init( d, dist, t.max_rank );
+              double v[3] = { 0.0, 0.0, 0.0 };
+              for(int q=0;q<t.nbasic;q++)
+              {
+                if( G[q] == 0.0 ) continue;
+                double jac[3];
+                basic_jacobian( t.basic + 4*q, R, dR, d, dist, P, jac );
+                for(int c=0;c<3;c++) v[c] += G[q] * jac[c];
+              }
+              for(int c=0;c<3;c++)
+              {
+                ONIKA_CU_ATOMIC_ADD( agg[3*k+c][i] , v[c] );
+                ONIKA_CU_ATOMIC_ADD( agg[3*k+c][j] , -v[c] );
+              }
+            }
+          }
+        }
+      };
     }
   }
 }
@@ -347,5 +411,6 @@ namespace onika
     template<> struct BlockParallelForFunctorTraits< exaStamp::mlip_mtp::mtp_onika::BasisFunctor<false> > { static inline constexpr bool CudaCompatible = true; };
     template<> struct BlockParallelForFunctorTraits< exaStamp::mlip_mtp::mtp_onika::ForcesFunctor<false> > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::mlip_mtp::mtp_onika::ReadoutFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct ParallelForFunctorTraits< exaStamp::mlip_mtp::mtp_onika::DescriptorFunctor > { static inline constexpr bool CudaCompatible = true; };
   }
 }

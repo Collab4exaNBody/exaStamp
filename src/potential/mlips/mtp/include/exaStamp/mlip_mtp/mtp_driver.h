@@ -74,5 +74,35 @@ namespace exaStamp
       if( prof ) std::fprintf( stderr, "MTP_PROF basis %.3f s readout %.3f s forces %.3f s\n", tprof[0], tprof[1], tprof[2] );
       if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
     }
+
+    // per-atom descriptors (desc[i*nscal+k], flat atom index i) and, if agg != nullptr, their force-signed gradient
+    // aggregates (agg[3k+c][i]); both zeroed by the caller
+    template<class LaunchT>
+    inline void mtp_onika_descriptors( const MtpTables& T, MtpBuffers& buf, const mlip_utils::BondsView& bv, double* desc, double* const* agg,
+                                       bool gpu, double mem_gb, const LaunchT& pec )
+    {
+      using namespace mtp_onika;
+      const int inum = bv.inum;
+      if( inum <= 0 ) return;
+      const MtpView tv = make_view( T );
+      const size_t per_atom = 2 * size_t( std::max( 1 , T.nmom ) );
+      const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
+      const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+      buf.M.resize( per_atom / 2 * chunk );
+      buf.G.resize( per_atom / 2 * chunk );
+      MtpChunk ch;
+      ch.order = bv.ilist;
+      ch.M = buf.M.data();
+      ch.G = buf.G.data();
+      for(int c0=0;c0<inum;c0+=chunk)
+      {
+        const int nc = std::min( chunk , inum - c0 );
+        ch.c0 = c0;
+        if( gpu ) pec.block( nc , BasisFunctor<false>{ tv, bv, ch } , "mtp_basis" );
+        else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "mtp_basis" );
+        pec.flat( nc , DescriptorFunctor{ tv, bv, ch, desc, agg } , "mtp_descriptors" );
+      }
+      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+    }
   }
 }
