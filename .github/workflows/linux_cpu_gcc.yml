@@ -1,0 +1,149 @@
+name: Linux CPU GCC
+
+# One exaStamp build shared by all the Linux CPU checks (the exaStamp build dominates the run time):
+#  - onika and exaNBody (main) with their Python packages;
+#  - exaStamp with every plugin the physics regression cases need (MLIP plugins are OFF by default) and pyexastamp;
+#  - then the pyexastamp tests (build tree, then installed packages) and data/regression_new/physics_regression
+#    (one case per interatomic potential, compared to committed references).
+# Compilation goes through ccache, kept between runs, so a push only recompiles what changed.
+# Runs on each push to main, on every pull request, and again at each push to a branch with an open pull request.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+  workflow_dispatch:
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: linux-cpu-gcc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_TYPE: Release
+  PYTHON_VERSION: "3.13"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install dependencies (yaml-cpp, MPI, OpenBLAS, ccache, pybind11, numpy, pytest)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libyaml-cpp-dev mpich libopenblas-dev ccache
+        python -m pip install pybind11 numpy pytest
+        echo "PYBIND11_DIR=$(python -m pybind11 --cmakedir)" >> $GITHUB_ENV
+
+    # the latest cache of this branch, else of main (each run saves a new one, keyed by commit)
+    - name: Restore ccache
+      id: ccache-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-
+    - name: Reset ccache statistics
+      run: ccache -z
+
+    - name: Get Onika
+      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/onika.git
+    - name: Configure Onika (Python bindings enabled)
+      run: >
+        cmake -S onika -B ${{github.workspace}}/onika/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+        -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        -DONIKA_BUILD_PYTHON=ON -DPython3_EXECUTABLE=$(which python) -Dpybind11_DIR=$PYBIND11_DIR
+    - name: Build Onika
+      run: cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 4
+
+    - name: Get exaNBody
+      run: git clone --depth 1 --branch main https://github.com/Collab4exaNBody/exaNBody.git
+    - name: Configure exaNBody (Python package enabled)
+      run: >
+        cmake -S exaNBody -B ${{github.workspace}}/exaNBody/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+        -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaNBody/install
+        -Donika_DIR=${{github.workspace}}/onika/install
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        -DEXANB_BUILD_CONTRIB_MD=ON -DEXANB_BUILD_MICROSTAMP=ON -DEXANB_BUILD_CONTRIB_PI=ON -DEXANB_BUILD_MICROCOSMOS=ON
+        -DSNAP_CPU_USE_LOCKS=ON -DSNAP_FP32_MATH=OFF
+        -DEXANB_BUILD_PYTHON=ON -DPython3_EXECUTABLE=$(which python) -Dpybind11_DIR=$PYBIND11_DIR
+    - name: Build exaNBody
+      run: cmake --build ${{github.workspace}}/exaNBody/build --target install --config ${{env.BUILD_TYPE}} -j 4
+
+    # every plugin used by the physics regression cases, plus the Python package
+    - name: Configure exaStamp
+      run: >
+        cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+        -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/install
+        -DexaNBody_DIR=${{github.workspace}}/exaNBody/install
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        -DONIKA_REGRESSION_TEST_ENABLE=ON
+        -DEXASTAMP_MLIP_SNAP_BUILD=ON
+        -DEXASTAMP_MLIP_POD_BUILD=ON -DEXASTAMP_MLIP_POD_BLAS_VENDOR=OpenBLAS
+        -DEXASTAMP_MLIP_MTP_BUILD=ON
+        -DEXASTAMP_MLIP_PACE_BUILD=ON -DEXASTAMP_MLIP_PACE_GIT_REPO=https://github.com/Collab4exaNBody/exaStamp_mlip_pace.git
+        -DEXASTAMP_BUILD_PYTHON=ON -DPython3_EXECUTABLE=$(which python) -Dpybind11_DIR=$PYBIND11_DIR
+    - name: Build exaStamp
+      id: build
+      run: cmake --build ${{github.workspace}}/build --target install --config ${{env.BUILD_TYPE}} -j 4
+
+    # saved right after the build, so that failing tests do not lose it (a partial build is still worth keeping)
+    - name: ccache statistics
+      if: ${{ !cancelled() }}
+      run: ccache -s
+    - name: Save ccache
+      if: ${{ !cancelled() && steps.ccache-restore.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ github.sha }}
+
+    # each test step runs if the build succeeded, whatever the outcome of the previous test steps
+    - name: Run pyexastamp Tests
+      id: pytests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      working-directory: ${{github.workspace}}/build
+      run: ctest -R pyexastamp --output-on-failure
+
+    # The ctest entries use the build tree; this checks the installed packages, as documented:
+    # pip install <onika prefix>/python <exaNBody prefix>/python <exaStamp prefix>/python, then no environment setup at all.
+    - name: Run pyexastamp Tests from the installed packages
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      working-directory: ${{runner.temp}}
+      run: |
+        python -m pip install ${{github.workspace}}/onika/install/python ${{github.workspace}}/exaNBody/install/python ${{github.workspace}}/install/python
+        python -c 'import pyexastamp, sys; assert not pyexastamp.__file__.startswith(sys.argv[1]), pyexastamp.__file__' ${{github.workspace}}
+        python -m pytest -q -p no:cacheprovider ${{github.workspace}}/python/tests
+
+    # rebo_ch_mixedprec is excluded: its references come from a GPU build and the FP32 parts of the mixed-precision
+    # kernel round differently on CPU (rebo_ch_double covers REBO on CPU)
+    - name: Run physics regression
+      id: physics
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      working-directory: ${{github.workspace}}/build
+      run: ctest -j 2 -R physics_regression -E physics_regression_rebo_ch_mixedprec --output-on-failure --timeout 1800
+
+    # run folders (inputs, outputs, logs) of the cases, to inspect a failure; 'data' is a link to data/potentials in
+    # every run folder, upload-artifact would copy its whole content into each case
+    - name: Upload physics regression run folders on failure
+      if: ${{ failure() && steps.physics.outcome == 'failure' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: physics-regression-runs
+        path: |
+          ${{github.workspace}}/build/regression_runs/physics_regression
+          !${{github.workspace}}/build/regression_runs/physics_regression/*/data
+        retention-days: 7
