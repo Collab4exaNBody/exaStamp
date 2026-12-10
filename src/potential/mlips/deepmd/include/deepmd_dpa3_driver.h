@@ -34,7 +34,7 @@ namespace exaStamp
 
   struct DPA3Buffers
   {
-    mlip_utils::FlatBonds flat;                     // model types, central atoms, CSR bonds (shared gather of mlip-utils)
+    mlip_utils::FlatBonds flat;                     // model types, central atoms, CSR bonds (shared gather of mlips/utils)
     std::vector<double> gb, f, eatom, vatom;
     std::vector< std::vector<double> > N, G;        // node features / gradients per layer [n_nodes][n_dim]
     std::vector<unsigned char> locks;
@@ -68,7 +68,7 @@ namespace exaStamp
     const int nd = m.n_dim, NL = m.layers.size();
 
     // ---- CSR bonds of the central atoms within rcut, r_ij = r_j - r_i (real frame)
-    // shared gather of mlip-utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
+    // shared gather of mlips/utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
     {
       mlip_utils::BondsView bv;
       mlip_utils::OutputsView out;

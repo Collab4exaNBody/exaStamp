@@ -731,7 +731,7 @@ namespace exaStamp
     DPA2Timer TW;
 
     // CSR bonds within the repformer cutoff
-    // shared gather of mlip-utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
+    // shared gather of mlips/utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
     {
       mlip_utils::BondsView bv;
       mlip_utils::OutputsView out;

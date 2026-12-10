@@ -35,7 +35,7 @@ set(exaStampMlipDeepmd_COMPILE_DEFINITIONS
     -DXSTAMP_DEEPMD_MAX_FIT_LAYERS=${XSTAMP_DEEPMD_MAX_FIT_LAYERS}
     -DXSTAMP_DEEPMD_MAX_DESCRIPTOR=${XSTAMP_DEEPMD_MAX_DESCRIPTOR})
 
-set(exaStampMlipDeepmd_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../mlip-utils/include)
+set(exaStampMlipDeepmd_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
 set(exaStampMlipDeepmd_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 
 # DPA3 host matrix products through cblas_dgemm (Accelerate on macOS, else a BLAS found by CMake), else built-in loops

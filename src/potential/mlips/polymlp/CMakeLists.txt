@@ -22,6 +22,6 @@ option(EXASTAMP_MLIP_POLYMLP_BUILD "Build the polynomial machine-learning potent
 set(ONIKA_BUILD_exaStampMlipPolymlp_DEFAULT ${EXASTAMP_MLIP_POLYMLP_BUILD})
 set(ONIKA_BUILD_exaStampMlipPolymlp_FORCED ON)
 
-set(exaStampMlipPolymlp_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../mlip-utils/include)
+set(exaStampMlipPolymlp_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
 set(exaStampMlipPolymlp_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 onika_add_plugin(exaStampMlipPolymlp ${CMAKE_CURRENT_SOURCE_DIR})

@@ -55,26 +55,8 @@ add_subdirectory(ljexp6rf)
 
 # ======================================================= #
 # ======= Machine Learning Interatomic Potentials ======= #
-# DeePMD, native kernels (no external library)
-add_subdirectory(mlip-deepmd)
-# Moment Tensor Potential
-add_subdirectory(mlip-mtp)
-# Neural Network Potential
-add_subdirectory(mlip-n2p2)
-# Atomic Cluster Expansion Potential
-add_subdirectory(mlip-pace)
-# Proper Orthogonal Descriptor Potential
-add_subdirectory(mlip-pod)
-# Polynomial machine-learning potential (pypolymlp), native kernels
-add_subdirectory(mlip-polymlp)
-# Spectral Neighbor Analysis Potential
-add_subdirectory(mlip-snap)
-# Spectral Neighbor Analysis Potential (Legacy version)
-add_subdirectory(mlip-snaplegacy)
-# Spectral Neighbor Analysis Potential (external source version)
-add_subdirectory(mlip-snaplmp)
-# YE3T linear Atomic Cluster Expansion (.yace), native kernels
-add_subdirectory(mlip-ye3t)
+# DeePMD, MTP, n2p2, PACE, POD, polymlp, SNAP (+ legacy / LAMMPS ports), YE3T and their shared utils: mlips/CMakeLists.txt
+add_subdirectory(mlips)
 # ======================================================= #
 
 # ======================================================= #

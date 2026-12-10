@@ -14,14 +14,16 @@
 # specific language governing permissions and limitations
 # under the License.
 #
-# ====================================================================
-# === YE3T linear ACE (.yace), native onika kernels (CPU and GPU) ===
-# ====================================================================
+# ====================================
+# ===== exaStamp PACE potential  =====
+# ====================================
 
-option(EXASTAMP_MLIP_YE3T_BUILD "Build the YE3T linear ACE potential (native kernels, no external library)" ON)
-set(ONIKA_BUILD_exaStampMlipYe3t_DEFAULT ${EXASTAMP_MLIP_YE3T_BUILD})
-set(ONIKA_BUILD_exaStampMlipYe3t_FORCED ON)
 
-set(exaStampMlipYe3t_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../mlip-utils/include)
-set(exaStampMlipYe3t_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
-onika_add_plugin(exaStampMlipYe3t ${CMAKE_CURRENT_SOURCE_DIR})
+# Native ACE kernels (shared engine of mlips/utils, exaStamp/mlip_utils/ace), no external library
+option(EXASTAMP_MLIP_PACE_BUILD "Build the PACE (atomic cluster expansion) potential (native kernels, no external library)" ON)
+set(ONIKA_BUILD_exaStampMlipPace_DEFAULT ${EXASTAMP_MLIP_PACE_BUILD})
+set(ONIKA_BUILD_exaStampMlipPace_FORCED ON)
+
+set(exaStampMlipPace_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
+set(exaStampMlipPace_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
+onika_add_plugin(exaStampMlipPace ${CMAKE_CURRENT_SOURCE_DIR})

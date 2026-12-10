@@ -1121,7 +1121,7 @@ namespace exaStamp
     prof.evals ++;
 
     // CSR bonds within the cutoff, nearest nnei first
-    // shared gather of mlip-utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
+    // shared gather of mlips/utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
     {
       mlip_utils::BondsView bv;
       mlip_utils::OutputsView out;

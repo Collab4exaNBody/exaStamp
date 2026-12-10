@@ -31,7 +31,7 @@ namespace exaStamp
   using namespace exanb;
 
   // Scratch arrays are owned by each EMTP instance and allocated at construction (Njmax-sized) --
-  // the compute buffer itself stays small. Mirrors mlip-pod/include/pod_force_op.h exactly.
+  // the compute buffer itself stays small. Mirrors mlips/pod/include/pod_force_op.h exactly.
   struct alignas(onika::memory::DEFAULT_ALIGNMENT) MtpComputeBuffer
   {
     alignas(onika::memory::DEFAULT_ALIGNMENT) int type[exanb::MAX_PARTICLE_NEIGHBORS];

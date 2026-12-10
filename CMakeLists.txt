@@ -79,11 +79,11 @@ endif()
 message(STATUS "exaStamp data search path : ${exaStamp_DATA_DIRS}")
 
 
-# yaml-cpp installation directory (general onika variable, also used by the PACE build)
+# yaml-cpp installation directory (general onika variable)
 set(YAML_CPP_INSTALL_DIR "" CACHE PATH "yaml-cpp installation directory")
 
 # Machine-learning potential build options (EXASTAMP_MLIP_<NAME>_*) are defined in each
-# src/potential/mlip-<name>/CMakeLists.txt.
+# src/potential/mlips/<name>/CMakeLists.txt.
 
 option(USE_RSA "Add RSA Package" OFF)
 if(USE_RSA)

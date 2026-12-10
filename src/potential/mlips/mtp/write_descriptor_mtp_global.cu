@@ -23,7 +23,7 @@ under the License.
 #include <string>
 #include <mpi.h>
 
-#include "../mlip-utils/include/descriptor_writer_common.h"
+#include "../utils/include/exaStamp/mlip_utils/descriptor_writer_common.h"
 
 // Writes compute_descriptor_mtp_global's array from rank 0 (the array is identical on every rank).
 namespace exaStamp

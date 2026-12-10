@@ -25,13 +25,10 @@ under the License.
 
 namespace exaStamp
 {
-  // Minimal writer for numpy's .npy v1.0 format (magic + version + header dict + raw data) -- only
-  // ever need a single flat, uncompressed, homogeneous-dtype array here, not the full npz/zip
-  // machinery a general-purpose library (e.g. cnpy, already vendored for the mlip-pace plugin but
-  // scoped to a build option we don't want to couple this plugin to) would bring in. Assumes a
-  // little-endian host (true for every platform this code targets). Shared header-only across every
-  // ML potential family's write_descriptor_<family>_global.cu (POD/SNAP/k2b/MTP), header-only so no
-  // link dependency / CMake registration needed -- see this directory's own lack of a CMakeLists.txt.
+  // Minimal writer for numpy's .npy v1.0 format (magic + version + header dict + raw data): a single
+  // flat, uncompressed, homogeneous-dtype array, without the npz/zip machinery of a general-purpose
+  // library. Assumes a little-endian host (true for every platform this code targets). Header-only,
+  // shared by the write_descriptor_<family>_global.cu operators (POD/SNAP/k2b/MTP).
   inline void write_npy( const std::string & path, const std::vector<size_t> & shape,
                          const char * descr, const void * data, size_t elem_size )
   {
