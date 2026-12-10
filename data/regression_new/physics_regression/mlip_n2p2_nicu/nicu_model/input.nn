@@ -1,0 +1,76 @@
+# random n2p2 test model (exaStamp/scripts/python/n2p2_test_model.py)
+number_of_elements 2
+elements Ni Cu
+cutoff_type 6 0.0
+scale_symmetry_functions
+center_symmetry_functions
+scale_min_short 0.0
+scale_max_short 1.0
+global_hidden_layers_short 2
+global_nodes_short 12 12
+global_activation_short t p l
+mean_energy -4.2
+conv_energy 2.5
+conv_length 1.0
+symfunction_short Ni 2 Ni 0.01 0 5
+symfunction_short Ni 2 Cu 0.01 0 5
+symfunction_short Ni 2 Ni 0.1 0 5
+symfunction_short Ni 2 Cu 0.1 0 5
+symfunction_short Ni 2 Ni 0.5 0 5
+symfunction_short Ni 2 Cu 0.5 0 5
+symfunction_short Ni 3 Ni Ni 0.01 -1 1 5
+symfunction_short Ni 3 Ni Cu 0.01 -1 1 5
+symfunction_short Ni 3 Cu Cu 0.01 -1 1 5
+symfunction_short Ni 3 Ni Ni 0.01 1 1 5
+symfunction_short Ni 3 Ni Cu 0.01 1 1 5
+symfunction_short Ni 3 Cu Cu 0.01 1 1 5
+symfunction_short Ni 3 Ni Ni 0.01 -1 4 5
+symfunction_short Ni 3 Ni Cu 0.01 -1 4 5
+symfunction_short Ni 3 Cu Cu 0.01 -1 4 5
+symfunction_short Ni 3 Ni Ni 0.01 1 4 5
+symfunction_short Ni 3 Ni Cu 0.01 1 4 5
+symfunction_short Ni 3 Cu Cu 0.01 1 4 5
+symfunction_short Ni 9 Ni Ni 0.05 1 2 5
+symfunction_short Ni 9 Ni Cu 0.05 1 2 5
+symfunction_short Ni 9 Cu Cu 0.05 1 2 5
+symfunction_short Ni 20 Ni 0 5 p2
+symfunction_short Ni 20 Cu 0 5 p2
+symfunction_short Ni 20 Ni -5 5 p2a
+symfunction_short Ni 20 Cu -5 5 p2a
+symfunction_short Ni 21 Ni Ni 0 5 0 180 p2
+symfunction_short Ni 21 Ni Cu 0 5 0 180 p2
+symfunction_short Ni 21 Cu Cu 0 5 0 180 p2
+symfunction_short Ni 22 Ni Ni 0 5 60 180 p3
+symfunction_short Ni 22 Ni Cu 0 5 60 180 p3
+symfunction_short Ni 22 Cu Cu 0 5 60 180 p3
+symfunction_short Cu 2 Ni 0.01 0 5
+symfunction_short Cu 2 Cu 0.01 0 5
+symfunction_short Cu 2 Ni 0.1 0 5
+symfunction_short Cu 2 Cu 0.1 0 5
+symfunction_short Cu 2 Ni 0.5 0 5
+symfunction_short Cu 2 Cu 0.5 0 5
+symfunction_short Cu 3 Ni Ni 0.01 -1 1 5
+symfunction_short Cu 3 Ni Cu 0.01 -1 1 5
+symfunction_short Cu 3 Cu Cu 0.01 -1 1 5
+symfunction_short Cu 3 Ni Ni 0.01 1 1 5
+symfunction_short Cu 3 Ni Cu 0.01 1 1 5
+symfunction_short Cu 3 Cu Cu 0.01 1 1 5
+symfunction_short Cu 3 Ni Ni 0.01 -1 4 5
+symfunction_short Cu 3 Ni Cu 0.01 -1 4 5
+symfunction_short Cu 3 Cu Cu 0.01 -1 4 5
+symfunction_short Cu 3 Ni Ni 0.01 1 4 5
+symfunction_short Cu 3 Ni Cu 0.01 1 4 5
+symfunction_short Cu 3 Cu Cu 0.01 1 4 5
+symfunction_short Cu 9 Ni Ni 0.05 1 2 5
+symfunction_short Cu 9 Ni Cu 0.05 1 2 5
+symfunction_short Cu 9 Cu Cu 0.05 1 2 5
+symfunction_short Cu 20 Ni 0 5 p2
+symfunction_short Cu 20 Cu 0 5 p2
+symfunction_short Cu 20 Ni -5 5 p2a
+symfunction_short Cu 20 Cu -5 5 p2a
+symfunction_short Cu 21 Ni Ni 0 5 0 180 p2
+symfunction_short Cu 21 Ni Cu 0 5 0 180 p2
+symfunction_short Cu 21 Cu Cu 0 5 0 180 p2
+symfunction_short Cu 22 Ni Ni 0 5 60 180 p3
+symfunction_short Cu 22 Ni Cu 0 5 60 180 p3
+symfunction_short Cu 22 Cu Cu 0 5 60 180 p3

@@ -1,0 +1,44 @@
+# enable-if-EXASTAMP_MLIP_N2P2_BUILD : n2p2, random Ni/Cu test model (exaStamp/scripts/python/n2p2_test_model.py nicu_model 2026: symmetry functions 2, 3, 9, 20, 21, 22, network 31-12-12-1), fcc Cu/Ni frame
+includes:
+  - ../common.yaml
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
+
+grid_flavor: grid_flavor_full
+
+species:
+  - Cu: { mass: 63.546 Da , z: 29 , charge: 0.0 e- }
+  - Ni: { mass: 58.6934 Da , z: 28 , charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - n2p2_init:
+      parameters:
+        dir: "nicu_model"
+
+compute_force:
+  - n2p2_force
+
+setup_system:
+  - domain:
+      cell_size: 7.23 ang
+      grid_dims: [ 5, 5, 5 ]
+      bounds: [ [ 0 ang, 0 ang, 0 ang ], [ 36.1500 ang, 36.1500 ang, 36.1500 ang ] ]
+      xform: [ [ 1, 0, 0 ], [ 0, 1, 0 ], [ 0, 0, 1 ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: FCC
+      types: [ Cu, Ni, Ni, Cu ]
+      size: [ 3.615 ang, 3.615 ang, 3.615 ang ]
+  - physics_regression_noise
+
++global:
+  rcut_inc: 1.0 ang
+  dt: 1.0e-3 ps
