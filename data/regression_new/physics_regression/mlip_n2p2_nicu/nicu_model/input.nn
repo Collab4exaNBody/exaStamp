@@ -9,9 +9,12 @@ scale_max_short 1.0
 global_hidden_layers_short 2
 global_nodes_short 12 12
 global_activation_short t p l
+element_nodes_short Cu 1 10
 mean_energy -4.2
 conv_energy 2.5
 conv_length 1.0
+atom_energy Ni -0.3
+atom_energy Cu 0.2
 symfunction_short Ni 2 Ni 0.01 0 5
 symfunction_short Ni 2 Cu 0.01 0 5
 symfunction_short Ni 2 Ni 0.1 0 5
@@ -33,6 +36,10 @@ symfunction_short Ni 3 Cu Cu 0.01 1 4 5
 symfunction_short Ni 9 Ni Ni 0.05 1 2 5
 symfunction_short Ni 9 Ni Cu 0.05 1 2 5
 symfunction_short Ni 9 Cu Cu 0.05 1 2 5
+symfunction_short Ni 12 0.05 0 5
+symfunction_short Ni 12 0.3 2.5 5
+symfunction_short Ni 13 0.01 0 -1 2 5
+symfunction_short Ni 13 0.01 0 1 2 5
 symfunction_short Ni 20 Ni 0 5 p2
 symfunction_short Ni 20 Cu 0 5 p2
 symfunction_short Ni 20 Ni -5 5 p2a
@@ -43,6 +50,9 @@ symfunction_short Ni 21 Cu Cu 0 5 0 180 p2
 symfunction_short Ni 22 Ni Ni 0 5 60 180 p3
 symfunction_short Ni 22 Ni Cu 0 5 60 180 p3
 symfunction_short Ni 22 Cu Cu 0 5 60 180 p3
+symfunction_short Ni 23 -5 5 p2a
+symfunction_short Ni 24 0 5 0 180 p2
+symfunction_short Ni 25 0 5 60 180 p3
 symfunction_short Cu 2 Ni 0.01 0 5
 symfunction_short Cu 2 Cu 0.01 0 5
 symfunction_short Cu 2 Ni 0.1 0 5
@@ -64,6 +74,10 @@ symfunction_short Cu 3 Cu Cu 0.01 1 4 5
 symfunction_short Cu 9 Ni Ni 0.05 1 2 5
 symfunction_short Cu 9 Ni Cu 0.05 1 2 5
 symfunction_short Cu 9 Cu Cu 0.05 1 2 5
+symfunction_short Cu 12 0.05 0 5
+symfunction_short Cu 12 0.3 2.5 5
+symfunction_short Cu 13 0.01 0 -1 2 5
+symfunction_short Cu 13 0.01 0 1 2 5
 symfunction_short Cu 20 Ni 0 5 p2
 symfunction_short Cu 20 Cu 0 5 p2
 symfunction_short Cu 20 Ni -5 5 p2a
@@ -74,3 +88,6 @@ symfunction_short Cu 21 Cu Cu 0 5 0 180 p2
 symfunction_short Cu 22 Ni Ni 0 5 60 180 p3
 symfunction_short Cu 22 Ni Cu 0 5 60 180 p3
 symfunction_short Cu 22 Cu Cu 0 5 60 180 p3
+symfunction_short Cu 23 -5 5 p2a
+symfunction_short Cu 24 0 5 0 180 p2
+symfunction_short Cu 25 0 5 60 180 p3

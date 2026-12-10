@@ -55,11 +55,11 @@ namespace exaStamp
     // one symmetry function of a central element; G_scaled = sa * G + sb
     struct N2p2Sf
     {
-      int type = 0;               // 2, 3, 9 (cutoff function) or 20, 21, 22 (compact)
-      int e1 = 0, e2 = -1;        // neighbour elements (e2 for the angular functions)
+      int type = 0;               // 2, 3, 9, 12, 13 (cutoff function) or 20..25 (compact)
+      int e1 = 0, e2 = -1;        // neighbour elements (e2 for the angular functions), -1 for the weighted types
       int cut = CUT_COS;          // cutoff function (2, 3, 9)
       int core = CORE_POLY2;      // core function (20, 21, 22)
-      int asym = 0;               // asymmetric radial polynomial (20, 21, 22)
+      int asym = 0;               // asymmetric radial polynomial (compact types)
       double rc = 0.0, eta = 0.0, rs = 0.0, zeta = 1.0, lambda = 1.0, alpha = 0.0;
       double rl = 0.0, al = 0.0, ar = 0.0;   // compact: low radius, angular support (radians)
       double sa = 1.0, sb = 0.0;
@@ -82,7 +82,8 @@ namespace exaStamp
       double rcut = 0.0;                   // model units
       double len = 1.0;                    // model length per exaStamp length (cflength)
       double e_scale = 1.0;                // eV per network output unit: 1 / (conv_energy * cfenergy)
-      onika::memory::CudaMMVector<double> e0;   // [ne] eV per atom: mean_energy / cfenergy
+      onika::memory::CudaMMVector<double> e0;   // [ne] eV per atom: (mean_energy + atom_energy) / cfenergy
+      onika::memory::CudaMMVector<double> z;    // [ne] atomic numbers, neighbour weights of the weighted types
       onika::memory::CudaMMVector<N2p2Sf> sf;   // all elements, sorted
       onika::memory::CudaMMVector<int> sf0;     // [ne+1]
       onika::memory::CudaMMVector<N2p2Net> net; // [ne]
@@ -94,6 +95,7 @@ namespace exaStamp
       int ne, nsf_max, nhid_max, normalize_nodes;
       double rcut, len, e_scale;
       const double* e0;
+      const double* z;
       const N2p2Sf* sf;
       const int* sf0;
       const N2p2Net* net;
@@ -103,7 +105,7 @@ namespace exaStamp
     inline N2p2View make_view( const N2p2Tables& T )
     {
       return N2p2View{ T.ne, T.nsf_max, T.nhid_max, T.normalize_nodes, T.rcut, T.len, T.e_scale,
-                       T.e0.data(), T.sf.data(), T.sf0.data(), T.net.data(), T.w.data() };
+                       T.e0.data(), T.z.data(), T.sf.data(), T.sf0.data(), T.net.data(), T.w.data() };
     }
 
     struct N2p2Buffers
@@ -197,15 +199,31 @@ namespace exaStamp
         return true;
       }
 
-      ONIKA_HOST_DEVICE_FUNC inline bool pair_match( const N2p2Sf& f, int ej, int ek )
+      // function families: radial 2, 12, 20, 23; weighted (neighbours of every element, weight Z) 12, 13, 23, 24, 25;
+      // narrow angular (r_jk term) 3, 13, 21, 24; cutoff-function based 2, 3, 9, 12, 13
+      ONIKA_HOST_DEVICE_FUNC inline bool is_radial( int type ) { return type == 2 || type == 12 || type == 20 || type == 23; }
+      ONIKA_HOST_DEVICE_FUNC inline bool is_weighted( int type ) { return type == 12 || type == 13 || type >= 23; }
+      ONIKA_HOST_DEVICE_FUNC inline bool is_narrow( int type ) { return type == 3 || type == 13 || type == 21 || type == 24; }
+      ONIKA_HOST_DEVICE_FUNC inline bool is_exp( int type ) { return type < 20; }
+
+      // neighbour weight of a radial function (0: the neighbour does not contribute)
+      ONIKA_HOST_DEVICE_FUNC inline double radial_weight( const N2p2Sf& f, const double* z, int ej )
       {
-        return ( ej == f.e1 && ek == f.e2 ) || ( ej == f.e2 && ek == f.e1 );
+        if( is_weighted( f.type ) ) return z[ej];
+        return ej == f.e1 ? 1.0 : 0.0;
       }
 
-      // radial term of one bond and its r derivative (types 2, 20); false outside the support
+      // pair weight of an angular function
+      ONIKA_HOST_DEVICE_FUNC inline double pair_weight( const N2p2Sf& f, const double* z, int ej, int ek )
+      {
+        if( is_weighted( f.type ) ) return z[ej] * z[ek];
+        return ( ( ej == f.e1 && ek == f.e2 ) || ( ej == f.e2 && ek == f.e1 ) ) ? 1.0 : 0.0;
+      }
+
+      // radial term of one bond and its r derivative (types 2, 12, 20, 23, unweighted); false outside the support
       ONIKA_HOST_DEVICE_FUNC inline bool radial_term( const N2p2Sf& f, double r, double& v, double& dv )
       {
-        if( f.type == 2 )
+        if( is_exp( f.type ) )
         {
           if( r >= f.rc ) return false;
           double fc, dfc;
@@ -227,7 +245,7 @@ namespace exaStamp
                                                        double& v, double* gj, double* gk )
       {
         if( rij >= f.rc || rik >= f.rc ) return false;
-        const bool narrow = ( f.type == 3 || f.type == 21 );
+        const bool narrow = is_narrow( f.type );
         double djk[3] = { dik[0] - dij[0], dik[1] - dij[1], dik[2] - dij[2] };
         double rjk = 0.0;
         if( narrow )
@@ -238,7 +256,7 @@ namespace exaStamp
         const double cs = ( dij[0]*dik[0] + dij[1]*dik[1] + dij[2]*dik[2] ) / ( rij * rik );
         // pieces: v = A(cos) * Rij * Rik * Rjk, with d/d r_ij and d/d r_ik of each
         double A, dA, Rj, dRj, Rk, dRk, Rjk = 1.0, dRjk = 0.0;
-        if( f.type == 3 || f.type == 9 )
+        if( is_exp( f.type ) )
         {
           const double P = 1.0 + f.lambda * cs;
           if( P <= 0.0 ) return false;
@@ -315,20 +333,22 @@ namespace exaStamp
             {
               if( !bond_ok( bv, bj, t.len, rc2, dj, rj ) ) continue;
               const int ej = bv.type[ bv.j[bj] ];
-              if( f.type == 2 || f.type == 20 )
+              if( is_radial( f.type ) )
               {
+                const double wj = radial_weight( f, t.z, ej );
                 double v, dv;
-                if( ej == f.e1 && radial_term( f, rj, v, dv ) ) g += v;
+                if( wj != 0.0 && radial_term( f, rj, v, dv ) ) g += wj * v;
                 continue;
               }
-              if( ej != f.e1 && ej != f.e2 ) continue;
+              if( !is_weighted( f.type ) && ej != f.e1 && ej != f.e2 ) continue;
               if( rj >= f.rc ) continue;
               for(int64_t bk=bj+1;bk<b1;bk++)
               {
                 if( !bond_ok( bv, bk, t.len, rc2, dk, rk ) ) continue;
-                if( !pair_match( f, ej, bv.type[ bv.j[bk] ] ) ) continue;
+                const double wjk = pair_weight( f, t.z, ej, bv.type[ bv.j[bk] ] );
+                if( wjk == 0.0 ) continue;
                 double v;
-                if( angular_term( f, dj, rj, dk, rk, v, nullptr, nullptr ) ) g += v;
+                if( angular_term( f, dj, rj, dk, rk, v, nullptr, nullptr ) ) g += wjk * v;
               }
             }
             G[s-s0] = g;
@@ -454,10 +474,11 @@ namespace exaStamp
             for(int s=s0;s<s1;s++)
             {
               const N2p2Sf& f = t.sf[s];
-              if( f.type != 2 && f.type != 20 ) continue;
+              if( !is_radial( f.type ) ) continue;
+              const double wj = radial_weight( f, t.z, ej );
               double v, dv;
-              if( ej != f.e1 || !radial_term( f, rj, v, dv ) ) continue;
-              const double c = dE[s-s0] * dv / rj;
+              if( wj == 0.0 || !radial_term( f, rj, v, dv ) ) continue;
+              const double c = wj * dE[s-s0] * dv / rj;
               for(int q=0;q<3;q++) fv[q] += c * dj[q];
             }
             // angular functions: every other bond k
@@ -470,11 +491,13 @@ namespace exaStamp
               for(int s=s0;s<s1;s++)
               {
                 const N2p2Sf& f = t.sf[s];
-                if( f.type == 2 || f.type == 20 ) continue;
-                if( !pair_match( f, ej, ek ) ) continue;
+                if( is_radial( f.type ) ) continue;
+                const double wjk = pair_weight( f, t.z, ej, ek );
+                if( wjk == 0.0 ) continue;
                 double v, g[3];
                 if( !angular_term( f, dj, rj, dk, rk, v, g, nullptr ) ) continue;
-                for(int q=0;q<3;q++) fv[q] += dE[s-s0] * g[q];
+                const double c = wjk * dE[s-s0];
+                for(int q=0;q<3;q++) fv[q] += c * g[q];
               }
             }
             // model length units -> exaStamp: d/dr = len d/dr_model

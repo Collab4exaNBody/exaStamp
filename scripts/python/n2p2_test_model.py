@@ -19,8 +19,9 @@
 
 n2p2_test_model.py directory [seed]
 
-Two elements (Ni, Cu), radial (2, 20) and angular (3, 9, 21, 22) symmetry functions, polynomial cutoff, two hidden
-layers, min/max scaling with centering, energy normalisation. The scaling statistics are those of the symmetry
+Two elements (Ni, Cu), radial (2, 20), angular (3, 9, 21, 22) and weighted (12, 13, 23, 24, 25) symmetry functions,
+polynomial cutoff, two hidden layers (the first one smaller for Cu, element_nodes_short in its n2p2 2.x form), min/max
+scaling with centering, energy normalisation and per-element offsets. The scaling statistics are those of the symmetry
 functions on a noisy fcc Cu/Ni crystal (a = 3.615 A), computed here with numpy. Random weights, not fitted: for
 regression tests only.
 """
@@ -55,11 +56,19 @@ def symfuncs():
         for e1, e2 in pairs:
             s.append((21, e1, e2, dict(rl=0.0, rc=RC, al=0.0, ar=180.0, sub="p2")))
             s.append((22, e1, e2, dict(rl=0.0, rc=RC, al=60.0, ar=180.0, sub="p3")))
+        # weighted: every neighbour, weight Z_j (Z_j Z_k)
+        s.append((12, None, None, dict(eta=0.05, rs=0.0, rc=RC)))
+        s.append((12, None, None, dict(eta=0.3, rs=2.5, rc=RC)))
+        for lam in (-1.0, 1.0):
+            s.append((13, None, None, dict(eta=0.01, rs=0.0, lam=lam, zeta=2.0, rc=RC)))
+        s.append((23, None, None, dict(rl=-RC, rc=RC, sub="p2a")))
+        s.append((24, None, None, dict(rl=0.0, rc=RC, al=0.0, ar=180.0, sub="p2")))
+        s.append((25, None, None, dict(rl=0.0, rc=RC, al=60.0, ar=180.0, sub="p3")))
         # n2p2 order: type, then cutoff / radius / eta / rs / zeta / lambda / elements (exponential types), subtype /
         # elements / radii / angles (compact types); element index = position in ELEMENTS
         def key(f):
             t, e1, e2, p = f
-            i1, i2 = ELEMENTS.index(e1), (ELEMENTS.index(e2) if e2 else -1)
+            i1, i2 = (ELEMENTS.index(e1) if e1 else -1), (ELEMENTS.index(e2) if e2 else -1)
             if t < 20:
                 return (t, 0, p["rc"], p["eta"], p["rs"], p.get("zeta", 0.0), p.get("lam", 0.0), i1, i2)
             return (t, 1, p["sub"], i1, i2, p["rc"], p["rl"], p.get("al", 0.0), p.get("ar", 0.0))
@@ -94,28 +103,31 @@ def values(sf, pos, types, L):
         g = []
         for t, e1, e2, p in sf[types[i]]:
             v = 0.0
-            if t in (2, 20):
+            weighted = t in (12, 13, 23, 24, 25)
+            if t in (2, 12, 20, 23):
                 for j in nb:
-                    if types[j] != e1:
+                    if not weighted and types[j] != e1:
                         continue
-                    v += np.exp(-p["eta"] * (r[j] - p["rs"]) ** 2) * fcut(r[j]) if t == 2 else (compact(p["sub"], p["rl"], p["rc"], r[j]) if p["rl"] < r[j] < p["rc"] else 0.0)
+                    w = Z[types[j]] if weighted else 1.0
+                    v += w * (np.exp(-p["eta"] * (r[j] - p["rs"]) ** 2) * fcut(r[j]) if t in (2, 12) else (compact(p["sub"], p["rl"], p["rc"], r[j]) if p["rl"] < r[j] < p["rc"] else 0.0))
             else:
                 for a, j in enumerate(nb):
                     for k in nb[a + 1:]:
-                        if not ((types[j] == e1 and types[k] == e2) or (types[j] == e2 and types[k] == e1)):
+                        if not weighted and not ((types[j] == e1 and types[k] == e2) or (types[j] == e2 and types[k] == e1)):
                             continue
+                        w = Z[types[j]] * Z[types[k]] if weighted else 1.0
                         rj, rk = r[j], r[k]
                         rjk = np.linalg.norm(d[k] - d[j])
                         cs = np.dot(d[j], d[k]) / (rj * rk)
-                        narrow = t in (3, 21)
+                        narrow = t in (3, 13, 21, 24)
                         if narrow and rjk >= RC:
                             continue
-                        if t in (3, 9):
+                        if t in (3, 9, 13):
                             P = 1.0 + p["lam"] * cs
                             if P <= 0.0:
                                 continue
                             e = np.exp(-p["eta"] * ((rj - p["rs"]) ** 2 + (rk - p["rs"]) ** 2 + ((rjk - p["rs"]) ** 2 if narrow else 0.0)))
-                            v += 2.0 ** (1.0 - p["zeta"]) * P ** p["zeta"] * e * fcut(rj) * fcut(rk) * (fcut(rjk) if narrow else 1.0)
+                            v += w * 2.0 ** (1.0 - p["zeta"]) * P ** p["zeta"] * e * fcut(rj) * fcut(rk) * (fcut(rjk) if narrow else 1.0)
                         else:
                             if cs <= -1.0 or cs >= 1.0:
                                 continue
@@ -125,7 +137,7 @@ def values(sf, pos, types, L):
                             rad = compact(p["sub"], p["rl"], p["rc"], rj) * compact(p["sub"], p["rl"], p["rc"], rk)
                             if narrow:
                                 rad *= compact(p["sub"], p["rl"], p["rc"], rjk) if rjk > p["rl"] else 0.0
-                            v += rad * compact(p["sub"][:2], np.radians(p["al"]), np.radians(p["ar"]), np.radians(th))
+                            v += w * rad * compact(p["sub"][:2], np.radians(p["al"]), np.radians(p["ar"]), np.radians(th))
             g.append(v)
         G.append(g)
     return G
@@ -139,12 +151,14 @@ def main():
     os.makedirs(out, exist_ok=True)
     sf = symfuncs()
     nodes = [12, 12]
+    nodes_el = {"Ni": [12, 12], "Cu": [10, 12]}
     with open(os.path.join(out, "input.nn"), "w") as f:
         f.write("# random n2p2 test model (exaStamp/scripts/python/n2p2_test_model.py)\n")
         f.write("number_of_elements 2\nelements %s\n" % " ".join(ELEMENTS))
         f.write("cutoff_type 6 0.0\nscale_symmetry_functions\ncenter_symmetry_functions\nscale_min_short 0.0\nscale_max_short 1.0\n")
         f.write("global_hidden_layers_short 2\nglobal_nodes_short %d %d\nglobal_activation_short t p l\n" % tuple(nodes))
-        f.write("mean_energy -4.2\nconv_energy 2.5\nconv_length 1.0\n")
+        f.write("element_nodes_short Cu 1 10\n")
+        f.write("mean_energy -4.2\nconv_energy 2.5\nconv_length 1.0\natom_energy Ni -0.3\natom_energy Cu 0.2\n")
         for ec in ELEMENTS:
             for t, e1, e2, p in sf[ec]:
                 if t == 2:
@@ -153,6 +167,14 @@ def main():
                     f.write("symfunction_short %s %d %s %s %g %g %g %g\n" % (ec, t, e1, e2, p["eta"], p["lam"], p["zeta"], p["rc"]))
                 elif t == 20:
                     f.write("symfunction_short %s 20 %s %g %g %s\n" % (ec, e1, p["rl"], p["rc"], p["sub"]))
+                elif t == 12:
+                    f.write("symfunction_short %s 12 %g %g %g\n" % (ec, p["eta"], p["rs"], p["rc"]))
+                elif t == 13:
+                    f.write("symfunction_short %s 13 %g %g %g %g %g\n" % (ec, p["eta"], p["rs"], p["lam"], p["zeta"], p["rc"]))
+                elif t == 23:
+                    f.write("symfunction_short %s 23 %g %g %s\n" % (ec, p["rl"], p["rc"], p["sub"]))
+                elif t in (24, 25):
+                    f.write("symfunction_short %s %d %g %g %g %g %s\n" % (ec, t, p["rl"], p["rc"], p["al"], p["ar"], p["sub"]))
                 else:
                     f.write("symfunction_short %s %d %s %s %g %g %g %g %s\n" % (ec, t, e1, e2, p["rl"], p["rc"], p["al"], p["ar"], p["sub"]))
     # scaling statistics on a noisy fcc Cu/Ni crystal, 3x3x3 cells
@@ -177,7 +199,7 @@ def main():
                 pad = 0.1 * (hi - lo) + 1e-3 * (abs(hi) + 1e-3)
                 f.write("%d %d %.16e %.16e %.16e %.16e\n" % (ie + 1, s + 1, lo - pad, hi + pad, mean, sig + 1e-12))
     for ec in ELEMENTS:
-        sizes = [len(sf[ec])] + nodes + [1]
+        sizes = [len(sf[ec])] + nodes_el[ec] + [1]
         idx = 0
         with open(os.path.join(out, "weights.%03d.data" % Z[ec]), "w") as f:
             f.write("# connection t index l_s n_s l_e n_e (random, n2p2_test_model.py)\n")
@@ -189,7 +211,7 @@ def main():
                 for ne in range(sizes[l + 1]):
                     idx += 1
                     f.write("%.16e b %d %d %d\n" % (rng.normal(0.0, 0.1), idx, l + 1, ne + 1))
-    print("%s: %d symmetry functions per element, network %s" % (out, len(sf["Ni"]), "-".join(map(str, [len(sf["Ni"])] + nodes + [1]))))
+    print("%s: %d symmetry functions per element, networks %s" % (out, len(sf["Ni"]), ", ".join("%s %s" % (e, "-".join(map(str, [len(sf[e])] + nodes_el[e] + [1]))) for e in ELEMENTS)))
 
 
 if __name__ == "__main__":

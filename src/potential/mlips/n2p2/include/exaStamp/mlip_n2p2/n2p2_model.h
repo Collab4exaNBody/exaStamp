@@ -28,9 +28,11 @@ under the License.
 //   scaling.data "element function min max mean sigma" (1-based indices)
 //   weights      one connection per line: value, 'a' (weight) or 'b' (bias), index, then the layer and neuron of both
 //                ends (a) or of the neuron (b), layers from 0, neurons from 1
-// Supported: symmetry functions 2, 3, 9, 20, 21, 22, cutoff functions 0..8, all activations, the scaling keywords,
-// normalize_nodes and the energy / length normalisation (mean_energy, conv_energy, conv_length). Not supported (error):
-// weighted symmetry functions, per-element network shapes, nnp_type other than 2 (4G electrostatics).
+// Supported: the short-range 2G-HDNNP: symmetry functions 2, 3, 9, 12, 13 and 20..25 (compact, weighted), cutoff
+// functions 0..8, all activations, the scaling keywords, normalize_nodes, the energy / length normalisation (mean_energy,
+// conv_energy, conv_length), atom_energy offsets, per-element networks (element_nodes_short in its n2p2 2.x form
+// "element layer nodes" or its n2p2 3 form "element nodes...", element_activation_short), the keyword names of n2p2 3
+// and RuNNer 2. Not supported (error): nnp_type 4 (4G-HDNNP) and 10 (Q-HDNNP), charges and electrostatics.
 
 #include <exaStamp/mlip_n2p2/n2p2_kernels.h>
 
@@ -99,6 +101,7 @@ namespace exaStamp
       std::vector<double> w;
       int normalize_nodes = 0;
       double mean_energy = 0.0, conv_energy = 1.0, conv_length = 1.0;
+      std::vector<double> atom_energy;       // per element offset (atom_energy), physical model units
       double rcut = 0.0;
     };
 
@@ -111,22 +114,33 @@ namespace exaStamp
       std::ifstream in( input );
       if( !in ) throw std::runtime_error( "cannot open '" + input + "'" );
       std::map<std::string, std::vector<std::string>> kw;
-      std::vector<std::vector<std::string>> sflines;
+      std::vector<std::vector<std::string>> sflines, aelines, nodelines, actlines;
       for(std::string line; std::getline( in, line ); )
       {
         const std::vector<std::string> w = words( line );
         if( w.empty() ) continue;
-        if( w[0] == "symfunction_short" ) sflines.push_back( w );
-        else if( w[0] == "symfunction" ) throw std::runtime_error( "n2p2: keyword 'symfunction' (4G-HDNNP) is not supported" );
-        else kw[ w[0] ].assign( w.begin() + 1, w.end() );
+        // alternative keyword names of n2p2 >= 3 and RuNNer 2
+        std::string k = w[0];
+        if( k == "nnp_generation" || k == "nnp_type_gen" || k == "nnp_gen" ) k = "nnp_type";
+        if( k == "symfunction_short" || k == "symfunction" ) sflines.push_back( w );
+        else if( k == "atom_energy" ) aelines.push_back( w );
+        else if( k == "element_nodes_short" ) nodelines.push_back( w );
+        else if( k == "element_activation_short" ) actlines.push_back( w );
+        else kw[ k ].assign( w.begin() + 1, w.end() );
       }
       auto has = [&]( const std::string& k ) { return kw.count( k ) > 0; };
       auto value = [&]( const std::string& k ) -> const std::vector<std::string>& {
         auto it = kw.find( k );
         if( it == kw.end() || it->second.empty() ) throw std::runtime_error( "n2p2: " + input + ": keyword '" + k + "' missing" );
         return it->second; };
-      if( has( "nnp_type" ) && num( value( "nnp_type" )[0], "nnp_type" ) != 2.0 ) throw std::runtime_error( "n2p2: only nnp_type 2 (short-range HDNNP) is supported" );
-      for(const char* k : { "element_nodes_short", "element_activation_short" }) if( has( k ) ) throw std::runtime_error( std::string("n2p2: keyword '") + k + "' (per-element network shape) is not supported" );
+      // nnp_type: 0 short-range only in n2p2 <= 2.3 (1 there is the Bircher charge network), 2 the same 2G-HDNNP in
+      // n2p2 >= 3 (4 the 4G-HDNNP, 10 the Q-HDNNP)
+      if( has( "nnp_type" ) )
+      {
+        const std::string& v = value( "nnp_type" )[0];
+        const double t = v == "2G-HDNNP" ? 2.0 : v == "4G-HDNNP" ? 4.0 : v == "Q-HDNNP" ? 10.0 : num( v, "nnp_type" );
+        if( t != 0.0 && t != 2.0 ) throw std::runtime_error( "n2p2: nnp_type " + value( "nnp_type" )[0] + " is not supported, only the short-range 2G-HDNNP (nnp_type 2 or 2G-HDNNP, 0 in n2p2 <= 2.3); 4G-HDNNP and Q-HDNNP need charges and electrostatics" );
+      }
 
       // elements by atomic number
       M.elements = value( "elements" );
@@ -177,6 +191,22 @@ namespace exaStamp
           case 2:
             f.e1 = element( arg(3) ); f.eta = num( arg(4), "eta" ); f.rs = num( arg(5), "rs" ); f.rc = num( arg(6), "rc" );
             break;
+          case 12:   // weighted: no neighbour element
+            f.e1 = -1; f.eta = num( arg(3), "eta" ); f.rs = num( arg(4), "rs" ); f.rc = num( arg(5), "rc" );
+            break;
+          case 13:   // weighted, note the order: eta rs lambda zeta rc
+            f.e1 = -1; f.eta = num( arg(3), "eta" ); f.rs = num( arg(4), "rs" ); f.lambda = num( arg(5), "lambda" );
+            f.zeta = num( arg(6), "zeta" ); f.rc = num( arg(7), "rc" );
+            break;
+          case 23:
+            f.e1 = -1; f.rl = num( arg(3), "rl" ); f.rc = num( arg(4), "rc" ); compact( arg(5) );
+            break;
+          case 24: case 25:
+            f.e1 = -1; f.rl = num( arg(3), "rl" ); f.rc = num( arg(4), "rc" );
+            x.al_deg = num( arg(5), "left angle" ); x.ar_deg = num( arg(6), "right angle" ); compact( arg(7) );
+            if( x.al_deg >= x.ar_deg ) throw std::runtime_error( "n2p2: angular support left >= right" );
+            f.al = x.al_deg * M_PI / 180.0; f.ar = x.ar_deg * M_PI / 180.0;
+            break;
           case 3: case 9:
             f.e1 = element( arg(3) ); f.e2 = element( arg(4) ); f.eta = num( arg(5), "eta" ); f.lambda = num( arg(6), "lambda" );
             f.zeta = num( arg(7), "zeta" ); f.rc = num( arg(8), "rc" ); f.rs = w.size() > 9 ? num( w[9], "rs" ) : 0.0;
@@ -191,7 +221,7 @@ namespace exaStamp
             f.al = x.al_deg * M_PI / 180.0; f.ar = x.ar_deg * M_PI / 180.0;
             break;
           default:
-            throw std::runtime_error( "n2p2: symmetry function type " + w[2] + " is not supported (2, 3, 9, 20, 21, 22)" );
+            throw std::runtime_error( "n2p2: symmetry function type " + w[2] + " unknown (2, 3, 9, 12, 13, 20..25)" );
         }
         if( f.e2 >= 0 && f.e1 > f.e2 ) std::swap( f.e1, f.e2 );
         if( f.type >= 20 && f.rl >= f.rc ) throw std::runtime_error( "n2p2: compact symmetry function with rl >= rc" );
@@ -253,35 +283,97 @@ namespace exaStamp
           if( !seen[e][s] ) throw std::runtime_error( "n2p2: " + sfile + ": no scaling data for function " + std::to_string( s + 1 ) + " of element " + M.elements[e] );
       }
 
-      // networks
+      // networks: global shape, then the per-element keywords
       const int nhl = int( num( value( "global_hidden_layers_short" )[0], "global_hidden_layers_short" ) );
       const std::vector<std::string>& nodes = value( "global_nodes_short" );
       const std::vector<std::string>& acts = value( "global_activation_short" );
       if( nhl < 0 || nhl + 1 > kN2p2MaxLayers ) throw std::runtime_error( "n2p2: at most " + std::to_string( kN2p2MaxLayers - 1 ) + " hidden layers" );
       if( int( nodes.size() ) < nhl || int( acts.size() ) < nhl + 1 ) throw std::runtime_error( "n2p2: global_nodes_short / global_activation_short too short" );
       M.normalize_nodes = has( "normalize_nodes" ) ? 1 : 0;
+      std::vector<int> ghid( nhl );
+      for(int l=0;l<nhl;l++) ghid[l] = int( num( nodes[l], "global_nodes_short" ) );
       M.net.assign( ne, N2p2Net{} );
       for(int e=0;e<ne;e++)
       {
         N2p2Net& n = M.net[e];
         n.nl = nhl + 1;
         n.size[0] = int( M.sf[e].size() );
-        for(int l=0;l<nhl;l++) n.size[l+1] = int( num( nodes[l], "global_nodes_short" ) );
         n.size[nhl+1] = 1;
         for(int l=0;l<=nhl;l++) n.act[l] = activation_code( acts[l] );
+        // element_activation_short <element> <a_1> ... <a_{nhl+1}> (n2p2 3): sets the hidden layers, the output keeps
+        // the global activation
+        for(const auto& w : actlines) if( w.size() >= 2 && w[1] == M.elements[e] )
+        {
+          if( int( w.size() ) != nhl + 3 ) throw std::runtime_error( "n2p2: element_activation_short of " + w[1] + " needs " + std::to_string( nhl + 1 ) + " activations" );
+          for(int l=1;l<=nhl;l++) n.act[l-1] = activation_code( w[l+1] );
+        }
+
+        char name[32];
+        std::snprintf( name, sizeof(name), "/weights.%03d.data", atomic_number( M.elements[e] ) );
+        const std::string wfile = dir + name;
+        std::ifstream win( wfile );
+        if( !win ) throw std::runtime_error( "cannot open '" + wfile + "'" );
+        std::vector<std::vector<std::string>> wl;
+        for(std::string line; std::getline( win, line ); )
+        {
+          std::vector<std::string> w = words( line );
+          if( w.empty() ) continue;
+          if( w.size() < 5 || ( w[1] != "a" && w[1] != "b" ) || ( w[1] == "a" && w.size() < 7 ) ) throw std::runtime_error( "n2p2: " + wfile + ": bad line '" + line + "'" );
+          wl.push_back( std::move( w ) );
+        }
+        // hidden layer sizes recorded in the file (bias lines)
+        std::vector<int> fhid( nhl, 0 );
+        for(const auto& w : wl) if( w[1] == "b" )
+        {
+          const int l = int( num( w[3], wfile ) ), k = int( num( w[4], wfile ) );
+          if( l >= 1 && l <= nhl ) fhid[l-1] = std::max( fhid[l-1], k );
+        }
+        // candidate hidden shapes from input.nn: element_nodes_short "<element> <layer> <nodes>", one line per layer (n2p2
+        // 2.x), or "<element> <nodes_1> ... <nodes_nhl>" (n2p2 3, which sets the hidden layers but the last). The two
+        // read alike with two hidden layers; the shape of the weights file decides.
+        std::vector<std::vector<int>> cand;
+        std::vector<const std::vector<std::string>*> mine;
+        for(const auto& w : nodelines) if( w.size() >= 2 && w[1] == M.elements[e] ) mine.push_back( &w );
+        if( mine.empty() ) cand.push_back( ghid );
+        else
+        {
+          bool ok2 = true;
+          std::vector<int> h2 = ghid;
+          for(const auto* w : mine)
+          {
+            if( w->size() != 4 ) { ok2 = false; break; }
+            const int l = int( num( (*w)[2], "element_nodes_short" ) );
+            if( l < 1 || l > nhl ) { ok2 = false; break; }
+            h2[l-1] = int( num( (*w)[3], "element_nodes_short" ) );
+          }
+          if( ok2 ) cand.push_back( h2 );
+          if( mine.size() == 1 && int( mine[0]->size() ) == nhl + 2 )
+          {
+            std::vector<int> h3 = ghid;
+            for(int l=1;l<nhl;l++) h3[l-1] = int( num( (*mine[0])[l+1], "element_nodes_short" ) );
+            cand.push_back( h3 );
+          }
+          if( cand.empty() ) throw std::runtime_error( "n2p2: element_nodes_short of " + M.elements[e] + ": neither '<element> <layer> <nodes>' lines nor one '<element>' line with " + std::to_string( nhl ) + " sizes" );
+        }
+        auto shape = []( const std::vector<int>& h ) { std::string r; for(int x : h) r += ( r.empty() ? "" : "-" ) + std::to_string( x ); return r; };
+        int pick = -1;
+        for(int c=0;c<int(cand.size());c++) if( cand[c] == fhid ) { pick = c; break; }
+        if( pick < 0 )
+        {
+          std::string ins;
+          for(const auto& h : cand) ins += ( ins.empty() ? "" : " or " ) + shape( h );
+          throw std::runtime_error( "n2p2: " + wfile + ": hidden layers " + shape( fhid ) + ", input.nn gives " + ins + " for " + M.elements[e] );
+        }
+        for(int l=0;l<nhl;l++) n.size[l+1] = cand[pick][l];
         for(int l=0;l<n.nl;l++)
         {
+          if( n.size[l+1] <= 0 ) throw std::runtime_error( "n2p2: empty layer in the network of " + M.elements[e] );
           n.woff[l] = long( M.w.size() );
           M.w.resize( M.w.size() + size_t( n.size[l] ) * n.size[l+1], std::nan( "" ) );
           n.boff[l] = long( M.w.size() );
           M.w.resize( M.w.size() + n.size[l+1], std::nan( "" ) );
           n.nhidden += n.size[l+1];
         }
-        char name[32];
-        std::snprintf( name, sizeof(name), "/weights.%03d.data", atomic_number( M.elements[e] ) );
-        const std::string wfile = dir + name;
-        std::ifstream win( wfile );
-        if( !win ) throw std::runtime_error( "cannot open '" + wfile + "'" );
         // n2p2 itself reads only the first column, line by line, in its connection order: for each layer, the weights
         // (source neuron outer, target neuron inner), then the biases of the next layer. The values are placed here
         // from the layer / neuron columns, and each line must also be the connection n2p2 expects at its position, so
@@ -292,29 +384,36 @@ namespace exaStamp
           for(int ns=1;ns<=n.size[l];ns++) for(int nd=1;nd<=n.size[l+1];nd++) expect.push_back( { 'a', l, ns, l + 1, nd } );
           for(int nd=1;nd<=n.size[l+1];nd++) expect.push_back( { 'b', l + 1, nd } );
         }
-        size_t pos = 0;
-        for(std::string line; std::getline( win, line ); )
+        if( wl.size() != expect.size() ) throw std::runtime_error( "n2p2: " + wfile + ": " + std::to_string( wl.size() ) + " connections, the network "
+                                                                   + std::to_string( n.size[0] ) + "-" + shape( cand[pick] ) + "-1 has " + std::to_string( expect.size() ) );
+        for(size_t pos=0;pos<wl.size();pos++)
         {
-          const std::vector<std::string> w = words( line );
-          if( w.empty() ) continue;
-          if( w.size() < 5 || ( w[1] != "a" && w[1] != "b" ) || ( w[1] == "a" && w.size() < 7 ) ) throw std::runtime_error( "n2p2: " + wfile + ": bad line '" + line + "'" );
+          const auto& w = wl[pos];
           const double v = num( w[0], wfile );
           std::vector<int> got = { w[1][0], int( num( w[3], wfile ) ), int( num( w[4], wfile ) ) };
           if( w[1] == "a" ) { got.push_back( int( num( w[5], wfile ) ) ); got.push_back( int( num( w[6], wfile ) ) ); }
-          if( pos >= expect.size() ) throw std::runtime_error( "n2p2: " + wfile + ": more connections than the network of input.nn (" + std::to_string( expect.size() ) + ")" );
-          if( got != expect[pos] ) throw std::runtime_error( "n2p2: " + wfile + ": line '" + line + "' is not connection " + std::to_string( pos + 1 )
-                                                               + " in the n2p2 order (per layer: weights, source neuron outer, then biases)" );
+          if( got != expect[pos] )
+          {
+            std::string line;
+            for(const auto& x : w) line += ( line.empty() ? "" : " " ) + x;
+            throw std::runtime_error( "n2p2: " + wfile + ": line '" + line + "' is not connection " + std::to_string( pos + 1 )
+                                      + " in the n2p2 order (per layer: weights, source neuron outer, then biases)" );
+          }
           if( w[1] == "a" ) M.w[ n.woff[got[1]] + size_t( got[4] - 1 ) * n.size[got[1]] + ( got[2] - 1 ) ] = v;
           else M.w[ n.boff[got[1]-1] + ( got[2] - 1 ) ] = v;
-          ++pos;
         }
-        if( pos != expect.size() ) throw std::runtime_error( "n2p2: " + wfile + ": " + std::to_string( pos ) + " connections, the network of input.nn has " + std::to_string( expect.size() ) );
-        for(int l=0;l<n.nl;l++)
-          for(long k=n.woff[l];k<n.boff[l]+n.size[l+1];k++)
-            if( std::isnan( M.w[k] ) ) throw std::runtime_error( "n2p2: " + wfile + ": missing weights (network shape of input.nn: " + std::to_string( n.size[0] ) + " inputs)" );
       }
 
       if( has( "mean_energy" ) ) M.mean_energy = num( value( "mean_energy" )[0], "mean_energy" );
+      // atom_energy <element> <offset>: added to the energy of each atom of the element, after the normalisation
+      M.atom_energy.assign( ne, 0.0 );
+      for(const auto& w : aelines)
+      {
+        if( w.size() < 3 ) throw std::runtime_error( "n2p2: " + input + ": atom_energy needs an element and a value" );
+        const auto it = std::find( M.elements.begin(), M.elements.end(), w[1] );
+        if( it == M.elements.end() ) throw std::runtime_error( "n2p2: " + input + ": atom_energy of unknown element " + w[1] );
+        M.atom_energy[ it - M.elements.begin() ] = num( w[2], "atom_energy" );
+      }
       if( has( "conv_energy" ) ) M.conv_energy = num( value( "conv_energy" )[0], "conv_energy" );
       if( has( "conv_length" ) ) M.conv_length = num( value( "conv_length" )[0], "conv_length" );
       return M;
@@ -329,7 +428,9 @@ namespace exaStamp
       T.len = cflength;
       T.e_scale = 1.0 / ( M.conv_energy * cfenergy );
       T.normalize_nodes = M.normalize_nodes;
-      T.e0.assign( ne, M.mean_energy / cfenergy );
+      T.e0.resize( ne );
+      T.z.resize( ne );
+      for(int e=0;e<ne;e++) { T.e0[e] = ( M.mean_energy + M.atom_energy[e] ) / cfenergy; T.z[e] = n2p2_reader::atomic_number( M.elements[e] ); }
       T.sf.clear();
       T.sf0.assign( 1, 0 );
       T.nsf_max = 0;
