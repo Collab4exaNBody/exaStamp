@@ -28,6 +28,7 @@ struct MtpParams
   // A single bundled MLIP-3 .mtp/.almtp file (topology + radial-basis coeffs + linear model
   // coeffs) -- unlike POD, MTP has no separate coefficient file.
   std::string mtp_file;
+  double mem_gb = 1.0;   // budget of the per-chunk buffers of mtp_force
 };
 
 namespace YAML
@@ -37,9 +38,10 @@ namespace YAML
     static bool decode(const Node& node, MtpParams& v)
     {
       if( !node.IsMap() )     { return false; }
-      exaStamp::check_yaml_keys( node , { "mtp_file" } , "mtp parameters" );
+      exaStamp::check_yaml_keys( node , { "mtp_file", "mem_gb" } , "mtp parameters" );
       if( !node["mtp_file"] ) { return false; }
       v.mtp_file = node["mtp_file"].as<std::string>();
+      if( node["mem_gb"] ) v.mem_gb = node["mem_gb"].as<double>();
       return true;
     }
   };

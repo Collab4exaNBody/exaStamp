@@ -54,8 +54,9 @@ namespace exaStamp
     {
       return R"EOF(
 
-Reads an MTP potential file and builds the MTP context used by mtp_force and compute_descriptor_mtp
-(one engine per OpenMP thread), and raises rcut_max to the MTP cutoff. The file has no species
+Reads an MTP potential file (MLIP-3 .mtp / .almtp, RBChebyshev radial basis) and builds the MTP context used by
+mtp_force (flat tables of the native kernels) and compute_descriptor_mtp (one engine per OpenMP thread), and raises
+rcut_max to the MTP cutoff. The file has no species
 names: exaStamp species are mapped to MTP species by position (order of the species block).
 Place it in init_parameters, after species.
 
@@ -65,6 +66,9 @@ init_parameters:
   - species
   - mtp_init:
       parameters: { mtp_file: "pot.almtp" }
+
+Optional parameter mem_gb (default 1): memory budget of the per-chunk buffers of mtp_force (2 x alpha_moments_count
+doubles per central atom).
 
 )EOF";
     }
@@ -101,6 +105,42 @@ init_parameters:
                       << "species_count in MTP file " << mtp_file << " (" << emtp.species_count << ")" << std::endl;
       }
       mtp_ctx->nspecies = nspecies;
+      mtp_ctx->mem_gb = parameters->mem_gb;
+
+      // flat tables of the native kernels
+      if( emtp.radial_basis_size < 1 || emtp.radial_basis_size > mlip_mtp::kMtpMaxRadialBasis
+       || emtp.radial_funcs_count < 1 || emtp.radial_funcs_count > mlip_mtp::kMtpMaxRadialFuncs )
+      {
+        fatal_error() << "mtp_init: radial_basis_size (" << emtp.radial_basis_size << ") must be in 1.." << mlip_mtp::kMtpMaxRadialBasis
+                      << " and radial_funcs_count (" << emtp.radial_funcs_count << ") in 1.." << mlip_mtp::kMtpMaxRadialFuncs << std::endl;
+      }
+      auto T = std::make_shared<mlip_mtp::MtpTables>();
+      T->nsp = emtp.species_count; T->nrb = emtp.radial_basis_size; T->nrf = emtp.radial_funcs_count;
+      T->scaling = emtp.scaling; T->rmin = emtp.min_dist; T->rmax = emtp.max_dist;
+      T->nbasic = emtp.alpha_index_basic_count; T->ntimes = emtp.alpha_index_times_count;
+      T->nmom = emtp.alpha_moments_count; T->nscal = emtp.alpha_scalar_moments;
+      T->rcoef.assign( emtp.radial_basis_coeffs.begin(), emtp.radial_basis_coeffs.end() );
+      T->basic.assign( emtp.alpha_index_basic.begin(), emtp.alpha_index_basic.end() );
+      T->times.assign( emtp.alpha_index_times.begin(), emtp.alpha_index_times.end() );
+      T->mapping.assign( emtp.alpha_moment_mapping.begin(), emtp.alpha_moment_mapping.end() );
+      T->lin.assign( emtp.linear_coeffs.begin(), emtp.linear_coeffs.end() );
+      T->spc.assign( emtp.species_coeffs.begin(), emtp.species_coeffs.end() );
+      for(int k=0;k<T->nbasic;k++)
+      {
+        const int* b = &emtp.alpha_index_basic[4*k];
+        if( b[0] < 0 || b[0] >= T->nrf || b[1] < 0 || b[2] < 0 || b[3] < 0 ) fatal_error() << "mtp_init: bad alpha_index_basic entry " << k << std::endl;
+        T->max_rank = std::max( T->max_rank , b[1] + b[2] + b[3] );
+      }
+      if( T->max_rank > mlip_mtp::kMtpMaxRank ) fatal_error() << "mtp_init: basic moments of rank " << T->max_rank << " > " << mlip_mtp::kMtpMaxRank << std::endl;
+      for(int k=0;k<T->ntimes;k++)
+      {
+        const int* tk = &emtp.alpha_index_times[4*k];
+        if( tk[0] < 0 || tk[1] < 0 || tk[3] < 0 || tk[0] >= T->nmom || tk[1] >= T->nmom || tk[3] >= T->nmom ) fatal_error() << "mtp_init: bad alpha_index_times entry " << k << std::endl;
+      }
+      for(int m : emtp.alpha_moment_mapping) if( m < 0 || m >= T->nmom ) fatal_error() << "mtp_init: bad alpha_moment_mapping entry " << m << std::endl;
+      mtp_ctx->tables = T;
+      lout << "MTP: " << T->nsp << " species, rcut " << T->rmax << ", " << T->nrf << " radial functions x " << T->nrb << " Chebyshev, "
+           << T->nbasic << " basic moments (rank <= " << T->max_rank << "), " << T->nmom << " moments, " << T->nscal << " scalar" << std::endl;
       mtp_ctx->type_map.resize(nspecies);
       for (int i = 0; i < nspecies; i++) {
         mtp_ctx->type_map[i] = i;

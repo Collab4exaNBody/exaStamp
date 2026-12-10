@@ -24,10 +24,12 @@ under the License.
 #include <vector>
 
 #include "../emtp.h"
+#include <exaStamp/mlip_mtp/mtp_kernels.h>
+#include <exaStamp/mlip_utils/mlip_flat_bonds.h>
 
 struct MtpContext
 {
-  // Per-thread EMTP instances (index == OpenMP thread id).
+  // Per-thread EMTP instances (index == OpenMP thread id), used by the descriptor operators.
   std::vector<std::shared_ptr<EMTP>> m_emtp;
 
   // Maps exaStamp 0-indexed particle type -> MTP 0-indexed species. PURELY POSITIONAL: unlike
@@ -39,4 +41,10 @@ struct MtpContext
   std::vector<int> type_map;
 
   int nspecies = 1;
+
+  // native kernels of mtp_force (mtp_kernels.h): model tables, flat bonds and per-chunk buffers kept from step to step
+  std::shared_ptr<exaStamp::mlip_mtp::MtpTables> tables;
+  double mem_gb = 1.0;
+  exaStamp::mlip_utils::FlatBonds flat;
+  exaStamp::mlip_mtp::MtpBuffers buf;
 };

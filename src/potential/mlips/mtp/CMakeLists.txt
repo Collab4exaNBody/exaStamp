@@ -33,6 +33,7 @@ if(EXASTAMP_MLIP_MTP_BUILD)
   set_target_properties(emtp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
   set(exaStampMlipMTP_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors emtp)
+  set(exaStampMlipMTP_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
 endif()
 
 onika_add_plugin(exaStampMlipMTP ${CMAKE_CURRENT_SOURCE_DIR})

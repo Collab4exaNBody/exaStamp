@@ -39,7 +39,7 @@ under the License.
 
 #include "include/mtp_params.h"
 #include "include/mtp_config.h"
-#include "include/mtp_force_op.h"       // MtpComputeBuffer, CopyParticleType
+#include "include/mtp_compute_buffer.h" // MtpComputeBuffer, CopyParticleType
 #include "include/mtp_descriptor_op.h"  // MtpDescriptorOp
 
 // Per-atom MTP descriptors (CPU/OpenMP): same neighbor pass as mtp_force, calling EMTP's

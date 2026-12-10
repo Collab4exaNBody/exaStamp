@@ -27,7 +27,7 @@ namespace exaStamp
 
   using namespace exanb;
 
-  // Descriptor-only counterpart to MtpForceOp (mtp_force_op.h): computes the coefficient-free
+  // Descriptor-only counterpart of the former EMTP force functor: computes the coefficient-free
   // MTP basis-function vector B_k for the central particle and writes it to its own output slot.
   // Unlike PodDescriptorOp, the central atom's type IS needed here (MTP's radial basis, and hence
   // the descriptor itself, is per-(central,neighbor)-species-pair) -- see emtp.h.
