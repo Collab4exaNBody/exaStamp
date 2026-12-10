@@ -30,7 +30,6 @@ under the License.
 #include <vector>
 #include <mpi.h>
 
-#include "pod_params.h"
 #include "pod_config.h"
 
 // Global linear-fitting design matrix for POD, built from the output of compute_descriptor_pod
@@ -73,13 +72,14 @@ namespace exaStamp
         fatal_error() << "compute_descriptor_pod_global: pod_descriptors/ncoeff unavailable -- run compute_descriptor_pod first" << std::endl;
       }
 
-      auto & eapod0 = *pod_ctx->m_eapod[0];
+      if( pod_ctx->tables == nullptr ) fatal_error() << "compute_descriptor_pod_global: no model, pod_init must run first" << std::endl;
+      const mlip_pod::PodTables& T = *pod_ctx->tables;
 
-      const long Mdesc = eapod0.Mdesc;
-      const long nClusters = eapod0.nClusters;
-      const long nl1 = eapod0.nl1;
-      const long nelements = eapod0.nelements;
-      const long ncols = static_cast<long>(eapod0.nCoeffPerElement) * nelements;
+      const long Mdesc = T.mdesc;
+      const long nClusters = T.ncl;
+      const long nl1 = T.nl1;
+      const long nelements = T.ne;
+      const long ncols = static_cast<long>(T.ncpe) * nelements;
       *ncoeff_all = ncols;
       const long nc = *ncoeff;   // == Mdesc*nClusters
       const long nc3 = nc * 3 * nelements;   // widened by nelements, matches compute_descriptor_pod.cu
@@ -130,13 +130,13 @@ namespace exaStamp
           if( ! is_ghost )
           {
             // row 0 (one-body + descriptor sum) only needs this atom's own species
-            const long ti0 = pod_ctx->type_map[ cell[field::type][pi] ] - 1;
-            if( nl1 > 0 ) arr[ eapod0.nCoeffPerElement*ti0 ] += 1.0; // one-body atom-count term, row 0
+            const long ti0 = pod_ctx->type_map[ cell[field::type][pi] ];
+            if( nl1 > 0 ) arr[ T.ncpe*ti0 ] += 1.0; // one-body atom-count term, row 0
             const double * const src = pod_descriptors->data() + static_cast<size_t>(nc) * p;
             for( long m=0; m<Mdesc; m++ )
             for( long j=0; j<nClusters; j++ )
             {
-              const long col = eapod0.nCoeffPerElement*ti0 + nl1 + m + j*Mdesc;
+              const long col = T.ncpe*ti0 + nl1 + m + j*Mdesc;
               arr[ col ] += src[ m + Mdesc*j ];
             }
           }
@@ -155,7 +155,7 @@ namespace exaStamp
           for( long m=0; m<Mdesc; m++ )
           for( long j=0; j<nClusters; j++ )
           {
-            const long col = eapod0.nCoeffPerElement*ti0 + nl1 + m + j*Mdesc;
+            const long col = T.ncpe*ti0 + nl1 + m + j*Mdesc;
             const long comp = (m + Mdesc*j + Mdesc*nClusters*ti0)*3;
             const double dx = agg_ptr[comp+0][p];
             const double dy = agg_ptr[comp+1][p];
