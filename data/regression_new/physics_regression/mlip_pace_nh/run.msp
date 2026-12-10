@@ -1,0 +1,40 @@
+# enable-if-EXASTAMP_MLIP_PACE_BUILD : PACE NH (.yace, SBessel radial basis, 2 densities, FinnisSinclairShiftedScaled)
+includes:
+  - ../common.yaml
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
+
+species:
+  - N: { mass: 14.007 Da, z: 7, charge: 0 e- }
+  - H: { mass: 1.00794 Da, z: 1, charge: 0 e- }
+
+init_parameters:
+  - species
+  - pace_init:
+      parameters:
+        coef: "NH_ACE_WillmanJCP2025.yace"
+
+compute_force:
+  - pace_force
+
+setup_system:
+  - domain:
+      cell_size: 4.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "NH432.xyz"
+  - physics_regression_noise
+
++global:
+  rcut_inc: 0.5 ang
+  dt: 2.0e-4 ps
+  # references made with the ML-PACE library (exaStamp_mlip_pace); the native ACE engine differs by round-off:
+  # accelerations (up to ~1e3) L2 4e-7, velocities 2e-10, energies 1e-15 relative
+  pr_acc_threshold: 1.e-6
+  pr_vel_threshold: 2.e-9
