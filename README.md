@@ -2,6 +2,7 @@
 [![CPU macOS](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/cmake_macos.yml)
 [![Physics regression](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/physics_regression.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/physics_regression.yml)
 [![Spack](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml)
+[![Python API](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/python.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/python.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 <p align="center">
