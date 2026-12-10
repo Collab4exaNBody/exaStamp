@@ -37,13 +37,6 @@ namespace exaStamp
 {
   using namespace exanb;
 
-  namespace mlip_polymlp
-  {
-    // GPU code paths run on the host (polymlp_emul.cpp)
-    void polymlp_onika_emul( const PolymlpTables& T, PolymlpBuffers& buf, const mlip_utils::BondsView& bv, mlip_utils::OutputsView& out,
-                             int nthreads, double mem_gb );
-  }
-
   template <class GridT, class = AssertGridHasFields<GridT, field::_ep, field::_fx, field::_fy, field::_fz, field::_type>>
   class PolymlpForce : public OperatorNode
   {
@@ -91,17 +84,15 @@ Per-atom energy: the atomic energy E_i of the model (the polynomial of the featu
       const int nth = omp_get_max_threads();
       mlip_utils::BondsView bv;
       mlip_utils::OutputsView out;
-      mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, rc, has_virial_field, ctx.flat, bv, out, nth );
-
-      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_polymlp::polymlp_onika::BasisFunctor >
-                    && global_cuda_ctx() != nullptr && global_cuda_ctx()->has_devices();
+      // GPU: gather, kernels and scatter on the device; else everything on the host (OpenMP)
       const mlip_utils::OnikaLauncher<PolymlpForce> pec{ this };
-      for(const auto& T : ctx.parts)
-      {
-        if( ctx.emulate > 0 ) mlip_polymlp::polymlp_onika_emul( *T, ctx.buf, bv, out, ctx.emulate, ctx.mem_gb );
-        else mlip_polymlp::polymlp_onika_compute( *T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec );
-      }
-      mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
+      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_polymlp::polymlp_onika::BasisFunctor > && pec.gpu();
+      
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.ntypes(), rc, has_virial_field, ctx.flat, bv, out, pec );
+      else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, rc, has_virial_field, ctx.flat, bv, out, nth );
+      for(const auto& T : ctx.parts) mlip_polymlp::polymlp_onika_compute( *T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
     }
   };
 

@@ -18,8 +18,8 @@ under the License.
 #pragma once
 
 // Launcher of staged onika kernels: block(n, f, tag) runs f(0 .. n-1) a block per item, flat(n, f, tag) a thread per
-// item, through onika (GPU, else OpenMP) with the execution contexts of the calling operator. Drivers take the launcher
-// as a template parameter, so that a debug build can run them through another one (mlip_onika_emul.h).
+// item, through onika (GPU, else OpenMP) with the execution contexts of the calling operator. gpu() tells whether the
+// operator may run on the GPU (a device exists and gpu_disable_filter does not exclude the operator).
 
 #include <onika/parallel/parallel_for.h>
 #include <onika/parallel/block_parallel_for.h>
@@ -34,6 +34,15 @@ namespace exaStamp
     struct OnikaLauncher
     {
       OpT* op = nullptr;
+      // queries a context of the operator, then releases it as a finished launch would (an unconsumed context aborts
+      // onika at exit)
+      inline bool gpu() const
+      {
+        auto* pec = op->parallel_execution_context("gpu_query");
+        const bool g = pec->has_gpu_context() && pec->gpu_context()->has_devices();
+        if( pec->m_finalize.m_func != nullptr ) ( * pec->m_finalize.m_func )( pec , pec->m_finalize.m_data );
+        return g;
+      }
       template<class F> inline void block(size_t n, const F& f, const char* tag) const
       {
         if( n > 0 ) onika::parallel::block_parallel_for( n , f , op->parallel_execution_context(tag) );

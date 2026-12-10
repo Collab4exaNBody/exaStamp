@@ -33,7 +33,6 @@ namespace exaStamp
   {
     std::vector<std::string> files;   // one model, or the parts of a hybrid model (energies summed)
     double mem_gb = 1.0;        // budget of the per-chunk buffers
-    int emulate = 0;            // debug: > 0 runs the GPU code paths on the host, blocks of that many threads
   };
 
   // model built by polymlp_init, with the flat arrays the force operator gathers into
@@ -42,9 +41,9 @@ namespace exaStamp
     std::vector< std::shared_ptr<mlip_polymlp::PolymlpTables> > parts;   // one model, or the parts of a hybrid model
     std::vector<int> species_type;    // exaStamp species index -> model type (-1: not in the model)
     double mem_gb = 1.0;
-    int emulate = 0;
     mlip_utils::FlatBonds flat;
     mlip_polymlp::PolymlpBuffers buf;
+    inline int ntypes() const { int n = 0; for(int t : species_type) n = std::max( n , t + 1 ); return n; }
   };
 }
 
@@ -55,12 +54,11 @@ namespace YAML
     static bool decode(const Node& node, exaStamp::PolymlpParams& v)
     {
       if( !node.IsMap() ) { return false; }
-      exaStamp::check_yaml_keys( node , { "file", "mem_gb", "emulate" } , "polymlp parameters" );
+      exaStamp::check_yaml_keys( node , { "file", "mem_gb" } , "polymlp parameters" );
       if( !node["file"] ) { return false; }
       if( node["file"].IsSequence() ) v.files = node["file"].as< std::vector<std::string> >();
       else v.files = { node["file"].as<std::string>() };
       if( node["mem_gb"] ) v.mem_gb = node["mem_gb"].as<double>();
-      if( node["emulate"] ) v.emulate = node["emulate"].as<int>();
       return true;
     }
   };

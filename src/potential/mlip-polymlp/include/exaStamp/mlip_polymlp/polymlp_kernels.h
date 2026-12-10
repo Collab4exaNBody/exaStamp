@@ -147,9 +147,8 @@ namespace exaStamp
                 ch.Are[ch.ia(q,a)] += f[n] * yr[lm];
                 ch.Aim[ch.ia(q,a)] += f[n] * yi[lm];
               }
-              continue;
             }
-            for(int q=tid;q<ns;q+=B)
+            else for(int q=tid;q<ns;q+=B)
             {
               const int sq = s0 + q, nu = t.src_nu[sq], n = t.src_n[sq], lm = t.src_lm[sq];
               double sr = 0.0, si = 0.0;
@@ -226,8 +225,8 @@ namespace exaStamp
 
           // reverse mode along the tree: adjoint of each node of the open path (d(E)/d(path value), Re linear), closed
           // when the walk leaves it: G(channel) += adj * parent value, adj(parent) += adj * channel
-          double ar[kPolymlpMaxFactors+1], ai[kPolymlpMaxFactors+1];
-          int pc[kPolymlpMaxFactors+1];
+          double ar[kPolymlpMaxFactors+1] = {}, ai[kPolymlpMaxFactors+1] = {};
+          int pc[kPolymlpMaxFactors+1] = {};
           int top = 0;
           auto close = [&](int k)
           {
@@ -421,7 +420,7 @@ namespace exaStamp
               }
             }
           }
-          int pc[kPolymlpMaxFactors+1];
+          int pc[kPolymlpMaxFactors+1] = {};
           int top = 0;
           auto close = [&](int k)
           {

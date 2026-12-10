@@ -42,7 +42,7 @@ namespace exaStamp
 
   class PolymlpInit : public OperatorNode
   {
-    ADD_SLOT( PolymlpParams   , parameters  , INPUT        , REQUIRED , DocString{"file: model exported by scripts/polymlp_export (or a list of files: hybrid model); mem_gb, emulate: see documentation"} );
+    ADD_SLOT( PolymlpParams   , parameters  , INPUT        , REQUIRED , DocString{"file: model exported by scripts/polymlp_export (or a list of files: hybrid model); mem_gb: see documentation"} );
     ADD_SLOT( double          , rcut_max    , INPUT_OUTPUT , 0.0 );
     ADD_SLOT( ParticleSpecies , species     , INPUT        , REQUIRED );
     ADD_SLOT( PolymlpContext  , polymlp_ctx , OUTPUT );
@@ -81,7 +81,6 @@ polymlp_init:
   parameters:
     file: polymlp.exastamp.yaml
     mem_gb: 1.0       # budget of the per-chunk buffers
-    emulate: 0        # debug: N > 0 runs the GPU code paths on the host with blocks of N threads (slow)
 
 Hybrid model (sum of several polynomial MLPs fitted together, files polymlp.yaml.1, polymlp.yaml.2 ... of pypolymlp,
 each converted by polymlp_export): a list of files,
@@ -314,7 +313,6 @@ The exaStamp species are mapped to the model elements by name. Gaussian radial f
       }
       ctx.parts = parts;
       ctx.mem_gb = parameters->mem_gb;
-      ctx.emulate = parameters->emulate;
       for(const auto& T : parts) *rcut_max = std::max( *rcut_max , T->rc );
     }
   };

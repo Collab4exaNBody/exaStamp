@@ -36,7 +36,7 @@ namespace exaStamp
   namespace mlip_polymlp
   {
     // forces, per-atom energies and virials added into out. gpu: the kernels run on the GPU (bv / out device
-    // addressable); mem_gb: budget of the per-chunk buffers; pec: launcher (mlip_onika_launch.h or the emulator)
+    // addressable); mem_gb: budget of the per-chunk buffers; pec: launcher (mlip_onika_launch.h)
     template<class LaunchT>
     inline void polymlp_onika_compute( const PolymlpTables& T, PolymlpBuffers& buf, const mlip_utils::BondsView& bv, mlip_utils::OutputsView& out,
                                        bool gpu, double mem_gb, const LaunchT& pec )
@@ -46,8 +46,10 @@ namespace exaStamp
       if( inum <= 0 ) return;
 
       // central atoms ordered by element (stable)
-      buf.order.resize( inum );
+      // central atoms ordered by type: done by the device gather (bv.ilist), stable sort on the host
+      if( !gpu )
       {
+        buf.order.resize( inum );
         std::vector<int> cnt( T.nel + 1 , 0 );
         for(int q=0;q<inum;q++) cnt[ bv.type[ bv.ilist[q] ] + 1 ] ++;
         for(int e=0;e<T.nel;e++) cnt[e+1] += cnt[e];
@@ -79,7 +81,7 @@ namespace exaStamp
       static_assert( kPolymlpLanes == 8 , "host lanes: vs = log2" );
       if( gpu ) { ch.vs = 62; ch.vm = ~size_t(0); ch.V = cap; ch.sg = 0; ch.fg = 0; ch.cg = 0; }
       else { ch.vs = 3; ch.vm = kPolymlpLanes - 1; ch.V = kPolymlpLanes; ch.sg = ns * kPolymlpLanes; ch.fg = nf * kPolymlpLanes; ch.cg = nchn * kPolymlpLanes; }
-      ch.order = buf.order.data();
+      ch.order = gpu ? bv.ilist : buf.order.data();
       ch.Are = buf.A.data();
       ch.Aim = ch.Are + ns * cap;
       ch.Wre = buf.W.data();
