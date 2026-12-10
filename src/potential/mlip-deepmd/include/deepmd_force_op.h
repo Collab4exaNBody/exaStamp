@@ -112,6 +112,7 @@ namespace exaStamp
     const double * energy_bias = nullptr;
     const int * sel = nullptr;
     const int * species_type = nullptr;
+    int nspecies = 0;            // size of species_type
     int descriptor = DP_SE_E2_A;
     int ntypes = 0;
     int ng = 0;
@@ -136,7 +137,7 @@ namespace exaStamp
     inline DeepmdModelView(const DeepmdContext& c, double conv)
       : weights(c.weights.data()), layers(c.layers.data()), embedding(c.embedding.data()), fitting(c.fitting.data())
       , davg(c.davg.data()), dstd(c.dstd.data()), pad(c.pad.data()), energy_bias(c.energy_bias.data())
-      , sel(c.sel.data()), species_type(c.species_type.data())
+      , sel(c.sel.data()), species_type(c.species_type.data()), nspecies(int(c.species_type.size()))
       , descriptor(c.descriptor), ntypes(c.ntypes), ng(c.ng), axis_neuron(c.axis_neuron), nnei(c.nnei)
       , type_one_side(c.type_one_side), fitting_mixed_types(c.fitting_mixed_types)
       , rcut(c.rcut), rcut_smth(c.rcut_smth), protection(c.protection), conv_energy(conv)

@@ -727,62 +727,22 @@ namespace exaStamp
     const size_t* poff = grid.cell_particle_offset_data();
     const size_t n_nodes = grid.number_of_particles();
     auto* cells = grid.cells();
-    const IJK dims = grid.dimension();
-    const Mat3d xform = domain.xform();
-    const bool identity = domain.xform_is_identity();
-    const double rc2 = M.rc * M.rc;
     const int g1d = M.g1d, g2d = M.g2d, NL = M.layers.size();
     DPA2Timer TW;
 
     // CSR bonds within the repformer cutoff
-    B.type.resize( n_nodes );
-    B.offset.assign( n_nodes + 1 , 0 );
-    size_t ncentral = 0;
-#   pragma omp parallel for schedule(dynamic) reduction(+:ncentral)
-    for(size_t c = 0; c < ncells; c++)
+    // shared gather of mlip-utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
     {
-      const size_t np = cells[c].size();
-      const auto* __restrict__ ty = cells[c][field::type];
-      for(size_t p = 0; p < np; p++) B.type[poff[c] + p] = fit.species_type[ ty[p] ];
-      if( grid.is_ghost_cell(c) ) continue;
-      ncentral += np;
-      const auto* __restrict__ rx = cells[c][field::rx];
-      const auto* __restrict__ ry = cells[c][field::ry];
-      const auto* __restrict__ rz = cells[c][field::rz];
-      apply_cell_particle_neighbors( grid, chunk_neighbors, c, grid_index_to_ijk(dims, c), std::false_type{},
-        [&](unsigned int p, size_t cb, unsigned int pb, size_t)
-        {
-          Vec3d d = { cells[cb][field::rx][pb] - rx[p], cells[cb][field::ry][pb] - ry[p], cells[cb][field::rz][pb] - rz[p] };
-          if( !identity ) d = xform * d;
-          if( norm2(d) < rc2 ) ++ B.offset[ poff[c] + p + 1 ];
-        } );
+      mlip_utils::BondsView bv;
+      mlip_utils::OutputsView out;
+      mlip_utils::gather_bonds( grid, chunk_neighbors, domain, mlip_utils::SpeciesMapView{ fit.species_type, fit.nspecies }, M.rc, false, B.flat, bv, out, omp_get_max_threads() );
     }
-    B.ilist.resize( ncentral );
-    { size_t k = 0; for(size_t c = 0; c < ncells; c++) { if( grid.is_ghost_cell(c) ) continue; for(size_t p = 0; p < cells[c].size(); p++) B.ilist[k++] = int( poff[c] + p ); } }
-    for(size_t i = 0; i < n_nodes; i++) B.offset[i+1] += B.offset[i];
-    const size_t nbonds = B.offset[n_nodes];
-    B.nbh.resize( nbonds ); B.rij.resize( 3 * nbonds );
-#   pragma omp parallel for schedule(dynamic)
-    for(size_t c = 0; c < ncells; c++)
-    {
-      if( grid.is_ghost_cell(c) ) continue;
-      const auto* __restrict__ rx = cells[c][field::rx];
-      const auto* __restrict__ ry = cells[c][field::ry];
-      const auto* __restrict__ rz = cells[c][field::rz];
-      int64_t q = 0; unsigned int plast = ~0u;
-      apply_cell_particle_neighbors( grid, chunk_neighbors, c, grid_index_to_ijk(dims, c), std::false_type{},
-        [&](unsigned int p, size_t cb, unsigned int pb, size_t)
-        {
-          if( p != plast ) { q = B.offset[ poff[c] + p ]; plast = p; }
-          Vec3d d = { cells[cb][field::rx][pb] - rx[p], cells[cb][field::ry][pb] - ry[p], cells[cb][field::rz][pb] - rz[p] };
-          if( !identity ) d = xform * d;
-          if( norm2(d) < rc2 ) { B.nbh[q] = int( poff[cb] + pb ); B.rij[3*q] = d.x; B.rij[3*q+1] = d.y; B.rij[3*q+2] = d.z; ++ q; }
-        } );
-    }
+    const size_t ncentral = B.flat.ilist.size();
+    const size_t nbonds = B.flat.offset[n_nodes];
     const int inum = ncentral;
-    const int64_t* offset = B.offset.data();
-    const int* nbh = B.nbh.data();
-    const double* rij = B.rij.data();
+    const int64_t* offset = B.flat.offset.data();
+    const int* nbh = B.flat.nbh.data();
+    const double* rij = B.flat.rij.data();
     auto exchange = [&](std::vector<double>& buf, bool to_ghost)
     {
       if( scheme == nullptr ) fatal_error() << "DPA2: no ghost communication scheme (a ghost update must run before deepmd_force)" << std::endl;
@@ -799,11 +759,11 @@ namespace exaStamp
 #   pragma omp parallel for schedule(static)
     for(int q = 0; q < inum; q++)
     {
-      const int i = B.ilist[q];
+      const int i = B.flat.ilist[q];
       double* z = BB.z0.data() + size_t(i) * g1d;
       const double* D0 = BB.D0.data() + size_t(i) * M.dim0;
       if( M.shape.valid() ) dpa3_lin( m, M.shape, D0, z, false, false ); else for(int c = 0; c < g1d; c++) z[c] = D0[c];
-      if( M.tebd_tr.valid() ) dpa3_lin( m, M.tebd_tr, M.tebd.data() + size_t( B.type[i] ) * M.tdim, z, true, false );
+      if( M.tebd_tr.valid() ) dpa3_lin( m, M.tebd_tr, M.tebd.data() + size_t( B.flat.type[i] ) * M.tdim, z, true, false );
       for(int c = 0; c < g1d; c++) B.N[0][size_t(i)*g1d + c] = dpa3_act( m, z[c] );
     }
     exchange( B.N[0], true );
@@ -814,7 +774,7 @@ namespace exaStamp
     {
       static thread_local DPA2Scratch S;
 #     pragma omp for schedule(dynamic, 16)
-      for(int q = 0; q < inum; q++) { dpa2_geometry( M, B.ilist[q], B.type[B.ilist[q]], offset, nbh, rij, S ); cn[q] = S.g.n; }
+      for(int q = 0; q < inum; q++) { dpa2_geometry( M, B.flat.ilist[q], B.flat.type[B.flat.ilist[q]], offset, nbh, rij, S ); cn[q] = S.g.n; }
     }
     BB.goff.assign( inum + 1, 0 );
     for(int q = 0; q < inum; q++) BB.goff[q+1] = BB.goff[q] + int64_t(cn[q]) * g2d;
@@ -823,9 +783,9 @@ namespace exaStamp
     BB.dSG2.assign( BB.goff[inum], 0.0 );
     auto inputs = [&](int q, int l, DPA2Scratch& S)
     {
-      const int i = B.ilist[q];
+      const int i = B.flat.ilist[q];
       if( int(S.L.size()) < NL + 1 ) S.L.resize( NL + 1 );
-      dpa2_geometry( M, i, B.type[i], offset, nbh, rij, S );
+      dpa2_geometry( M, i, B.flat.type[i], offset, nbh, rij, S );
       DPA2Work& w = S.L[l];
       w.g1.assign( B.N[l].begin() + size_t(i) * g1d, B.N[l].begin() + size_t(i+1) * g1d );
       if( l == 0 )
@@ -846,7 +806,7 @@ namespace exaStamp
 #       pragma omp for schedule(dynamic, 1)
         for(int q = 0; q < inum; q++)
         {
-          const int i = B.ilist[q];
+          const int i = B.flat.ilist[q];
           DPA2Timer T;
           inputs( q, l, S );
           T.mark(8);
@@ -870,7 +830,7 @@ namespace exaStamp
 #     pragma omp for schedule(static)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q], ti = B.type[i];
+        const int i = B.flat.ilist[q], ti = B.flat.type[i];
         for(int c = 0; c < g1d; c++) x[c] = B.N[NL][size_t(i)*g1d + c];
         if( M.concat_tebd ) for(int c = 0; c < M.tdim; c++) x[g1d + c] = M.tebd[ size_t(ti) * M.tdim + c ];
         const DPNet& net = fit.fitting[ fit.fitting_mixed_types ? 0 : ti ];
@@ -894,7 +854,7 @@ namespace exaStamp
 #       pragma omp for schedule(dynamic, 1)
         for(int q = 0; q < inum; q++)
         {
-          const int i = B.ilist[q];
+          const int i = B.flat.ilist[q];
           DPA2Timer T;
           inputs( q, L, S );
           T.mark(8);
@@ -935,7 +895,7 @@ namespace exaStamp
 #   pragma omp parallel for schedule(static)
     for(int q = 0; q < inum; q++)
     {
-      const int i = B.ilist[q];
+      const int i = B.flat.ilist[q];
       std::vector<double> dz( g1d );
       for(int c = 0; c < g1d; c++) dz[c] = B.G[0][size_t(i)*g1d + c] * dpa3_dact( m, BB.z0[size_t(i)*g1d + c] );
       double* dD = BB.dD0.data() + size_t(i) * M.dim0;
@@ -948,7 +908,7 @@ namespace exaStamp
 #   pragma omp parallel for schedule(dynamic, 16)
     for(int q = 0; q < inum; q++)
     {
-      const int i = B.ilist[q];
+      const int i = B.flat.ilist[q];
       double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
       for(int64_t b = offset[i]; b < offset[i+1]; b++)
       {

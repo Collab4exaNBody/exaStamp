@@ -531,12 +531,12 @@ namespace exaStamp
     std::vector<double>& Rd = M.nk > 0 ? S.rad : A.rad;                // the reverse pass reads it without a mixer only
     dpa3_grow( A.X0, size_t(n) * DmW ); dpa3_grow( S.XW, size_t(n) * DmW ); dpa3_grow( S.rad0, size_t(n) * L * C ); dpa3_grow( Rd, size_t(n) * L * W );
     // radial features of the edges, types fused; projected on the hidden width when there are several focus streams
-    const int ty = BB.c.type[i];
+    const int ty = BB.c.flat.type[i];
     const double* tei = M.te.data() + size_t(ty) * C;
     for(int e = 0; e < n; e++)
     {
       const double* rf = BB.rf.data() + size_t(e0 + e) * L * C;
-      const double* tej = M.te.data() + size_t( BB.c.type[ nbh[e0 + e] ] ) * C;
+      const double* tej = M.te.data() + size_t( BB.c.flat.type[ nbh[e0 + e] ] ) * C;
       double* r = S.rad0.data() + size_t(e) * L * C;
       for(int l = 0; l < L; l++) for(int c = 0; c < C; c++) r[l*C + c] = rf[l*C + c] + tei[c] + tej[c];
     }
@@ -1111,10 +1111,6 @@ namespace exaStamp
     const size_t* poff = grid.cell_particle_offset_data();
     const size_t n_nodes = grid.number_of_particles();
     auto* cells = grid.cells();
-    const IJK dims = grid.dimension();
-    const Mat3d xform = domain.xform();
-    const bool identity = domain.xform_is_identity();
-    const double rc2 = M.rc * M.rc;
     const int C = M.C, D = M.D, L = M.L, NB = M.blocks.size();
     const size_t DC = size_t(D) * C;
     const int F = M.F_n, W = M.W;
@@ -1125,54 +1121,18 @@ namespace exaStamp
     prof.evals ++;
 
     // CSR bonds within the cutoff, nearest nnei first
-    B.type.resize( n_nodes );
-    B.offset.assign( n_nodes + 1 , 0 );
-    size_t ncentral = 0;
-#   pragma omp parallel for schedule(dynamic) reduction(+:ncentral)
-    for(size_t c = 0; c < ncells; c++)
+    // shared gather of mlip-utils (mlip_flat_bonds.h): model types, central atoms, bonds in neighbour-stream order
     {
-      const size_t np = cells[c].size();
-      const auto* __restrict__ ty = cells[c][field::type];
-      for(size_t p = 0; p < np; p++) B.type[poff[c] + p] = fit.species_type[ ty[p] ];
-      if( grid.is_ghost_cell(c) ) continue;
-      ncentral += np;
-      const auto* __restrict__ rx = cells[c][field::rx];
-      const auto* __restrict__ ry = cells[c][field::ry];
-      const auto* __restrict__ rz = cells[c][field::rz];
-      apply_cell_particle_neighbors( grid, chunk_neighbors, c, grid_index_to_ijk(dims, c), std::false_type{},
-        [&](unsigned int p, size_t cb, unsigned int pb, size_t)
-        {
-          Vec3d d = { cells[cb][field::rx][pb] - rx[p], cells[cb][field::ry][pb] - ry[p], cells[cb][field::rz][pb] - rz[p] };
-          if( !identity ) d = xform * d;
-          if( norm2(d) < rc2 ) ++ B.offset[ poff[c] + p + 1 ];
-        } );
+      mlip_utils::BondsView bv;
+      mlip_utils::OutputsView out;
+      mlip_utils::gather_bonds( grid, chunk_neighbors, domain, mlip_utils::SpeciesMapView{ fit.species_type, fit.nspecies }, M.rc, false, B.flat, bv, out, omp_get_max_threads() );
     }
-    B.ilist.resize( ncentral );
-    { size_t k = 0; for(size_t c = 0; c < ncells; c++) { if( grid.is_ghost_cell(c) ) continue; for(size_t p = 0; p < cells[c].size(); p++) B.ilist[k++] = int( poff[c] + p ); } }
-    for(size_t i = 0; i < n_nodes; i++) B.offset[i+1] += B.offset[i];
-    const size_t nbonds = B.offset[n_nodes];
-    B.nbh.resize( nbonds ); B.rij.resize( 3 * nbonds );
-#   pragma omp parallel for schedule(dynamic)
-    for(size_t c = 0; c < ncells; c++)
-    {
-      if( grid.is_ghost_cell(c) ) continue;
-      const auto* __restrict__ rx = cells[c][field::rx];
-      const auto* __restrict__ ry = cells[c][field::ry];
-      const auto* __restrict__ rz = cells[c][field::rz];
-      int64_t q = 0; unsigned int plast = ~0u;
-      apply_cell_particle_neighbors( grid, chunk_neighbors, c, grid_index_to_ijk(dims, c), std::false_type{},
-        [&](unsigned int p, size_t cb, unsigned int pb, size_t)
-        {
-          if( p != plast ) { q = B.offset[ poff[c] + p ]; plast = p; }
-          Vec3d d = { cells[cb][field::rx][pb] - rx[p], cells[cb][field::ry][pb] - ry[p], cells[cb][field::rz][pb] - rz[p] };
-          if( !identity ) d = xform * d;
-          if( norm2(d) < rc2 ) { B.nbh[q] = int( poff[cb] + pb ); B.rij[3*q] = d.x; B.rij[3*q+1] = d.y; B.rij[3*q+2] = d.z; ++ q; }
-        } );
-    }
+    const size_t ncentral = B.flat.ilist.size();
+    const size_t nbonds = B.flat.offset[n_nodes];
     const int inum = ncentral;
-    int* nbh = B.nbh.data();
-    double* rij = B.rij.data();
-    const int64_t* offset = B.offset.data();
+    int* nbh = B.flat.nbh.data();
+    double* rij = B.flat.rij.data();
+    const int64_t* offset = B.flat.offset.data();
     // more than nnei neighbors: keep the nearest
     BB.ecount.resize( n_nodes );
 #   pragma omp parallel
@@ -1183,7 +1143,7 @@ namespace exaStamp
 #     pragma omp for schedule(dynamic, 16)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q];
+        const int i = B.flat.ilist[q];
         const int64_t b0 = offset[i];
         const int cnt = offset[i+1] - b0;
         BB.ecount[i] = cnt;
@@ -1228,7 +1188,7 @@ namespace exaStamp
 #     pragma omp for schedule(dynamic, 8)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q];
+        const int i = B.flat.ilist[q];
         const int64_t b0 = offset[i];
         const int n = BB.ecount[i];
         double deg = 0.0;
@@ -1289,12 +1249,12 @@ namespace exaStamp
         dpa3_gemm( false, false, n, M.s_r, M.s_r, 1.0, f1b.data(), M.s_r, M.s_r2.data(), M.s_r, 0.0, f2b.data(), M.s_r );
         if( M.s_a[1] ) dpa4_silu_n( f2b.data(), n * M.s_r );
         {
-          const double* td = M.tt.data() + size_t( B.type[i] ) * M.tdim;
+          const double* td = M.tt.data() + size_t( B.flat.type[i] ) * M.tdim;
           for(int k = 0; k < n; k++)
           {
             double* g = ginb.data() + size_t(k) * Sc;
             const double* f2 = f2b.data() + size_t(k) * M.s_r;
-            const double* ts = M.tt.data() + size_t( B.type[ nbh[b0 + k] ] ) * M.tdim;
+            const double* ts = M.tt.data() + size_t( B.flat.type[ nbh[b0 + k] ] ) * M.tdim;
             for(int a = 0; a < M.s_r; a++) g[a] = f2[a];
             for(int a = 0; a < M.tdim; a++) { g[M.s_r + a] = ts[a]; g[M.s_r + M.tdim + a] = td[a]; }
           }
@@ -1321,7 +1281,7 @@ namespace exaStamp
         dpa4_rms( M.film_s, C, film.data(), filmn.data() );
         dpa4_rms( M.film_f, C, film.data() + C, filmn.data() + C );
         double* x = BB.X[0].data() + size_t(i) * DC;
-        const double* te = M.te.data() + size_t( B.type[i] ) * C;
+        const double* te = M.te.data() + size_t( B.flat.type[i] ) * C;
         for(int c = 0; c < C; c++) x[c] = te[c] * ( 1.0 + M.film_scale * std::tanh( filmn[c] ) ) + M.film_shift * std::tanh( filmn[C + c] );
         const double* gs = BB.gie.data() + size_t(i) * DC;
         for(size_t t = C; t < DC; t++) x[t] = gs[t] * isd;
@@ -1364,7 +1324,7 @@ namespace exaStamp
 #       pragma omp for schedule(dynamic, 1)
         for(int q = 0; q < inum; q++)
         {
-          const int i = B.ilist[q];
+          const int i = B.flat.ilist[q];
           DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
           dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, BB.X[b+1].data() + size_t(i) * DC );
         }
@@ -1385,7 +1345,7 @@ namespace exaStamp
 #     pragma omp for schedule(static)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q], ti = B.type[i];
+        const int i = B.flat.ilist[q], ti = B.flat.type[i];
         const double* x = BB.X[NB].data() + size_t(i) * DC;
         dpa4_so3( M.lmax, M.rlin1.data(), C, 2 * Ce, x, h.data() );
         // fused [D K][2 Ch]: left and right of each frame side by side
@@ -1461,7 +1421,7 @@ namespace exaStamp
 #       pragma omp for schedule(dynamic, 1)
         for(int q = 0; q < inum; q++)
         {
-          const int i = B.ilist[q];
+          const int i = B.flat.ilist[q];
           DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
           if( ! M.store_forward ) dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, x2.data() );
           dpa4_block_vjp( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.G[b+1].data() + size_t(i) * DC, A, S, BB.dX1.data() + size_t(i) * DC );
@@ -1490,7 +1450,7 @@ namespace exaStamp
 #     pragma omp for schedule(static)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q];
+        const int i = B.flat.ilist[q];
         double* g = BB.G[b].data() + size_t(i) * DC;
         dpa4_so3_t( M.lmax, P.pre_mix.data(), C, W, BB.GXp.data() + size_t(i) * DW, dn.data() );
         const double* xi = BB.X[b].data() + size_t(i) * DC;
@@ -1511,12 +1471,12 @@ namespace exaStamp
 #     pragma omp for schedule(dynamic, 8)
       for(int q = 0; q < inum; q++)
       {
-        const int i = B.ilist[q];
+        const int i = B.flat.ilist[q];
         const int64_t b0 = offset[i];
         const int n = BB.ecount[i];
         const double isd = BB.isd[i];
         const double* G0 = BB.G[0].data() + size_t(i) * DC;
-        const double* te = M.te.data() + size_t( B.type[i] ) * C;
+        const double* te = M.te.data() + size_t( B.flat.type[i] ) * C;
         const double* ga = BB.seed.data() + size_t(i) * Em * 4;
         // film chain, forward values
         dpa3_gemm( true, false, Em, Ax, 4, 1.0, ga, Em, ga, Em, 0.0, Dd.data(), Ax );
@@ -1572,12 +1532,12 @@ namespace exaStamp
         std::copy( f2z.begin(), f2z.begin() + size_t(n) * M.s_r, f1b.begin() );
         if( M.s_a[1] ) dpa4_silu_n( f1b.data(), n * M.s_r );
         {
-          const double* td = M.tt.data() + size_t( B.type[i] ) * M.tdim;
+          const double* td = M.tt.data() + size_t( B.flat.type[i] ) * M.tdim;
           for(int k = 0; k < n; k++)
           {
             double* g = ginb.data() + size_t(k) * Sc;
             const double* f2 = f1b.data() + size_t(k) * M.s_r;
-            const double* ts = M.tt.data() + size_t( B.type[ nbh[b0 + k] ] ) * M.tdim;
+            const double* ts = M.tt.data() + size_t( B.flat.type[ nbh[b0 + k] ] ) * M.tdim;
             for(int a = 0; a < M.s_r; a++) g[a] = f2[a];
             for(int a = 0; a < M.tdim; a++) { g[M.s_r + a] = ts[a]; g[M.s_r + M.tdim + a] = td[a]; }
           }
@@ -1699,7 +1659,7 @@ namespace exaStamp
 #   pragma omp parallel for schedule(dynamic, 16)
     for(int q = 0; q < inum; q++)
     {
-      const int i = B.ilist[q];
+      const int i = B.flat.ilist[q];
       double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
       const int n = BB.ecount[i];
       for(int64_t b = offset[i]; b < offset[i] + n; b++)
