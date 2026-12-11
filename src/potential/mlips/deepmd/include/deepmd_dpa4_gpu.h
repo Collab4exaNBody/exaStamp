@@ -82,6 +82,18 @@ namespace exaStamp
       int rot_dp = 0, rot_dt = 0;                                                 // in I: rotation entries of each D column, [D + 1] offsets, entries in order
     };
 
+    // model values of the geometry, initial embedding, read-out and fitting (offsets in D4View W / I)
+    struct D4Geo
+    {
+      size_t env_c = 0, rbf_c = 0, freq = 0, rf1 = 0, rf2 = 0, s_r1 = 0, s_r2 = 0, s_g1 = 0, s_g2 = 0, s_out = 0, tt = 0, C_l2 = 0, C_l3 = 0;
+      size_t rlin1 = 0, rl = 0, rrw = 0, ro = 0, rgate = 0, rlin2 = 0, fw = 0, fb = 0, fout = 0, ebias = 0, sweight = 0;
+      NRms rf_norm, film_s, film_f;
+      int mono = 0, exp_l3 = 0, z_col = 0, z_slot = 0;
+      int nenv = 0, nrbf = 0, nrad = 0, hr = 0, s_r = 0, s_gh = 0, Em = 0, Ax = 0, tdim = 0, rhid = 0, H = 0;
+      int sa[5] = { 0, 0, 0, 0, 0 };
+      double gauss = 0, rc = 0, eps = 0, weps = 0, deg_floor = 0, film_scale = 0, film_shift = 0, seed_eps = 0, fout_b = 0;
+    };
+
     struct D4Model
     {
       CudaMMVector<double> W;
@@ -89,6 +101,7 @@ namespace exaStamp
       CudaMMVector<BlkV> blk;
       CudaMMVector<FocV> foc;
       D4View v;
+      D4Geo g;
       bool ok = true;     // false: a shape the kernels do not take (more than MAXL SO(2) layers)
 
       void build( const DPA4Model& M )
@@ -144,6 +157,20 @@ namespace exaStamp
             fo.push_back( f );
           }
         }
+        // geometry, initial embedding, read-out, fitting
+        g = D4Geo{};
+        g.env_c = put( M.env_c ); g.rbf_c = put( M.rbf_c ); g.freq = put( M.freq ); g.rf1 = put( M.rf1 ); g.rf2 = put( M.rf2 );
+        g.s_r1 = put( M.s_r1 ); g.s_r2 = put( M.s_r2 ); g.s_g1 = put( M.s_g1 ); g.s_g2 = put( M.s_g2 ); g.s_out = put( M.s_out ); g.tt = put( M.tt );
+        g.C_l2 = put( M.C_l2 ); g.C_l3 = put( M.C_l3 );
+        g.rlin1 = put( M.rlin1 ); g.rl = put( M.rl ); g.rrw = put( M.rr ); g.ro = put( M.ro ); g.rgate = put( M.rgate ); g.rlin2 = put( M.rlin2 );
+        g.fw = put( M.fw ); g.fb = put( M.fb ); g.fout = put( M.fout ); g.ebias = put( M.ebias ); g.sweight = put( M.sweight );
+        g.rf_norm = rms( M.rf_norm ); g.film_s = rms( M.film_s ); g.film_f = rms( M.film_f );
+        g.mono = puti( M.mono ); g.exp_l3 = puti( M.exp_l3 ); g.z_col = puti( M.z_col ); g.z_slot = puti( M.z_slot );
+        g.nenv = int( M.env_c.size() ); g.nrbf = int( M.rbf_c.size() ); g.nrad = M.nrad; g.hr = M.hrf; g.s_r = M.s_r; g.s_gh = M.s_gh;
+        g.Em = M.emb; g.Ax = M.axis; g.tdim = M.tdim; g.rhid = M.rhid; g.H = M.fit_h;
+        for(int k = 0; k < 5; k++) g.sa[k] = M.s_a[k] ? 1 : 0;
+        g.gauss = M.gauss; g.rc = M.rc; g.eps = M.eps; g.weps = M.weps; g.deg_floor = M.deg_floor; g.film_scale = M.film_scale;
+        g.film_shift = M.film_shift; g.seed_eps = M.seed_eps; g.fout_b = M.fout_b;
         w.push_back( 0.0 ); ii.push_back( 0 );
         W.assign( w.begin(), w.end() ); I.assign( ii.begin(), ii.end() );
         blk.assign( bl.begin(), bl.end() ); foc.assign( fo.begin(), fo.end() );
@@ -1262,6 +1289,735 @@ namespace exaStamp
       }
     };
 
+    // ================================================================== stage 2: edge geometry, initial features, read-out, chain
+
+    ONIKA_HOST_DEVICE_FUNC inline double silu( double z ) { return z / ( 1.0 + exp( -z ) ); }
+    ONIKA_HOST_DEVICE_FUNC inline double dsilu( double z ) { const double s = sig( z ); return s + z * s * ( 1.0 - s ); }
+
+    // dpa4_envelope
+    ONIKA_HOST_DEVICE_FUNC inline void envelope( const double* c, int nc, double r, double rc, double& v, double& dv )
+    {
+      if( nc == 0 ) { v = 1.0; dv = 0.0; return; }
+      const double u0 = ( rc - r ) / rc, u = u0 < 0.0 ? 0.0 : ( u0 > 1.0 ? 1.0 : u0 ), x = 1.0 - u;
+      double s = c[nc - 1], ds = 0.0;
+      for(int k = nc - 2; k >= 0; k--) { ds = s + x * ds; s = c[k] + x * s; }
+      const double u3 = u * u * u;
+      v = u3 * u * s;
+      dv = ( u0 < 0.0 || u0 > 1.0 ) ? 0.0 : ( -4.0 * u3 * s + u3 * u * ds ) / rc;
+    }
+
+    // dpa4_quaternion: q, J[4][3] = dq / dv
+    ONIKA_HOST_DEVICE_FUNC inline void quat_chart( const double* P, const int (*A)[3], const double (*du)[3], double eps, double* out, double (*dout)[3] )
+    {
+      const double s = P[0]*P[0] + P[1]*P[1] + P[2]*P[2] + P[3]*P[3] + eps*eps;
+      const double nn = sqrt( s );
+      for(int a = 0; a < 4; a++) out[a] = P[a] / nn;
+      double dP[4][3];
+      for(int a = 0; a < 4; a++) for(int b = 0; b < 3; b++)
+      {
+        double t = 0.0;
+        for(int k = 0; k < 3; k++) t += A[a][k] * du[k][b];
+        dP[a][b] = t;
+      }
+      for(int b = 0; b < 3; b++)
+      {
+        const double pd = P[0]*dP[0][b] + P[1]*dP[1][b] + P[2]*dP[2][b] + P[3]*dP[3][b];
+        for(int a = 0; a < 4; a++) dout[a][b] = dP[a][b] / nn - P[a] * pd / ( nn * s );
+      }
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void quat_normalize( const double* P, const double (*dP)[3], double e, double* out, double (*dout)[3] )
+    {
+      const double s = P[0]*P[0] + P[1]*P[1] + P[2]*P[2] + P[3]*P[3] + e*e;
+      const double nn = sqrt( s );
+      for(int a = 0; a < 4; a++) out[a] = P[a] / nn;
+      for(int b = 0; b < 3; b++)
+      {
+        const double pd = P[0]*dP[0][b] + P[1]*dP[1][b] + P[2]*dP[2][b] + P[3]*dP[3][b];
+        for(int a = 0; a < 4; a++) dout[a][b] = dP[a][b] / nn - P[a] * pd / ( nn * s );
+      }
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void quaternion( const double* v, double r, double eps, double weps, double* q, double* J )
+    {
+      const double rr = sqrt( r * r + eps * eps );
+      const double u[3] = { v[0] / rr, v[1] / rr, v[2] / rr };
+      double du[3][3];
+      for(int a = 0; a < 3; a++) for(int b = 0; b < 3; b++) du[a][b] = ( a == b ? 1.0 / rr : 0.0 ) - v[a] * v[b] / ( rr * rr * rr );
+      const int Ap[4][3] = { {0,0,1}, {0,1,0}, {-1,0,0}, {0,0,0} };
+      const int An[4][3] = { {-1,0,0}, {0,0,0}, {0,0,-1}, {0,1,0} };
+      const double Pp[4] = { 1.0 + u[2], u[1], -u[0], 0.0 };
+      const double Pn[4] = { -u[0], 0.0, 1.0 - u[2], u[1] };
+      double qp[4], qn[4], dqp[4][3], dqn[4][3];
+      quat_chart( Pp, Ap, du, eps, qp, dqp );
+      quat_chart( Pn, An, du, eps, qn, dqn );
+      const double t = 0.5 * ( u[2] + 1.0 );
+      double w = 0.0, dw = 0.0;
+      if( t >= 1.0 ) w = 1.0;
+      else if( t > 0.0 )
+      {
+        const double fe = 2.220446049250313e-16;
+        const double a = t > fe ? t : fe, bb = ( 1.0 - t ) > fe ? ( 1.0 - t ) : fe;
+        const double l = exp( -1.0 / a ), rg = exp( -1.0 / bb );
+        w = l / ( l + rg );
+        dw = l * rg * ( 1.0 / ( a * a ) + 1.0 / ( bb * bb ) ) / ( ( l + rg ) * ( l + rg ) );
+      }
+      const double sg = ( qn[0]*qp[0] + qn[1]*qp[1] + qn[2]*qp[2] + qn[3]*qp[3] ) < 0.0 ? -1.0 : 1.0;
+      double B[4], dB[4][3];
+      for(int a = 0; a < 4; a++)
+      {
+        B[a] = ( 1.0 - w ) * qn[a] + w * sg * qp[a];
+        for(int b = 0; b < 3; b++) dB[a][b] = ( 1.0 - w ) * dqn[a][b] + w * sg * dqp[a][b] + dw * 0.5 * du[2][b] * ( sg * qp[a] - qn[a] );
+      }
+      double q1[4], dq1[4][3], dq2[4][3];
+      quat_normalize( B, dB, eps, q1, dq1 );
+      quat_normalize( q1, dq1, weps, q, dq2 );
+      for(int a = 0; a < 4; a++) for(int b = 0; b < 3; b++) J[a*3 + b] = dq2[a][b];
+    }
+
+    // dpa4_wigner: packed blocks D[0] = 1, l = 1 (9), l = 2 (25), l = 3 (49)
+    ONIKA_HOST_DEVICE_FUNC inline void wigner( const D4View& v, const D4Geo& g, const double* q, double* Dq )
+    {
+      const double* W = v.W;
+      const int* I = v.I;
+      const double w = q[0], x = q[1], y = q[2], z = q[3];
+      Dq[0] = 1.0;
+      if( v.lmax < 1 ) return;
+      const double R[3][3] = { { 1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y) },
+                               { 2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x) },
+                               { 2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y) } };
+      const int p[3] = { 1, 2, 0 };
+      const double s[3] = { -1.0, -1.0, 1.0 };
+      for(int a = 0; a < 3; a++) for(int b = 0; b < 3; b++) Dq[1 + a*3 + b] = R[p[a]][p[b]] * s[a] * s[b];
+      if( v.lmax < 2 ) return;
+      double mono[35];
+      for(int m = 0; m < 35; m++) { const int* i = I + g.mono + m * 4; mono[m] = q[i[0]] * q[i[1]] * q[i[2]] * q[i[3]]; }
+      for(int a = 0; a < 25; a++)
+      {
+        const double* c = W + g.C_l2 + a * 35;
+        double t = 0.0;
+        for(int m = 0; m < 35; m++) t += c[m] * mono[m];
+        Dq[10 + a] = t;
+      }
+      if( v.lmax < 3 ) return;
+      double pw[4][7];
+      for(int a = 0; a < 4; a++) { pw[a][0] = 1.0; for(int k = 1; k < 7; k++) pw[a][k] = pw[a][k-1] * q[a]; }
+      for(int a = 0; a < 49; a++) Dq[35 + a] = 0.0;
+      for(int m = 0; m < 84; m++)
+      {
+        const int* i = I + g.exp_l3 + m * 4;
+        const double mm = pw[0][i[0]] * pw[1][i[1]] * pw[2][i[2]] * pw[3][i[3]];
+        for(int a = 0; a < 49; a++) Dq[35 + a] += W[ g.C_l3 + a * 84 + m ] * mm;
+      }
+    }
+    // dpa4_wigner_t: dE/dq from dE/dD
+    ONIKA_HOST_DEVICE_FUNC inline void wigner_t( const D4View& v, const D4Geo& g, const double* q, const double* G, double* gq )
+    {
+      const double* W = v.W;
+      const int* I = v.I;
+      gq[0] = gq[1] = gq[2] = gq[3] = 0.0;
+      if( v.lmax < 1 ) return;
+      const double w = q[0], x = q[1], y = q[2], z = q[3];
+      const int p[3] = { 1, 2, 0 };
+      const double s[3] = { -1.0, -1.0, 1.0 };
+      double gg[3][3];
+      for(int a = 0; a < 3; a++) for(int b = 0; b < 3; b++) gg[p[a]][p[b]] = G[1 + a*3 + b] * s[a] * s[b];
+      gq[0] += 2.0 * ( - z * gg[0][1] + y * gg[0][2] + z * gg[1][0] - x * gg[1][2] - y * gg[2][0] + x * gg[2][1] );
+      gq[1] += -4.0 * x * ( gg[1][1] + gg[2][2] ) + 2.0 * ( y * gg[0][1] + z * gg[0][2] + y * gg[1][0] - w * gg[1][2] + z * gg[2][0] + w * gg[2][1] );
+      gq[2] += -4.0 * y * ( gg[0][0] + gg[2][2] ) + 2.0 * ( x * gg[0][1] + w * gg[0][2] + x * gg[1][0] + z * gg[1][2] - w * gg[2][0] + z * gg[2][1] );
+      gq[3] += -4.0 * z * ( gg[0][0] + gg[1][1] ) + 2.0 * ( - w * gg[0][1] + x * gg[0][2] + w * gg[1][0] + y * gg[1][2] + x * gg[2][0] + y * gg[2][1] );
+      if( v.lmax < 2 ) return;
+      for(int m = 0; m < 35; m++)
+      {
+        double cm = 0.0;
+        for(int a = 0; a < 25; a++) cm += G[10 + a] * W[ g.C_l2 + a * 35 + m ];
+        const int* i = I + g.mono + m * 4;
+        const double a = q[i[0]], b = q[i[1]], c = q[i[2]], d = q[i[3]];
+        gq[i[0]] += cm * b * c * d;
+        gq[i[1]] += cm * a * c * d;
+        gq[i[2]] += cm * a * b * d;
+        gq[i[3]] += cm * a * b * c;
+      }
+      if( v.lmax < 3 ) return;
+      double pw[4][7];
+      for(int a = 0; a < 4; a++) { pw[a][0] = 1.0; for(int k = 1; k < 7; k++) pw[a][k] = pw[a][k-1] * q[a]; }
+      for(int m = 0; m < 84; m++)
+      {
+        double cm = 0.0;
+        for(int a = 0; a < 49; a++) cm += G[35 + a] * W[ g.C_l3 + a * 84 + m ];
+        const int* i = I + g.exp_l3 + m * 4;
+        for(int a = 0; a < 4; a++)
+        {
+          if( i[a] == 0 ) continue;
+          double t = cm * i[a] * pw[a][ i[a] - 1 ];
+          for(int b = 0; b < 4; b++) if( b != a ) t *= pw[b][ i[b] ];
+          gq[a] += t;
+        }
+      }
+    }
+
+    // per-atom scratch of the stage 2 kernels
+    struct Lay2
+    {
+      size_t hb = 0, sh = 0, f1z = 0, f1b = 0, f2z = 0, f2b = 0, gin = 0, ghz = 0, ghb = 0, giz = 0, gib = 0;
+      size_t dgg = 0, dgh = 0, dgi = 0, dg2 = 0, dr1 = 0, dh = 0, dhh = 0;
+      size_t Dd = 0, film = 0, filmz = 0, filmn = 0, ft = 0, dfl = 0, Dg = 0, Ag = 0, sc = 0;
+      size_t rh = 0, fus = 0, ll = 0, rr = 0, s = 0, co = 0, pair = 0, zg = 0, z = 0, y = 0, desc = 0, yh = 0, dy = 0, dd = 0, dz = 0, dco = 0;
+      size_t ds = 0, dgt = 0, dp = 0, dl = 0, dr = 0, dfus = 0, dh2 = 0;
+      size_t stride = 0;
+    };
+
+    inline Lay2 make_layout2( const D4View& v, const D4Geo& g, int n )
+    {
+      Lay2 y;
+      size_t cur = 0;
+      auto take = [&]( size_t& o, size_t sz ) { o = cur; cur += sz + 1; };
+      const size_t N = size_t(n), C = v.C, D = v.D, K = v.K, Ch = v.Ch, Ce = v.Ce, DK = D * K, DCe = D * Ce;
+      const size_t Sc = size_t( g.s_r ) + 2 * size_t( g.tdim ), Em = g.Em, Ax = g.Ax, hr = g.hr, sr = g.s_r, sgh = g.s_gh, rh = g.rhid, H = g.H;
+      take( y.hb, N * hr ); take( y.sh, N * hr ); take( y.f1z, N * sr ); take( y.f1b, N * sr ); take( y.f2z, N * sr ); take( y.f2b, N * sr );
+      take( y.gin, N * Sc ); take( y.ghz, N * sgh ); take( y.ghb, N * sgh ); take( y.giz, N * Em ); take( y.gib, N * Em );
+      take( y.dgg, N * Em ); take( y.dgh, N * sgh ); take( y.dgi, N * Sc ); take( y.dg2, N * sr ); take( y.dr1, N * sr ); take( y.dh, N * hr ); take( y.dhh, N * hr );
+      take( y.Dd, Em * Ax ); take( y.film, 2 * C ); take( y.filmz, 2 * C ); take( y.filmn, 2 * C ); take( y.ft, 2 * C ); take( y.dfl, 2 * C ); take( y.Dg, Em * Ax ); take( y.Ag, 4 * Em );
+      take( y.sc, 8 );
+      take( y.rh, 2 * DCe ); take( y.fus, DK * 2 * Ch ); take( y.ll, DK * rh ); take( y.rr, DK * rh ); take( y.s, rh ); take( y.co, Ch ); take( y.pair, 2 * Ch );
+      take( y.zg, Ch ); take( y.z, Ch ); take( y.y, C ); take( y.desc, C ); take( y.yh, 2 * H ); take( y.dy, 2 * H ); take( y.dd, C ); take( y.dz, Ch );
+      take( y.dco, Ch ); take( y.ds, rh ); take( y.dgt, Ch ); take( y.dp, 2 * Ch ); take( y.dl, DK * rh ); take( y.dr, DK * rh ); take( y.dfus, DK * 2 * Ch );
+      take( y.dh2, 2 * DCe );
+      y.stride = cur;
+      return y;
+    }
+
+    struct D4GCtx
+    {
+      D4View v;
+      D4Geo g;
+      Lay2 y;
+      double* arena = nullptr;
+      const int* ilist = nullptr;
+      const int* type = nullptr;
+      const int* nbh = nullptr;
+      const int* ecount = nullptr;
+      const int64_t* offset = nullptr;
+      const double* rij = nullptr;
+      double *rr = nullptr, *envv = nullptr, *rbf = nullptr, *Dq = nullptr, *rf = nullptr, *gie = nullptr, *seed = nullptr, *isd = nullptr, *deg = nullptr;
+      double *X0 = nullptr, *XN = nullptr, *GN = nullptr, *G0 = nullptr, *eatom = nullptr;
+      double *GD = nullptr, *Grf = nullptr, *Genv = nullptr, *Grbf = nullptr, *Gv = nullptr, *f = nullptr, *vatom = nullptr;
+    };
+
+    // rt of an edge: env / |v|, env v / |v|^2 (seed_eps smoothed)
+    ONIKA_HOST_DEVICE_FUNC inline void seed_rt( const D4GCtx& cx, int64_t e, double* rt, double& inv )
+    {
+      const double* v = cx.rij + 3 * e;
+      const double r2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+      inv = 1.0 / sqrt( r2 + cx.g.seed_eps * cx.g.seed_eps );
+      const double s = cx.envv[e] * inv;
+      rt[0] = s; rt[1] = s * v[0] * inv; rt[2] = s * v[1] * inv; rt[3] = s * v[2] * inv;
+    }
+
+    // env seed nets of the edges of atom i: f1, f2, gin, gh, gi (z values kept when zk)
+    ONIKA_HOST_DEVICE_FUNC inline void seed_nets( const D4GCtx& cx, double* P, int i, int64_t e0, int n )
+    {
+      const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
+      const D4Geo& g = cx.g;
+      const double* W = cx.v.W;
+      const Lay2& Y = cx.y;
+      const int Sc = g.s_r + 2 * g.tdim, Em = g.Em, sr = g.s_r, sgh = g.s_gh;
+      const double* Rb = cx.rbf + size_t(e0) * g.nrad;
+      bgemm( false, false, n, sr, g.nrad, 1.0, Rb, g.nrad, W + g.s_r1, sr, 0.0, P + Y.f1z, sr );
+      ONIKA_CU_BLOCK_SYNC();
+      for(int x = tid; x < n * sr; x += Bs) P[Y.f1b + x] = g.sa[0] ? silu( P[Y.f1z + x] ) : P[Y.f1z + x];
+      ONIKA_CU_BLOCK_SYNC();
+      bgemm( false, false, n, sr, sr, 1.0, P + Y.f1b, sr, W + g.s_r2, sr, 0.0, P + Y.f2z, sr );
+      ONIKA_CU_BLOCK_SYNC();
+      for(int x = tid; x < n * sr; x += Bs) P[Y.f2b + x] = g.sa[1] ? silu( P[Y.f2z + x] ) : P[Y.f2z + x];
+      ONIKA_CU_BLOCK_SYNC();
+      {
+        const double* td = W + g.tt + size_t( cx.type[i] ) * g.tdim;
+        for(int x = tid; x < n * Sc; x += Bs)
+        {
+          const int k = x / Sc, a = x % Sc;
+          double val;
+          if( a < sr ) val = P[ Y.f2b + size_t(k) * sr + a ];
+          else if( a < sr + g.tdim ) val = W[ g.tt + size_t( cx.type[ cx.nbh[e0 + k] ] ) * g.tdim + ( a - sr ) ];
+          else val = td[ a - sr - g.tdim ];
+          P[Y.gin + x] = val;
+        }
+      }
+      ONIKA_CU_BLOCK_SYNC();
+      bgemm( false, false, n, sgh, Sc, 1.0, P + Y.gin, Sc, W + g.s_g1, sgh, 0.0, P + Y.ghz, sgh );
+      ONIKA_CU_BLOCK_SYNC();
+      for(int x = tid; x < n * sgh; x += Bs) P[Y.ghb + x] = g.sa[2] ? silu( P[Y.ghz + x] ) : P[Y.ghz + x];
+      ONIKA_CU_BLOCK_SYNC();
+      bgemm( false, false, n, Em, sgh, 1.0, P + Y.ghb, sgh, W + g.s_g2, Em, 0.0, P + Y.giz, Em );
+      ONIKA_CU_BLOCK_SYNC();
+      for(int x = tid; x < n * Em; x += Bs) P[Y.gib + x] = g.sa[3] ? silu( P[Y.giz + x] ) : P[Y.giz + x];
+      ONIKA_CU_BLOCK_SYNC();
+    }
+
+    // film = act( (ga^T ga[:, :Ax]) s_out ), filmn = rms halves
+    ONIKA_HOST_DEVICE_FUNC inline void film_forward( const D4GCtx& cx, double* P, const double* ga )
+    {
+      const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
+      const D4Geo& g = cx.g;
+      const double* W = cx.v.W;
+      const Lay2& Y = cx.y;
+      const int C = cx.v.C, Em = g.Em, Ax = g.Ax;
+      bgemm( true, false, Em, Ax, 4, 1.0, ga, Em, ga, Em, 0.0, P + Y.Dd, Ax );
+      ONIKA_CU_BLOCK_SYNC();
+      bgemm( false, false, 1, 2 * C, Em * Ax, 1.0, P + Y.Dd, Em * Ax, W + g.s_out, 2 * C, 0.0, P + Y.film, 2 * C );
+      ONIKA_CU_BLOCK_SYNC();
+      for(int c = tid; c < 2 * C; c += Bs) { P[Y.filmz + c] = P[Y.film + c]; if( g.sa[4] ) P[Y.film + c] = silu( P[Y.film + c] ); }
+      ONIKA_CU_BLOCK_SYNC();
+      const double* fl = P + Y.film;
+      const double i0 = rms_inv( g.film_s, C, fl ), i1 = rms_inv( g.film_f, C, fl + C );
+      for(int c = tid; c < C; c += Bs) { P[Y.filmn + c] = rms_at( W, g.film_s, i0, fl, c ); P[Y.filmn + C + c] = rms_at( W, g.film_f, i1, fl + C, c ); }
+      ONIKA_CU_BLOCK_SYNC();
+    }
+
+    // edge geometry, radial features, initial node features of the central atoms
+    struct InitFunctor
+    {
+      const D4GCtx* cp;
+      int q0;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
+      {
+        const D4GCtx& cx = *cp;
+        const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
+        const D4View& v = cx.v;
+        const D4Geo& g = cx.g;
+        const Lay2& Y = cx.y;
+        const double* W = v.W;
+        const int* I = v.I;
+        const int C = v.C, D = v.D, L = v.L, Em = g.Em, hr = g.hr;
+        const size_t DC = size_t(D) * C;
+        const int i = cx.ilist[ q0 + int(qq) ];
+        const int64_t e0 = cx.offset[i];
+        const int n = cx.ecount[i];
+        double* P = cx.arena + qq * Y.stride;
+        double* sc = P + Y.sc;
+        for(int k = tid; k < n; k += Bs)
+        {
+          const int64_t e = e0 + k;
+          const double* rv = cx.rij + 3 * e;
+          const double r = sqrt( rv[0]*rv[0] + rv[1]*rv[1] + rv[2]*rv[2] + g.eps * g.eps );
+          cx.rr[e] = r;
+          double en, de, e7, d7;
+          envelope( W + g.env_c, g.nenv, r, g.rc, en, de );
+          cx.envv[e] = en;
+          envelope( W + g.rbf_c, g.nrbf, r, g.rc, e7, d7 );
+          double* rb = cx.rbf + size_t(e) * g.nrad;
+          if( g.gauss != 0.0 ) for(int a = 0; a < g.nrad; a++) { const double dr = r - W[g.freq + a]; rb[a] = exp( g.gauss * dr * dr ) * e7; }
+          else for(int a = 0; a < g.nrad; a++) { const double fr = W[g.freq + a], x = r * fr; rb[a] = fr * sin(x) / x * e7; }
+          double qv[4], J[12];
+          quaternion( rv, r, g.eps, g.weps, qv, J );
+          wigner( v, g, qv, cx.Dq + size_t(e) * v.nDq );
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        if( tid == 0 )
+        {
+          double deg = 0.0;
+          for(int k = 0; k < n; k++) deg += cx.envv[e0 + k] * cx.envv[e0 + k];
+          cx.deg[i] = deg;
+          sc[0] = 1.0 / sqrt( deg + g.deg_floor );
+          cx.isd[i] = sc[0];
+        }
+        // radial features * envelope
+        const double* Rb = cx.rbf + size_t(e0) * g.nrad;
+        bgemm( false, false, n, hr, g.nrad, 1.0, Rb, g.nrad, W + g.rf1, hr, 0.0, P + Y.hb, hr );
+        ONIKA_CU_BLOCK_SYNC();
+        const double isd = sc[0];
+        for(int x = tid; x < n * hr; x += Bs)
+        {
+          const int k = x / hr, a = x % hr;
+          const double* hk = P + Y.hb + size_t(k) * hr;
+          P[Y.sh + x] = silu( rms_at( W, g.rf_norm, rms_inv( g.rf_norm, hr, hk ), hk, a ) ) * cx.envv[e0 + k];
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        bgemm( false, false, n, L * C, hr, 1.0, P + Y.sh, hr, W + g.rf2, L * C, 0.0, cx.rf + size_t(e0) * L * C, L * C );
+        ONIKA_CU_BLOCK_SYNC();
+        // geometric initial embedding, l > 0
+        double* gie = cx.gie + size_t(i) * DC;
+        double* x0 = cx.X0 + size_t(i) * DC;
+        for(int x = tid; x < int(DC); x += Bs)
+        {
+          if( x < C ) { gie[x] = 0.0; continue; }
+          const int t = x / C - 1, c = x % C;
+          const int zc = I[ g.z_col + t ], zs = I[ g.z_slot + t ];
+          double s = 0.0;
+          for(int k = 0; k < n; k++) s += cx.Dq[ size_t( e0 + k ) * v.nDq + zc ] * cx.rf[ size_t( e0 + k ) * L * C + size_t(zs) * C + c ];
+          gie[x] = s;
+          x0[x] = s * isd;
+        }
+        // env seed
+        seed_nets( cx, P, i, e0, n );
+        double* ga = cx.seed + size_t(i) * Em * 4;
+        for(int x = tid; x < 4 * Em; x += Bs)
+        {
+          const int xx = x / Em, a = x % Em;
+          double s = 0.0;
+          for(int k = 0; k < n; k++)
+          {
+            double rt[4], inv;
+            seed_rt( cx, e0 + k, rt, inv );
+            s += rt[xx] * P[ Y.gib + size_t(k) * Em + a ] * isd;
+          }
+          ga[x] = s;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        film_forward( cx, P, ga );
+        const double* te = W + v.te + size_t( cx.type[i] ) * C;
+        for(int c = tid; c < C; c += Bs) x0[c] = te[c] * ( 1.0 + g.film_scale * tanh( P[Y.filmn + c] ) ) + g.film_shift * tanh( P[Y.filmn + C + c] );
+      }
+    };
+
+    // read-out and GLU fitting: energies, dE/dx of the last block
+    struct ReadoutFunctor
+    {
+      const D4GCtx* cp;
+      int q0;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
+      {
+        const D4GCtx& cx = *cp;
+        const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
+        const D4View& v = cx.v;
+        const D4Geo& g = cx.g;
+        const Lay2& Y = cx.y;
+        const double* W = v.W;
+        const int C = v.C, D = v.D, K = v.K, Ch = v.Ch, Ce = v.Ce, DK = D * K, rh = g.rhid, H = g.H;
+        const size_t DC = size_t(D) * C;
+        const int i = cx.ilist[ q0 + int(qq) ], ti = cx.type[i];
+        double* P = cx.arena + qq * Y.stride;
+        const double* x = cx.XN + size_t(i) * DC;
+        double* h = P + Y.rh;
+        so3( v, W + g.rlin1, C, 2 * Ce, x, h, tid, Bs );
+        ONIKA_CU_BLOCK_SYNC();
+        double* fus = P + Y.fus;
+        double* pair = P + Y.pair;
+        for(int t = tid; t < DK * Ch; t += Bs)
+        {
+          const int r = t / Ch, c = t % Ch, d = r / K, kk = r % K;
+          fus[ size_t(r) * 2 * Ch + c ] = h[ size_t(d) * 2 * Ce + size_t(kk) * Ch + c ];
+          fus[ size_t(r) * 2 * Ch + Ch + c ] = h[ size_t(d) * 2 * Ce + Ce + size_t(kk) * Ch + c ];
+        }
+        for(int c = tid; c < Ch; c += Bs) { pair[c] = h[c]; pair[Ch + c] = h[Ce + c]; }
+        ONIKA_CU_BLOCK_SYNC();
+        double* ll = P + Y.ll;
+        double* rr = P + Y.rr;
+        bgemm( false, false, DK, rh, 2 * Ch, 1.0, fus, 2 * Ch, W + g.rl, rh, 0.0, ll, rh );
+        bgemm( false, false, DK, rh, 2 * Ch, 1.0, fus, 2 * Ch, W + g.rrw, rh, 0.0, rr, rh );
+        ONIKA_CU_BLOCK_SYNC();
+        double* s = P + Y.s;
+        for(int c = tid; c < rh; c += Bs)
+        {
+          double t = 0.0;
+          for(int r = 0; r < DK; r++) t += W[ g.sweight + r ] * ll[ size_t(r) * rh + c ] * rr[ size_t(r) * rh + c ];
+          s[c] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* co = P + Y.co;
+        bgemm( false, false, 1, Ch, rh, 1.0, s, rh, W + g.ro, Ch, 0.0, co, Ch );
+        ONIKA_CU_BLOCK_SYNC();
+        double* z = P + Y.z;
+        double* zg = P + Y.zg;
+        scalar_fwd( W + g.rgate, Ch, 1, co, pair, z, zg );
+        double* desc = P + Y.desc;
+        for(int c = tid; c < C; c += Bs)
+        {
+          double t = 0.0;
+          for(int k = 0; k < Ch; k++) t += z[k] * W[ g.rlin2 + size_t(k) * C + c ];
+          desc[c] = x[c] + t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        // GLU network
+        double* yh = P + Y.yh;
+        for(int a = tid; a < 2 * H; a += Bs)
+        {
+          double t = W[ g.fb + a ];
+          for(int c = 0; c < C; c++) t += desc[c] * W[ g.fw + size_t(c) * 2 * H + a ];
+          yh[a] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* dy = P + Y.dy;
+        if( tid == 0 )
+        {
+          double e = g.fout_b;
+          for(int a = 0; a < H; a++) e += yh[a] * yh[H + a] * sig( yh[H + a] ) * W[ g.fout + a ];
+          cx.eatom[i] = e + W[ g.ebias + ti ];
+        }
+        for(int a = tid; a < H; a += Bs)
+        {
+          const double sg = sig( yh[H + a] ), fo = W[ g.fout + a ];
+          dy[a] = fo * yh[H + a] * sg;
+          dy[H + a] = fo * yh[a] * ( sg + yh[H + a] * sg * ( 1.0 - sg ) );
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* dd = P + Y.dd;
+        for(int c = tid; c < C; c += Bs)
+        {
+          double t = 0.0;
+          for(int k = 0; k < 2 * H; k++) t += dy[k] * W[ g.fw + size_t(c) * 2 * H + k ];
+          dd[c] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        // read-out backward
+        double* dz = P + Y.dz;
+        for(int k = tid; k < Ch; k += Bs)
+        {
+          double t = 0.0;
+          for(int c = 0; c < C; c++) t += dd[c] * W[ g.rlin2 + size_t(k) * C + c ];
+          dz[k] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* dco = P + Y.dco;
+        double* dp = P + Y.dp;
+        scalar_bwd( W + g.rgate, Ch, 1, co, pair, zg, dz, dco, dp, P + Y.dgt );
+        double* ds = P + Y.ds;
+        for(int c = tid; c < rh; c += Bs)
+        {
+          double t = 0.0;
+          for(int k = 0; k < Ch; k++) t += dco[k] * W[ g.ro + size_t(c) * Ch + k ];
+          ds[c] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* dl = P + Y.dl;
+        double* dr = P + Y.dr;
+        for(int t = tid; t < DK * rh; t += Bs)
+        {
+          const double w = W[ g.sweight + t / rh ] * ds[ t % rh ];
+          dl[t] = w * rr[t];
+          dr[t] = w * ll[t];
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* dfus = P + Y.dfus;
+        bgemm( false, true, DK, 2 * Ch, rh, 1.0, dl, rh, W + g.rl, rh, 0.0, dfus, 2 * Ch );
+        ONIKA_CU_BLOCK_SYNC();
+        bgemm( false, true, DK, 2 * Ch, rh, 1.0, dr, rh, W + g.rrw, rh, 1.0, dfus, 2 * Ch );
+        ONIKA_CU_BLOCK_SYNC();
+        double* dh = P + Y.dh2;
+        for(int t = tid; t < DK * Ch; t += Bs)
+        {
+          const int r = t / Ch, c = t % Ch, d = r / K, kk = r % K;
+          double a = dfus[ size_t(r) * 2 * Ch + c ], b = dfus[ size_t(r) * 2 * Ch + Ch + c ];
+          if( r == 0 ) { a += dp[c]; b += dp[Ch + c]; }
+          dh[ size_t(d) * 2 * Ce + size_t(kk) * Ch + c ] = a;
+          dh[ size_t(d) * 2 * Ce + Ce + size_t(kk) * Ch + c ] = b;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        double* gi = cx.GN + size_t(i) * DC;
+        for(int t = tid; t < int(DC); t += Bs) gi[t] = ( t < C ? dd[t] : 0.0 ) + so3t_at( v, W + g.rlin1, C, 2 * Ce, dh, t / C, t % C );
+      }
+    };
+
+    // initial features backward, geometric chain: dE/dd per edge in Gv
+    struct ChainFunctor
+    {
+      const D4GCtx* cp;
+      int q0;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
+      {
+        const D4GCtx& cx = *cp;
+        const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
+        const D4View& v = cx.v;
+        const D4Geo& g = cx.g;
+        const Lay2& Y = cx.y;
+        const double* W = v.W;
+        const int* I = v.I;
+        const int C = v.C, D = v.D, L = v.L, Em = g.Em, Ax = g.Ax, hr = g.hr, sr = g.s_r, sgh = g.s_gh, Sc = g.s_r + 2 * g.tdim;
+        const size_t DC = size_t(D) * C;
+        const int i = cx.ilist[ q0 + int(qq) ];
+        const int64_t e0 = cx.offset[i];
+        const int n = cx.ecount[i];
+        double* P = cx.arena + qq * Y.stride;
+        double* sc = P + Y.sc;
+        const double isd = cx.isd[i];
+        const double* G0 = cx.G0 + size_t(i) * DC;
+        const double* te = W + v.te + size_t( cx.type[i] ) * C;
+        const double* ga = cx.seed + size_t(i) * Em * 4;
+        // film chain
+        film_forward( cx, P, ga );
+        double* ft = P + Y.ft;
+        double* dfl = P + Y.dfl;
+        for(int c = tid; c < C; c += Bs)
+        {
+          const double ts = tanh( P[Y.filmn + c] ), tf = tanh( P[Y.filmn + C + c] );
+          ft[c] = G0[c] * te[c] * g.film_scale * ( 1.0 - ts * ts );
+          ft[C + c] = G0[c] * g.film_shift * ( 1.0 - tf * tf );
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        for(int c = tid; c < 2 * C; c += Bs) dfl[c] = 0.0;
+        rms_t( W, g.film_s, C, P + Y.film, ft, 0.0, nullptr, dfl, tid, Bs );
+        rms_t( W, g.film_f, C, P + Y.film + C, ft + C, 0.0, nullptr, dfl + C, tid, Bs );
+        ONIKA_CU_BLOCK_SYNC();
+        if( g.sa[4] ) { for(int c = tid; c < 2 * C; c += Bs) dfl[c] *= dsilu( P[Y.filmz + c] ); ONIKA_CU_BLOCK_SYNC(); }
+        double* Dg = P + Y.Dg;
+        bgemm( false, true, 1, Em * Ax, 2 * C, 1.0, dfl, 2 * C, W + g.s_out, 2 * C, 0.0, Dg, Em * Ax );
+        ONIKA_CU_BLOCK_SYNC();
+        double* Ag = P + Y.Ag;
+        for(int x = tid; x < 4 * Em; x += Bs)
+        {
+          const int xx = x / Em, a = x % Em;
+          const double* gx = ga + size_t(xx) * Em;
+          double t = 0.0;
+          for(int b = 0; b < Ax; b++) t += Dg[ size_t(a) * Ax + b ] * gx[b];
+          if( a < Ax )
+          {
+            double t2 = 0.0;
+            for(int e = 0; e < Em; e++) t2 += Dg[ size_t(e) * Ax + a ] * gx[e];
+            t += t2;
+          }
+          Ag[x] = t;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        if( tid == 0 )
+        {
+          double gsd = 0.0;
+          for(int t = 0; t < 4 * Em; t++) gsd += Ag[t] * ga[t];
+          gsd /= isd;
+          const double* gs = cx.gie + size_t(i) * DC;
+          for(size_t t = C; t < DC; t++) gsd += G0[t] * gs[t];
+          sc[0] = gsd * ( -0.5 ) * isd * isd * isd;
+        }
+        seed_nets( cx, P, i, e0, n );
+        const double ddeg = sc[0];
+        // per edge: seed, geometric initial embedding, envelope terms
+        for(int k = tid; k < n; k += Bs)
+        {
+          const int64_t e = e0 + k;
+          const double* rv = cx.rij + 3 * e;
+          const double en = cx.envv[e];
+          cx.Genv[e] += ddeg * 2.0 * en;
+          double rt[4], inv;
+          seed_rt( cx, e, rt, inv );
+          const double* gi = P + Y.gib + size_t(k) * Em;
+          double rtg[4] = { 0.0, 0.0, 0.0, 0.0 };
+          double* dg = P + Y.dgg + size_t(k) * Em;
+          for(int a = 0; a < Em; a++) dg[a] = 0.0;
+          for(int x = 0; x < 4; x++)
+          {
+            const double* ax = Ag + size_t(x) * Em;
+            for(int a = 0; a < Em; a++) { rtg[x] += ax[a] * gi[a] * isd; dg[a] += ax[a] * rt[x] * isd; }
+          }
+          cx.Genv[e] += rtg[0] * inv + inv * inv * ( rtg[1]*rv[0] + rtg[2]*rv[1] + rtg[3]*rv[2] );
+          const double i3 = en * inv * inv * inv, i4 = en * inv * inv;
+          double* gv = cx.Gv + 3 * e;
+          const double rvd = rtg[1]*rv[0] + rtg[2]*rv[1] + rtg[3]*rv[2];
+          for(int x = 0; x < 3; x++) gv[x] += -rtg[0] * i3 * rv[x] + rtg[1 + x] * i4 - 2.0 * rvd * rv[x] * i4 * inv * inv;
+          double* gd = cx.GD + size_t(e) * v.nDq;
+          double* gr = cx.Grf + size_t(e) * L * C;
+          const double* rfe = cx.rf + size_t(e) * L * C;
+          const double* Dqe = cx.Dq + size_t(e) * v.nDq;
+          for(int t = 0; t < D - 1; t++)
+          {
+            const int zc = I[ g.z_col + t ], zs = I[ g.z_slot + t ];
+            const double zz = Dqe[zc];
+            const double* gg = G0 + size_t( t + 1 ) * C;
+            const double* rv2 = rfe + size_t(zs) * C;
+            double* gs2 = gr + size_t(zs) * C;
+            double sum = 0.0;
+            for(int c = 0; c < C; c++) { gs2[c] += gg[c] * zz * isd; sum += gg[c] * rv2[c]; }
+            gd[zc] += sum * isd;
+          }
+          double gen = 0.0;
+          for(int t = 0; t < L * C; t++) gen += gr[t] * ( en != 0.0 ? rfe[t] / en : 0.0 );
+          cx.Genv[e] += gen;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        // seed nets backward
+        double* Grb = cx.Grbf + size_t(e0) * g.nrad;
+        if( g.sa[3] ) { for(int x = tid; x < n * Em; x += Bs) P[Y.dgg + x] *= dsilu( P[Y.giz + x] ); ONIKA_CU_BLOCK_SYNC(); }
+        bgemm( false, true, n, sgh, Em, 1.0, P + Y.dgg, Em, W + g.s_g2, Em, 0.0, P + Y.dgh, sgh );
+        ONIKA_CU_BLOCK_SYNC();
+        if( g.sa[2] ) { for(int x = tid; x < n * sgh; x += Bs) P[Y.dgh + x] *= dsilu( P[Y.ghz + x] ); ONIKA_CU_BLOCK_SYNC(); }
+        bgemm( false, true, n, Sc, sgh, 1.0, P + Y.dgh, sgh, W + g.s_g1, sgh, 0.0, P + Y.dgi, Sc );
+        ONIKA_CU_BLOCK_SYNC();
+        for(int x = tid; x < n * sr; x += Bs)
+        {
+          const double d0 = P[ Y.dgi + size_t( x / sr ) * Sc + x % sr ];
+          P[Y.dg2 + x] = g.sa[1] ? d0 * dsilu( P[Y.f2z + x] ) : d0;
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        bgemm( false, true, n, sr, sr, 1.0, P + Y.dg2, sr, W + g.s_r2, sr, 0.0, P + Y.dr1, sr );
+        ONIKA_CU_BLOCK_SYNC();
+        if( g.sa[0] ) { for(int x = tid; x < n * sr; x += Bs) P[Y.dr1 + x] *= dsilu( P[Y.f1z + x] ); ONIKA_CU_BLOCK_SYNC(); }
+        bgemm( false, true, n, g.nrad, sr, 1.0, P + Y.dr1, sr, W + g.s_r1, sr, 1.0, Grb, g.nrad );
+        ONIKA_CU_BLOCK_SYNC();
+        // radial features = env act( rms( rbf W1 ) ) W2
+        const double* Rb = cx.rbf + size_t(e0) * g.nrad;
+        bgemm( false, false, n, hr, g.nrad, 1.0, Rb, g.nrad, W + g.rf1, hr, 0.0, P + Y.hb, hr );
+        ONIKA_CU_BLOCK_SYNC();
+        for(int x = tid; x < n * hr; x += Bs)
+        {
+          const double* hk = P + Y.hb + size_t( x / hr ) * hr;
+          P[Y.sh + x] = rms_at( W, g.rf_norm, rms_inv( g.rf_norm, hr, hk ), hk, x % hr );
+        }
+        bgemm( false, true, n, hr, L * C, 1.0, cx.Grf + size_t(e0) * L * C, L * C, W + g.rf2, L * C, 0.0, P + Y.dh, hr );
+        ONIKA_CU_BLOCK_SYNC();
+        for(int x = tid; x < n * hr; x += Bs) { P[Y.dh + x] *= cx.envv[ e0 + x / hr ] * dsilu( P[Y.sh + x] ); P[Y.dhh + x] = 0.0; }
+        ONIKA_CU_BLOCK_SYNC();
+        for(int x = tid; x < n * hr; x += Bs)
+        {
+          const int k = x / hr, a = x % hr;
+          rms_t( W, g.rf_norm, hr, P + Y.hb + size_t(k) * hr, P + Y.dh + size_t(k) * hr, 0.0, nullptr, P + Y.dhh + size_t(k) * hr, a, hr );
+        }
+        ONIKA_CU_BLOCK_SYNC();
+        bgemm( false, true, n, g.nrad, hr, 1.0, P + Y.dhh, hr, W + g.rf1, hr, 1.0, Grb, g.nrad );
+        ONIKA_CU_BLOCK_SYNC();
+        // radial and Wigner chains to dE/dd
+        for(int k = tid; k < n; k += Bs)
+        {
+          const int64_t e = e0 + k;
+          const double* rv = cx.rij + 3 * e;
+          const double r = cx.rr[e];
+          double e5, d5, e7, d7;
+          envelope( W + g.env_c, g.nenv, r, g.rc, e5, d5 );
+          envelope( W + g.rbf_c, g.nrbf, r, g.rc, e7, d7 );
+          double gr0 = cx.Genv[e] * d5;
+          const double* grb = cx.Grbf + size_t(e) * g.nrad;
+          if( g.gauss != 0.0 ) for(int a = 0; a < g.nrad; a++)
+          {
+            const double dr = r - W[g.freq + a], ra = exp( g.gauss * dr * dr );
+            gr0 += grb[a] * ra * ( d7 + 2.0 * g.gauss * dr * e7 );
+          }
+          else for(int a = 0; a < g.nrad; a++)
+          {
+            const double fr = W[g.freq + a], x = r * fr, sx = sin(x), cs = cos(x);
+            gr0 += grb[a] * ( fr * sx / x * d7 + fr * fr * ( cs / x - sx / ( x * x ) ) * e7 );
+          }
+          double qv[4], J[12], gq[4];
+          quaternion( rv, r, g.eps, g.weps, qv, J );
+          wigner_t( v, g, qv, cx.GD + size_t(e) * v.nDq, gq );
+          double* gv = cx.Gv + 3 * e;
+          for(int x = 0; x < 3; x++)
+          {
+            double t = gr0 * rv[x] / r;
+            for(int a = 0; a < 4; a++) t += gq[a] * J[a*3 + x];
+            gv[x] += t;
+          }
+        }
+      }
+    };
+
+    // forces and 9-component virials of the central atoms and their sources (atomics)
+    struct ForcesFunctor
+    {
+      const D4GCtx* cp;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
+      {
+        const D4GCtx& cx = *cp;
+        const int i = cx.ilist[q];
+        double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
+        const int64_t b0 = cx.offset[i];
+        for(int64_t b = b0; b < b0 + cx.ecount[i]; b++)
+        {
+          const double* gg = cx.Gv + 3 * b;
+          const double* d = cx.rij + 3 * b;
+          for(int x = 0; x < 3; x++) fi[x] += gg[x];
+          for(int x = 0; x < 3; x++) for(int y = 0; y < 3; y++) vi[3*x + y] += -gg[x] * d[y];
+          for(int x = 0; x < 3; x++) ONIKA_CU_ATOMIC_ADD( cx.f[ 3 * size_t( cx.nbh[b] ) + x ], -gg[x] );
+        }
+        for(int x = 0; x < 3; x++) ONIKA_CU_ATOMIC_ADD( cx.f[ 3 * size_t(i) + x ], fi[x] );
+        for(int x = 0; x < 9; x++) ONIKA_CU_ATOMIC_ADD( cx.vatom[ 9 * size_t(i) + x ], vi[x] );
+      }
+    };
+
     // ------------------------------------------------------------------ the accelerator of dpa4_compute
 
     struct D4Buffers
@@ -1270,7 +2026,12 @@ namespace exaStamp
       const DPA4Model* built_for = nullptr;
       CudaMMVector<double> arena, yn, wn, dn;
       CudaMMVector<D4Ctx> ctx;
+      CudaMMVector<double> arena2;
+      CudaMMVector<D4GCtx> gctx;
     };
+
+    // grows with 25% headroom: managed arrays are value-initialized on the host when they grow, then migrate to the device
+    template<class T> inline void grow_h( CudaMMVector<T>& v, size_t n ) { if( v.size() < n ) v.resize( n + n / 4 ); }
 
     template<class LaunchT>
     struct D4Accel : public DPA4Accel
@@ -1304,26 +2065,99 @@ namespace exaStamp
       {
         const D4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C, DW = size_t( v.D ) * v.Wd;
-        dpa3_gpu::grow( BB.Xp, n_nodes * DW ); dpa3_gpu::grow( BB.Kn, n_nodes * v.Wd );
-        dpa3_gpu::grow( S.yn, n_nodes * DC ); dpa3_gpu::grow( S.wn, n_nodes * ( v.C + 1 ) ); dpa3_gpu::grow( S.dn, n_nodes * std::max( DC, size_t( v.Wd ) ) );
+        grow_h( BB.Xp, n_nodes * DW ); grow_h( BB.Kn, n_nodes * v.Wd );
+        grow_h( S.yn, n_nodes * DC ); grow_h( S.wn, n_nodes * ( v.C + 1 ) ); grow_h( S.dn, n_nodes * std::max( DC, size_t( v.Wd ) ) );
         pec.flat( n_nodes, NodePrepFunctor{ v, b, BB.X[b].data(), BB.Xp.data(), BB.Kn.data(), S.yn.data(), S.wn.data() }, "dpa4_node_prep" );
+      }
+
+      // scratch layouts for the most kept neighbors, chunks of atoms within dpa3_scratch_gb
+      Lay2 lay2;
+      std::vector<int> cuts2;
+      static void make_cuts( size_t stride, int inum, double gb, std::vector<int>& cu, CudaMMVector<double>& arena )
+      {
+        const size_t per = std::max( size_t(1), size_t( gb * 1e9 / 8.0 ) / stride );
+        cu.clear();
+        for(size_t q = 0; q < size_t(inum); q += per) cu.push_back( int(q) );
+        cu.push_back( inum );
+        grow_h( arena, std::min( per, size_t( std::max( inum, 1 ) ) ) * stride + 1 );
+      }
+      void setup( DPA4Buffers& BB, int inum )
+      {
+        int nmax = 0, nlm = 0;
+        for(int q = 0; q < inum; q++) nmax = std::max( nmax, BB.ecount[ BB.c.flat.ilist[q] ] );
+        for(const auto& P : M.blocks) nlm = std::max( nlm, int( P.foc[0].lin0.size() ) );
+        lay = make_layout( S.model.v, nlm, nmax );
+        make_cuts( lay.stride, inum, scratch_gb, cuts, S.arena );
+        lay2 = make_layout2( S.model.v, S.model.g, nmax );
+        make_cuts( lay2.stride, inum, scratch_gb, cuts2, S.arena2 );
+      }
+      const D4GCtx* gctx( DPA4Buffers& BB, size_t n_nodes )
+      {
+        const D4View& v = S.model.v;
+        const size_t DC = size_t( v.D ) * v.C;
+        const int NB = int( M.blocks.size() );
+        if( S.gctx.empty() ) S.gctx.resize( 1 );
+        D4GCtx& c = S.gctx[0];
+        c.v = v; c.g = S.model.g; c.y = lay2; c.arena = S.arena2.data();
+        c.ilist = BB.c.flat.ilist.data(); c.type = BB.c.flat.type.data(); c.nbh = BB.c.flat.nbh.data(); c.ecount = BB.ecount.data();
+        c.offset = BB.c.flat.offset.data(); c.rij = BB.c.flat.rij.data();
+        c.rr = BB.rr.data(); c.envv = BB.envv.data(); c.rbf = BB.rbf.data(); c.Dq = BB.Dq.data(); c.rf = BB.rf.data(); c.gie = BB.gie.data();
+        c.seed = BB.seed.data(); c.isd = BB.isd.data(); c.deg = BB.deg.data();
+        c.X0 = BB.X[0].data(); c.XN = BB.X[NB].data(); c.GN = BB.G[NB].data(); c.G0 = BB.G[0].data(); c.eatom = BB.eatom.data();
+        c.GD = BB.GD.data(); c.Grf = BB.Grf.data(); c.Genv = BB.Genv.data(); c.Grbf = BB.Grbf.data(); c.Gv = BB.Gv.data();
+        c.f = BB.f.data(); c.vatom = BB.vatom.data();
+        (void) DC; (void) n_nodes;
+        return S.gctx.data();
+      }
+      void zero( CudaMMVector<double>& a, size_t n ) { grow_h( a, n + 1 ); pec.flat( n, dpa3_gpu::ZeroFunctor{ a.data() }, "dpa4_zero" ); }
+
+      bool init_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      {
+        const D4View& v = S.model.v;
+        const D4Geo& g = S.model.g;
+        const size_t DC = size_t( v.D ) * v.C, nb = size_t( BB.c.flat.offset[n_nodes] ), LC = size_t( v.L ) * v.C;
+        const int NB = int( M.blocks.size() );
+        setup( BB, inum );
+        grow_h( BB.rr, nb + 1 ); grow_h( BB.envv, nb + 1 ); grow_h( BB.rbf, nb * g.nrad + 1 ); grow_h( BB.Dq, nb * v.nDq + 1 );
+        grow_h( BB.rf, nb * LC + 1 );
+        zero( BB.GD, nb * v.nDq ); zero( BB.Grf, nb * LC ); zero( BB.Genv, nb ); zero( BB.Grbf, nb * g.nrad ); zero( BB.Gv, 3 * nb );
+        grow_h( BB.isd, n_nodes + 1 ); grow_h( BB.deg, n_nodes + 1 );
+        grow_h( BB.seed, n_nodes * size_t( g.Em ) * 4 + 1 ); grow_h( BB.gie, n_nodes * DC + 1 );
+        if( int( BB.X.size() ) < NB + 1 ) BB.X.resize( NB + 1 );
+        if( int( BB.G.size() ) < NB + 1 ) BB.G.resize( NB + 1 );
+        for(auto& x : BB.X) grow_h( x, n_nodes * DC + 1 );
+        zero( BB.X[0], n_nodes * DC );
+        const D4GCtx* c = gctx( BB, n_nodes );
+        for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), InitFunctor{ c, cuts2[k] }, "dpa4_init" );
+        return true;
+      }
+
+      bool readout_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      {
+        const D4View& v = S.model.v;
+        const size_t DC = size_t( v.D ) * v.C;
+        const int NB = int( M.blocks.size() );
+        zero( BB.eatom, n_nodes );
+        zero( BB.G[NB], n_nodes * DC );
+        const D4GCtx* c = gctx( BB, n_nodes );
+        for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ReadoutFunctor{ c, cuts2[k] }, "dpa4_readout" );
+        (void) inum;
+        return true;
+      }
+
+      bool chain_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      {
+        zero( BB.f, 3 * n_nodes );
+        zero( BB.vatom, 9 * n_nodes );
+        const D4GCtx* c = gctx( BB, n_nodes );
+        for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ChainFunctor{ c, cuts2[k] }, "dpa4_chain" );
+        pec.flat( size_t(inum), ForcesFunctor{ c }, "dpa4_forces" );
+        return true;
       }
 
       void forward_block( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) override final
       {
-        if( b == 0 )
-        {
-          // scratch layout for the most kept neighbors, chunks of atoms within dpa3_scratch_gb
-          int nmax = 0, nlm = 0;
-          for(int q = 0; q < inum; q++) nmax = std::max( nmax, BB.ecount[ BB.c.flat.ilist[q] ] );
-          for(const auto& P : M.blocks) nlm = std::max( nlm, int( P.foc[0].lin0.size() ) );
-          lay = make_layout( S.model.v, nlm, nmax );
-          const size_t per = std::max( size_t(1), size_t( scratch_gb * 1e9 / 8.0 ) / lay.stride );
-          cuts.clear();
-          for(size_t q = 0; q < size_t(inum); q += per) cuts.push_back( int(q) );
-          cuts.push_back( inum );
-          dpa3_gpu::grow( S.arena, std::min( per, size_t( std::max( inum, 1 ) ) ) * lay.stride );
-        }
+        (void) inum;
         node_prep( b, BB, n_nodes );
         const D4Ctx* c = ctx( BB );
         for(size_t k = 0; k + 1 < cuts.size(); k++)
@@ -1337,7 +2171,7 @@ namespace exaStamp
         const D4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C, DW = size_t( v.D ) * v.Wd;
         node_prep( b, BB, n_nodes );
-        dpa3_gpu::grow( BB.GXp, n_nodes * DW ); dpa3_gpu::grow( BB.GKn, n_nodes * v.Wd ); dpa3_gpu::grow( BB.dX1, n_nodes * DC );
+        grow_h( BB.GXp, n_nodes * DW ); grow_h( BB.GKn, n_nodes * v.Wd ); grow_h( BB.dX1, n_nodes * DC );
         pec.flat( n_nodes * DW, dpa3_gpu::ZeroFunctor{ BB.GXp.data() }, "dpa4_zero" );
         pec.flat( n_nodes * v.Wd, dpa3_gpu::ZeroFunctor{ BB.GKn.data() }, "dpa4_zero" );
         const D4Ctx* c = ctx( BB );
@@ -1352,7 +2186,7 @@ namespace exaStamp
       {
         const D4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
-        dpa3_gpu::grow( BB.G[b], n_nodes * DC );
+        grow_h( BB.G[b], n_nodes * DC );
         pec.flat( n_nodes * DC, dpa3_gpu::ZeroFunctor{ BB.G[b].data() }, "dpa4_zero" );
         pec.flat( size_t(inum), InputFunctor{ v, b, BB.c.flat.ilist.data(), BB.X[b].data(), BB.GXp.data(), BB.dX1.data(), BB.G[b].data(),
                                               S.yn.data(), S.wn.data(), S.dn.data() }, "dpa4_input" );
@@ -1370,5 +2204,9 @@ namespace onika
     template<> struct ParallelForFunctorTraits< exaStamp::dpa4_gpu::NodePrepFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::dpa4_gpu::FoldFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::dpa4_gpu::InputFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::dpa4_gpu::InitFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::dpa4_gpu::ReadoutFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::dpa4_gpu::ChainFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct ParallelForFunctorTraits< exaStamp::dpa4_gpu::ForcesFunctor > { static inline constexpr bool CudaCompatible = true; };
   }
 }

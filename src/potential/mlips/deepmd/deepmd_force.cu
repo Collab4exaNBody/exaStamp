@@ -38,6 +38,7 @@ under the License.
 #include "deepmd_dpa2_gpu.h"
 #include "deepmd_atten_gpu.h"
 #include "deepmd_dpa4_gpu.h"
+#include "deepmd_desc_gpu.h"
 
 namespace exaStamp
 {
@@ -63,6 +64,10 @@ namespace exaStamp
     std::unique_ptr<atten_gpu::ABuffers> m_atten_gpu;
     std::unique_ptr<dpa4_gpu::D4Buffers> m_dpa4_gpu;
     bool m_dpa4_host_warned = false;
+    std::unique_ptr<desc_gpu::HBuffers> m_hybrid_gpu;
+    std::unique_ptr<desc_gpu::AttenPart> m_dpa2_rep;      // DPA2 repinit on the GPU (passes A / C)
+    const DPA2Model* m_dpa2_rep_for = nullptr;
+    bool m_dpa2_rep_ok = false;
     bool m_dpa3_host_warned = false;
 
     static constexpr bool UseWeights   = false;
@@ -201,7 +206,27 @@ Per-atom energy : the atomic energy of the model.
         op.poff = grid->cell_particle_offset_data();
         op.D0 = D0;
         const double rc0 = std::max( M.rep->rcut, M.three ? M.three->rcut : 0.0 );
-        compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, op, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
+        // GPU passes A / C: repinit (se_atten) on the flat bonds, three-body descriptor as a cell-pair pass
+        auto pair_pass = [&]( const desc_gpu::RowsOp& rop )
+        {
+          compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, rop, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
+        };
+        if( gpu && m_dpa2_rep_for != &M )
+        {
+          m_dpa2_rep_for = &M;
+          m_dpa2_rep = std::make_unique<desc_gpu::AttenPart>();
+          m_dpa2_rep_ok = m_dpa2_rep->view( *M.rep, conv_energy ) && m_dpa2_rep->dim == M.dim_rep;
+          if( !m_dpa2_rep_ok ) lout << "deepmd_force: DPA2 repinit shape not supported on the GPU, passes A / C run on the host" << std::endl;
+        }
+        const bool gpu_ac = gpu && m_dpa2_rep_ok;
+        const size_t* cpoff = grid->cell_particle_offset_data();
+        if( gpu_ac )
+        {
+          m_dpa2_rep->prepare( *grid, *chunk_neighbors, *domain, *M.rep, *dpa3_scratch_gb, pec );
+          m_dpa2_rep->forward_rows( D0, M.dim0, 0, pec );
+          if( M.three ) pair_pass( desc_gpu::RowsOp{ op.three, cpoff, D0, nullptr, M.dim0, M.dim_rep, M.dim_3b, 0 } );
+        }
+        else compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, op, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
         TW.mark(0);
         const GhostCommunicationScheme* gs = ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr;
         bool on_gpu = false;
@@ -218,6 +243,18 @@ Per-atom energy : the atomic energy of the model.
         }
         if( !on_gpu ) dpa2_compute( *grid, *chunk_neighbors, *domain, M, DeepmdModelView( c, conv_energy ), gs, *mpi, BB );
         TW = DPA2Timer();
+        if( gpu_ac && on_gpu )
+        {
+          static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
+          const double* dD0 = m_dpa2_gpu->dD0.data();
+          atten_gpu::ABuffers& RB = m_dpa2_rep->B;     // f, vatom, eatom zeroed by prepare; eatom stays zero
+          m_dpa2_rep->backward_rows( dD0, M.dim0, 0, RB.f.data(), RB.vatom.data(), pec );
+          pec.flat( grid->number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid->cells(), cpoff,
+                    RB.f.data(), RB.eatom.data(), RB.vatom.data(), conv_energy }, "dpa2_rep_scatter" );
+          if( M.three ) pair_pass( desc_gpu::RowsOp{ op.three, cpoff, nullptr, dD0, M.dim0, M.dim_rep, M.dim_3b, 1 } );
+          TW.mark(5);
+          return;
+        }
         op.backward = true;
         op.dD0 = on_gpu ? m_dpa2_gpu->dD0.data() : BB.dD0.data();
         compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, op, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
@@ -226,6 +263,16 @@ Per-atom energy : the atomic energy of the model.
       }
       if( c.descriptor == DP_HYBRID )
       {
+        const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
+        if( onika::parallel::functor_gpu_support_v< atten_gpu::ForwardFunctor > && pec.gpu() )
+        {
+          if( m_hybrid_gpu == nullptr ) m_hybrid_gpu = std::make_unique<desc_gpu::HBuffers>();
+          auto pair_pass = [&]( const desc_gpu::RowsOp& rop )
+          {
+            compute_cell_particle_pairs2( *grid, deepmd_ctx->rcut, *ghost, optional, force_buf, rop, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
+          };
+          if( desc_gpu::hybrid_gpu_compute( *grid, *chunk_neighbors, *domain, c, *m_hybrid_gpu, *dpa3_scratch_gb, pair_pass, pec ) ) return;
+        }
         std::vector<DeepmdForceOp> fops;
         std::vector<DeepmdAttenOp> aops;
         std::vector<int> kind, idx, dim;

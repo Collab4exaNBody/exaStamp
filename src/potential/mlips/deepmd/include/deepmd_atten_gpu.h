@@ -661,22 +661,30 @@ namespace exaStamp
       return true;
     }
 
-    template<class GridT, class LaunchT>
-    inline void atten_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                   const DeepmdContext& c, const AView& v, const std::vector<int>& species_type,
-                                   ABuffers& B, double scratch_gb, const LaunchT& pec )
+    // gathered bonds, edges and chunks of one se_atten evaluation
+    struct APrep
     {
-      using namespace exanb;
-      static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
-      static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
-      const DeepmdModelView& m = v.base.m;
-
       mlip_utils::BondsView bv;
+      AEdges g;
+      AScratch sc;
+      std::vector<int> cuts;
+      int inum = 0, mQ = 0;
+      size_t n_nodes = 0;
+    };
+
+    // bonds, nnei nearest neighbours, geometry, zeroed outputs (f, eatom, vatom), chunks of atoms whose scratch (plus extra_ka
+    // values per atom) fits scratch_gb
+    template<class GridT, class LaunchT>
+    inline void atten_gpu_prepare( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
+                                   const DeepmdContext& c, const AView& v, const std::vector<int>& species_type,
+                                   ABuffers& B, double scratch_gb, int extra_ka, const LaunchT& pec, APrep& P )
+    {
       mlip_utils::OutputsView out;
-      mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, species_type, c.ntypes, c.rcut, false, B.flat, bv, out, pec );
+      mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, species_type, c.ntypes, c.rcut, false, B.flat, P.bv, out, pec );
+      const mlip_utils::BondsView& bv = P.bv;
       const int inum = bv.inum;
       const size_t n_nodes = bv.n_nodes;
-      const size_t* cpoff = grid.cell_particle_offset_data();
+      P.inum = inum; P.n_nodes = n_nodes;
 
       // ---- edges (DPA3's count kernel: nnei nearest within rcut, no angle edges), pairs
       dpa3_gpu::D3View cv;
@@ -690,16 +698,51 @@ namespace exaStamp
       grow( B.ej, E + 1 ); grow( B.tj, E + 1 );
       grow( B.d, 3*size_t(E) + 1 ); grow( B.rh, 4*size_t(E) + 1 ); grow( B.u, 3*size_t(E) + 1 );
       for(auto* x : { &B.vn, &B.r, &B.w, &B.dw, &B.q }) grow( *x, size_t(E) + 1 );
-      const AEdges g{ bv.ilist, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
-                      B.vn.data(), B.r.data(), B.w.data(), B.dw.data(), B.q.data() };
-      pec.block( inum, GeometryFunctor{ v, bv, g }, "atten_geometry" );
+      P.g = AEdges{ bv.ilist, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
+                    B.vn.data(), B.r.data(), B.w.data(), B.dw.data(), B.q.data() };
+      pec.block( inum, GeometryFunctor{ v, bv, P.g }, "atten_geometry" );
 
-      // ---- outputs, fitting sizes
-      grow( B.DESC, n_nodes * v.nd ); grow( B.DDESC, n_nodes * v.nd );
-      grow( B.f, 3 * n_nodes ); grow( B.eatom, n_nodes ); grow( B.vatom, 9 * n_nodes );
+      // ---- outputs
+      grow( B.DESC, n_nodes * v.nd + 1 ); grow( B.DDESC, n_nodes * v.nd + 1 );
+      grow( B.f, 3 * n_nodes + 1 ); grow( B.eatom, n_nodes + 1 ); grow( B.vatom, 9 * n_nodes + 1 );
       pec.flat( 3 * n_nodes, dpa3_gpu::ZeroFunctor{ B.f.data() }, "atten_zero" );
       pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.vatom.data() }, "atten_zero" );
       pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.eatom.data() }, "atten_zero" );
+
+      // ---- chunks
+      scratch_sizes( v, P.sc.ke, P.sc.kp, P.sc.ka );
+      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), inum, P.sc.ke, P.sc.kp, P.sc.ka + extra_ka, scratch_gb * 1e9 / 8.0, P.cuts );
+      int64_t mE = 0, mP = 0; int mQ = 0;
+      for(size_t k=0;k+1<P.cuts.size();k++)
+      {
+        mE = std::max( mE, B.eoff[P.cuts[k+1]] - B.eoff[P.cuts[k]] );
+        mP = std::max( mP, B.poff[P.cuts[k+1]] - B.poff[P.cuts[k]] );
+        mQ = std::max( mQ, P.cuts[k+1] - P.cuts[k] );
+      }
+      P.mQ = mQ;
+      grow( B.XE, size_t( mE ) * P.sc.ke + 1 ); grow( B.XP, size_t( mP ) * P.sc.kp + 1 ); grow( B.XA, size_t( mQ ) * P.sc.ka + 1 );
+      P.sc.XE = B.XE.data(); P.sc.XP = B.XP.data(); P.sc.XA = B.XA.data();
+    }
+
+    // chunk k of the atoms: sets the scratch origin, returns its number of atoms
+    inline size_t set_chunk( APrep& P, const ABuffers& B, size_t k )
+    {
+      P.sc.q0 = P.cuts[k]; P.sc.e0 = B.eoff[P.cuts[k]]; P.sc.p0 = B.poff[P.cuts[k]];
+      return size_t( P.cuts[k+1] - P.cuts[k] );
+    }
+
+    template<class GridT, class LaunchT>
+    inline void atten_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
+                                   const DeepmdContext& c, const AView& v, const std::vector<int>& species_type,
+                                   ABuffers& B, double scratch_gb, const LaunchT& pec )
+    {
+      using namespace exanb;
+      static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
+      static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
+      const DeepmdModelView& m = v.base.m;
+      const size_t* cpoff = grid.cell_particle_offset_data();
+
+      // fitting sizes
       int wmax = 1, nlmax = 1;
       const int nfit = m.fitting_mixed_types ? 1 : c.ntypes;
       for(int t=0;t<nfit;t++)
@@ -713,29 +756,18 @@ namespace exaStamp
       const int gw = std::max( wmax, din );
       const int kx = gw + 2 * nlmax * wmax + 3 * gw;
 
+      APrep P;
+      atten_gpu_prepare( grid, chunk_neighbors, domain, c, v, species_type, B, scratch_gb, kx, pec, P );
+      grow( B.FX, size_t( P.mQ ) * kx + 1 );
+
       // ---- per chunk of atoms: forward, fitting, backward
-      AScratch sc;
-      scratch_sizes( v, sc.ke, sc.kp, sc.ka );
-      std::vector<int> cuts;
-      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), inum, sc.ke, sc.kp, sc.ka + kx, scratch_gb * 1e9 / 8.0, cuts );
-      int64_t mE = 0, mP = 0; int mQ = 0;
-      for(size_t k=0;k+1<cuts.size();k++)
+      for(size_t k=0;k+1<P.cuts.size();k++)
       {
-        mE = std::max( mE, B.eoff[cuts[k+1]] - B.eoff[cuts[k]] );
-        mP = std::max( mP, B.poff[cuts[k+1]] - B.poff[cuts[k]] );
-        mQ = std::max( mQ, cuts[k+1] - cuts[k] );
-      }
-      grow( B.XE, size_t( mE ) * sc.ke + 1 ); grow( B.XP, size_t( mP ) * sc.kp + 1 ); grow( B.XA, size_t( mQ ) * sc.ka + 1 );
-      grow( B.FX, size_t( mQ ) * kx + 1 );
-      sc.XE = B.XE.data(); sc.XP = B.XP.data(); sc.XA = B.XA.data();
-      for(size_t k=0;k+1<cuts.size();k++)
-      {
-        sc.q0 = cuts[k]; sc.e0 = B.eoff[cuts[k]]; sc.p0 = B.poff[cuts[k]];
-        const size_t nq = cuts[k+1] - cuts[k];
-        pec.block( nq, ForwardFunctor{ v, g, sc, B.DESC.data() }, "atten_forward" );
-        pec.block( nq, dpa3_gpu::FitFunctor{ m, v.nd, v.a.tebd_dim, concat, v.a.tebd, bv.ilist + sc.q0, bv.type, B.DESC.data(), B.DDESC.data(),
+        const size_t nq = set_chunk( P, B, k );
+        pec.block( nq, ForwardFunctor{ v, P.g, P.sc, B.DESC.data() }, "atten_forward" );
+        pec.block( nq, dpa3_gpu::FitFunctor{ m, v.nd, v.a.tebd_dim, concat, v.a.tebd, P.bv.ilist + P.sc.q0, P.bv.type, B.DESC.data(), B.DDESC.data(),
                                              B.eatom.data(), B.FX.data(), kx, wmax, gw }, "atten_fit" );
-        pec.block( nq, BackwardFunctor{ v, g, sc, B.DDESC.data(), B.f.data(), B.vatom.data() }, "atten_backward" );
+        pec.block( nq, BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), B.f.data(), B.vatom.data() }, "atten_backward" );
       }
       pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), cpoff, B.f.data(),
                 B.eatom.data(), B.vatom.data(), conv_energy }, "atten_scatter" );
