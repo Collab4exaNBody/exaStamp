@@ -36,6 +36,7 @@ under the License.
 #include "deepmd_model.h"
 #include "deepmd_dpa3_gpu.h"
 #include "deepmd_dpa2_gpu.h"
+#include "deepmd_atten_gpu.h"
 
 namespace exaStamp
 {
@@ -53,11 +54,12 @@ namespace exaStamp
     ADD_SLOT( MPI_Comm                  , mpi             , INPUT        , MPI_COMM_WORLD );
     ADD_SLOT( GhostCommunicationScheme  , ghost_comm_scheme , INPUT      , OPTIONAL , DocString{"ghost scheme of the last ghost update (DPA3 / DPA2: node features exchanged between layers)"} );
     ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute). On GPU (DPA3, and the DPA2 g2 features) the store is required: past this size the model runs on the host"} );
-    ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 / DPA2 on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
+    ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 / DPA2 / se_atten on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
 
     std::unique_ptr<dpa3_gpu::D3Buffers> m_dpa3_gpu;
     std::unique_ptr<dpa2_gpu::D2Buffers> m_dpa2_gpu;
     bool m_dpa2_host_warned = false;
+    std::unique_ptr<atten_gpu::ABuffers> m_atten_gpu;
     bool m_dpa3_host_warned = false;
 
     static constexpr bool UseWeights   = false;
@@ -225,6 +227,16 @@ Per-atom energy : the atomic energy of the model.
       }
       if( c.descriptor == DP_SE_ATTEN )
       {
+        const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
+        atten_gpu::AView av;
+        if( onika::parallel::functor_gpu_support_v< atten_gpu::ForwardFunctor > && pec.gpu()
+            && atten_gpu::make_view( c, DeepmdModelView( c, conv_energy ), atten_view( c ), av ) )
+        {
+          if( m_atten_gpu == nullptr ) m_atten_gpu = std::make_unique<atten_gpu::ABuffers>();
+          const std::vector<int> sp( c.species_type.begin(), c.species_type.end() );
+          atten_gpu::atten_gpu_compute( *grid, *chunk_neighbors, *domain, c, av, sp, *m_atten_gpu, *dpa3_scratch_gb, pec );
+          return;
+        }
         DeepmdAttenOp atten_op{ force_op, atten_view(c) };
         compute_cell_particle_pairs2( *grid, deepmd_ctx->rcut, *ghost, optional, force_buf, atten_op, cp_fields,
                                       DefaultPositionFields{}, parallel_execution_context() );
