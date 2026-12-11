@@ -5,7 +5,7 @@ atom_modify     map array sort 0 0.0
 read_data       CH216.lmp
 replicate       2 2 2
 pair_style      rebo
-pair_coeff      * * CH.rebo H C
+pair_coeff      * * ../../../../potentials/CH.rebo H C
 compute         pe all pe/atom
 thermo_style    custom step pe press pxx pyy pzz pxy pxz pyz
 thermo_modify   format float %20.12f
