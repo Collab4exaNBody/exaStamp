@@ -625,7 +625,8 @@ namespace exaStamp
     struct FitFunctor
     {
       DeepmdModelView fit;
-      D3View v;
+      int nd, tdim, concat;  // descriptor width, type embedding width (concatenated to the input when concat)
+      const double* tebd;    // [type][tdim]
       const int* ilist;
       const int* type;
       const double* NNL;     // node features of the last layer
@@ -637,13 +638,13 @@ namespace exaStamp
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
         const int i = ilist[q], ti = type[i];
-        const int nd = v.nd, din = nd + ( v.concat ? nd : 0 );
+        const int din = nd + ( concat ? tdim : 0 );
         const DPNet& net = fit.fitting[ fit.fitting_mixed_types ? 0 : ti ];
         double* in = X + size_t(q) * kx;
         double* xz = in + gw;                         // layer l: x at xz + 2 l wmax, z at xz + (2 l + 1) wmax
         double* gb[3] = { xz + 2 * size_t( net.nlayers ) * wmax, nullptr, nullptr };
         gb[1] = gb[0] + gw; gb[2] = gb[1] + gw;
-        D3_FOR( c, din ) in[c] = c < nd ? NNL[ size_t(i) * nd + c ] : v.tebd[ size_t(ti) * nd + ( c - nd ) ];
+        D3_FOR( c, din ) in[c] = c < nd ? NNL[ size_t(i) * nd + c ] : tebd[ size_t(ti) * tdim + ( c - nd ) ];
         D3_SYNC();
         const double* x = in;
         for(int l=0;l<net.nlayers;l++)
@@ -1257,7 +1258,7 @@ namespace exaStamp
         const int gw = std::max( wmax, din );
         const int kx = gw + 2 * nlmax * wmax + 3 * gw;
         grow( B.FX, size_t(inum) * kx );
-        pec.block( inum, FitFunctor{ fit, v, bv.ilist, bv.type, B.N.data() + size_t(NL) * nrow, B.G.data() + size_t(NL) * nrow,
+        pec.block( inum, FitFunctor{ fit, nd, nd, v.concat, v.tebd, bv.ilist, bv.type, B.N.data() + size_t(NL) * nrow, B.G.data() + size_t(NL) * nrow,
                                      B.eatom.data(), B.FX.data(), kx, wmax, gw }, "dpa3_fit" );
       }
 

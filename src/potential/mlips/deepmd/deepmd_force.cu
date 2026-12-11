@@ -35,6 +35,7 @@ under the License.
 #include "deepmd_dpa4.h"
 #include "deepmd_model.h"
 #include "deepmd_dpa3_gpu.h"
+#include "deepmd_dpa2_gpu.h"
 
 namespace exaStamp
 {
@@ -51,10 +52,12 @@ namespace exaStamp
     ADD_SLOT( GridParticleLocks         , particle_locks  , INPUT        , OPTIONAL , DocString{"particle spin locks (unused, updates are atomic)"} );
     ADD_SLOT( MPI_Comm                  , mpi             , INPUT        , MPI_COMM_WORLD );
     ADD_SLOT( GhostCommunicationScheme  , ghost_comm_scheme , INPUT      , OPTIONAL , DocString{"ghost scheme of the last ghost update (DPA3 / DPA2: node features exchanged between layers)"} );
-    ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute). On GPU the store is required: past this size DPA3 runs on the host"} );
-    ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
+    ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute). On GPU (DPA3, and the DPA2 g2 features) the store is required: past this size the model runs on the host"} );
+    ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 / DPA2 on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
 
     std::unique_ptr<dpa3_gpu::D3Buffers> m_dpa3_gpu;
+    std::unique_ptr<dpa2_gpu::D2Buffers> m_dpa2_gpu;
+    bool m_dpa2_host_warned = false;
     bool m_dpa3_host_warned = false;
 
     static constexpr bool UseWeights   = false;
@@ -165,21 +168,39 @@ Per-atom energy : the atomic energy of the model.
         const size_t n_nodes = grid->number_of_particles();
         DPA2Timer TW;
         dpa2_prof().evals ++;
-        BB.D0.assign( n_nodes * M.dim0, 0.0 );
+        // GPU: repformers on the device, D0 / dE/dD0 in unified memory; passes A and C on the host
+        const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
+        const bool gpu = onika::parallel::functor_gpu_support_v< dpa2_gpu::ForwardFunctor > && pec.gpu();
+        if( gpu && m_dpa2_gpu == nullptr ) m_dpa2_gpu = std::make_unique<dpa2_gpu::D2Buffers>();
+        double* D0 = nullptr;
+        if( gpu ) { dpa2_gpu::grow( m_dpa2_gpu->D0, n_nodes * M.dim0 ); D0 = m_dpa2_gpu->D0.data(); std::fill( D0, D0 + n_nodes * M.dim0, 0.0 ); }
+        else { BB.D0.assign( n_nodes * M.dim0, 0.0 ); D0 = BB.D0.data(); }
         DPA2BlockOp op;
         op.rep = DeepmdAttenOp{ DeepmdForceOp{ DeepmdModelView( *M.rep, conv_energy ) }, atten_view( *M.rep ) };
         if( M.three ) { op.three = DeepmdForceOp{ DeepmdModelView( *M.three, conv_energy ) }; op.has_three = true; }
         op.dim_rep = M.dim_rep; op.dim_3b = M.dim_3b; op.dim0 = M.dim0;
         op.poff = grid->cell_particle_offset_data();
-        op.D0 = BB.D0.data();
+        op.D0 = D0;
         const double rc0 = std::max( M.rep->rcut, M.three ? M.three->rcut : 0.0 );
         compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, op, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
         TW.mark(0);
-        dpa2_compute( *grid, *chunk_neighbors, *domain, M, DeepmdModelView( c, conv_energy ),
-                      ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, BB );
+        const GhostCommunicationScheme* gs = ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr;
+        bool on_gpu = false;
+        if( gpu )
+        {
+          const std::vector<int> sp( c.species_type.begin(), c.species_type.end() );
+          on_gpu = dpa2_gpu::dpa2_gpu_compute( *grid, *chunk_neighbors, *domain, M, DeepmdModelView( c, conv_energy ), sp, gs, *mpi,
+                                               *m_dpa2_gpu, *dpa3_store_gb, *dpa3_scratch_gb, pec );
+          if( !on_gpu )
+          {
+            if( !m_dpa2_host_warned ) { lout << "deepmd_force: DPA2 g2 store larger than dpa3_store_gb, the repformers run on the host" << std::endl; m_dpa2_host_warned = true; }
+            BB.D0.assign( D0, D0 + n_nodes * M.dim0 );
+          }
+        }
+        if( !on_gpu ) dpa2_compute( *grid, *chunk_neighbors, *domain, M, DeepmdModelView( c, conv_energy ), gs, *mpi, BB );
         TW = DPA2Timer();
         op.backward = true;
-        op.dD0 = BB.dD0.data();
+        op.dD0 = on_gpu ? m_dpa2_gpu->dD0.data() : BB.dD0.data();
         compute_cell_particle_pairs2( *grid, rc0, *ghost, optional, force_buf, op, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
         TW.mark(5);
         return;
