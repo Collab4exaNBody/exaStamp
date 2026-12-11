@@ -1,0 +1,41 @@
+# REBO (rebo_force, reactive bond list) energy and forces at step 0 vs LAMMPS pair_style rebo (lammps/in.forces):
+#   CH216 x8 (1728 atoms), E = -4349.909296124697 eV. Compare: python3 -I compare_forces.py lammps/forces_lammps.dump forces_exastamp.xyz
+# Run from this directory.
+
+species:
+  - C: { z: 6, mass: 12.0107 Da, charge: 0.0 e- }
+  - H: { z: 1, mass: 1.00794 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - rebo_init:
+      parameters:
+        potential_file: "CH.rebo"
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - rebo_force: { print_energy: true }
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - write_xyz: { filename: forces_exastamp.xyz, fields: [ id, type, force, ep ], units: { force: eV/ang, ep: eV } }
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 5.2 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: ch1728.xyz
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  rcut_inc: 0.5 ang
+  dt: 1.0e-9 ps

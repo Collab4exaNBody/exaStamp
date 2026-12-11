@@ -1,0 +1,12 @@
+# pass 2 of insitu.msp: projection on the basis of pass 1, global and per cell (3x3x3 cells), VTK of the cells
+includes:
+  - insitu.msp
+
+perform_analysis:
+  - reaxff_bond_graph: { filename: graph_insitu.reaxc }
+  - resize_grid_cell_values
+  - nmf_project: { basis_file: out_insitu_nmf_basis_2comp.dat, per_cell: true, radius: 1, min_atoms: 10 }
+  - timestep_file: "nmf_cells_%09d"
+  - write_grid_vtk
+
+simulation_epilog: nop

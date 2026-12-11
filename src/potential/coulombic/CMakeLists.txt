@@ -41,3 +41,4 @@ elseif(ONIKA_BUILD_CUDA AND ONIKA_ENABLE_HIP)
 endif()
 onika_add_plugin(exaStampCoulombic ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_subdirectory(qeq)

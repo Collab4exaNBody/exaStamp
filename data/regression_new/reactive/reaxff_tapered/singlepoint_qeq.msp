@@ -1,0 +1,42 @@
+# Single point of an RDX configuration with QEq (charges from the force field, tight tolerance), for parity_plot.py
+# (patched by singlepoint.py: reaxff_init options, positions, output file).
+
+species:
+  - C: { z: 6, mass: 12.0000 Da, charge: 0.0 e- }
+  - H: { z: 1, mass: 1.0080 Da, charge: 0.0 e- }
+  - O: { z: 8, mass: 15.9990 Da, charge: 0.0 e- }
+  - N: { z: 7, mass: 14.0000 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: ../reaxff_rdx/lammps/ffield.reax }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - qeq_reaxff: { from_reaxff: true, swb: 10.0, tolerance: 1.0e-10, maxiter: 500 }
+  - reaxff_nonbonded
+  - reaxff_bonded
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - write_xyz: { filename: forces_exastamp.xyz, fields: [ id, type, force, ep ], units: { force: kcal/mol/ang, ep: kcal/mol } }
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: in.xyz
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  rcut_inc: 0.5 ang
+  dt: 1.0e-9 ps

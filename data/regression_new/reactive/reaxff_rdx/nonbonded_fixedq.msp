@@ -1,0 +1,41 @@
+# ReaxFF non-bonded terms with fixed charges, RDX x27 (567 atoms), against LAMMPS (lammps/in.nonbonded_fixedq):
+#   ew (vdW) = 25337.8076813, ep (Coulomb) = 692.458687636, eqeq (polarisation) = -2359.31673834 kcal/mol
+# Also checks the reactive bond list at the ReaxFF bond cutoff. Run from this directory.
+
+species:
+  - C: { z: 6, mass: 12.0000 Da, charge:  0.3 e- }
+  - H: { z: 1, mass: 1.0080 Da, charge:  0.1 e- }
+  - O: { z: 8, mass: 15.9990 Da, charge: -0.25 e- }
+  - N: { z: 7, mass: 14.0000 Da, charge: -0.1 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: lammps/ffield.reax }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - reactive_bond_list_check: { rcut: 5.0 ang, brute_force: true }
+  - reaxff_nonbonded: { print_energies: true }
+
+compute_force_epilog:
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: rdx27.xyz
+  - copy_charge_species_to_particle
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  rcut_inc: 0.5 ang
+  dt: 0.0001 ps

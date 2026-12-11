@@ -1,0 +1,59 @@
+# High-temperature decomposition of RDX x27 (567 atoms) in NVE: standard vs tapered ReaxFF (energy conservation).
+# QEq from the force field (tolerance 1e-8, so that the charge solver does not dominate the drift), velocities drawn at
+# 5000 K on the crystal (about 2500 K after equipartition), dt 0.1 fs, 20 ps. Outputs: thermodynamic_state.csv every
+# 100 steps, bond graph every 500 steps (+ NMF at the end), xyz snapshots every 2000 steps (parity plot set).
+# Standard: exaStamp rdx_decomposition.msp
+# Tapered:  exaStamp rdx_decomposition.msp --set-reaxff_init-tapered true   (or edit `tapered` below)
+
+species:
+  - C: { z: 6, mass: 12.0000 Da, charge: 0.0 e- }
+  - H: { z: 1, mass: 1.0080 Da, charge: 0.0 e- }
+  - O: { z: 8, mass: 15.9990 Da, charge: 0.0 e- }
+  - N: { z: 7, mass: 14.0000 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: ../reaxff_rdx/lammps/ffield.reax, tapered: false }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - qeq_reaxff: { from_reaxff: true, swb: 10.0, tolerance: 1.0e-8 }
+  - reaxff_nonbonded
+  - reaxff_bonded
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+perform_analysis:
+  - reaxff_bond_graph: { filename: graph_rdx.reaxc }
+
+simulation_epilog:
+  - nmf_concentrations: { ncomp: [ 2, 3, 4 ], prefix: rdx_ }
+
+write_snapshot:
+  - timestep_file: "snapshots/rdx_%09d.xyz"
+  - write_xyz: { fields: [ type ] }
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: ../reaxff_rdx/rdx27.xyz
+  - init_temperature_new: { T: 5000. K, deterministic_noise: true }
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 200000
+  dt: 0.1 fs
+  rcut_inc: 0.5 ang
+  simulation_analysis_frequency: 500
+  simulation_snapshot_frequency: 2000
+  simulation_thermostate_screen_frequency: 5000
+  simulation_thermostate_file_frequency: 100
+  simulation_load_balance_frequency: -1

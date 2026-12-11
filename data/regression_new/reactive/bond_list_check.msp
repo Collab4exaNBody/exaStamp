@@ -1,0 +1,40 @@
+# Reactive bond list check (src/potential/reactive/common): builds the CSR bond list (owned + ghost atoms) of a
+# hydrocarbon at 2 ang and at the full neighbour cutoff, checks reverse bonds and compares with an O(N^2) search.
+# No potential: forces stay zero. Run from data/regression_new/rebo (CH216.xyz), also with several MPI ranks.
+
+species:
+  - C: { z: 12, mass: 12.0107 Da, charge: 0.0 e- }
+  - H: { z: 1, mass: 1.00794 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - reactive_bond_list_check: { rcut: 2.0 ang, brute_force: true }
+  - reactive_bond_list_check: { rcut: 5.0 ang, brute_force: true }
+
+compute_force_epilog:
+  - update_force_from_ghost
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 10.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: CH216.xyz
+  - replicate_domain: [ 2, 2, 2 ]
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 1
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  rcut_max: 5.0 ang
+  rcut_inc: 0.5 ang
+  dt: 0.000125 ps
