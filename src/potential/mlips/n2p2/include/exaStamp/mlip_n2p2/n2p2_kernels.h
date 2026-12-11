@@ -19,13 +19,15 @@ under the License.
 
 // High-dimensional neural network potential (Behler-Parrinello, n2p2 model files), staged onika kernels on the flat
 // bonds of mlip-utils. Per chunk of central atoms:
-//   symfunc : symmetry functions G_s of the atom, one block per atom, a thread per function (bonds or bond pairs in
-//             order)
+//   symfunc : symmetry functions G_s of the atom, one block per atom: radial functions a thread per function, angular
+//             functions a thread per bond pair (j < k), summed into a block-shared array (each thread starts its walk
+//             over the functions at a different one, so concurrent atomic adds hit different addresses)
 //   network : scaling, element network forward pass, energy, backward pass -> dE/dG_s, a thread per atom
-//   forces  : dE_i / dr_ij = sum_s dE/dG_s dG_s / dr_ij, one block per atom, a thread per bond j; the angular terms of a
-//             pair of bonds (j, k) are differentiated with respect to r_ij by the thread of j and to r_ik by the thread
-//             of k, so no atomic within an atom
-// The host path runs the same functors one atom per OpenMP thread; the sums keep the same order on host and device.
+//   forces  : dE_i / dr_ij = sum_s dE/dG_s dG_s / dr_ij, one block per atom, a thread per bond j looping over the other
+//             bonds k, so no atomic within an atom
+// The angular functions of an element share few radial factors R(r) (cutoff, eta, rs or compact support) and angular
+// factors A(cos) (lambda, zeta or angular support): each pair evaluates them once ("keys") and a function is the product
+// w A(cos) R(r_ij) R(r_ik) [R(r_jk)]. The host path runs the same functors one atom per OpenMP thread.
 // Lengths in the units of the model (exaStamp lengths times cflength), energies converted back to eV at the end.
 
 #include <exaStamp/mlip_utils/mlip_flat_bonds.h>
@@ -44,6 +46,9 @@ namespace exaStamp
   namespace mlip_n2p2
   {
     static constexpr int kN2p2MaxLayers = 8;      // weight layers per element network
+    static constexpr int kN2p2MaxSf = 512;        // symmetry functions per element (block-shared sums)
+    static constexpr int kN2p2MaxKeys = 16;       // distinct radial / angular factors of the angular functions of an element
+    static constexpr int kN2p2BondCache = 1024;   // bonds x radial keys of one atom cached in block-shared memory (else recomputed)
 
     // cutoff function types (input.nn cutoff_type)
     enum N2p2Cutoff : int { CUT_HARD = 0, CUT_COS = 1, CUT_TANHU = 2, CUT_TANH = 3, CUT_EXP = 4, CUT_POLY1 = 5, CUT_POLY2 = 6, CUT_POLY3 = 7, CUT_POLY4 = 8 };
@@ -63,6 +68,21 @@ namespace exaStamp
       double rc = 0.0, eta = 0.0, rs = 0.0, zeta = 1.0, lambda = 1.0, alpha = 0.0;
       double rl = 0.0, al = 0.0, ar = 0.0;   // compact: low radius, angular support (radians)
       double sa = 1.0, sb = 0.0;
+      int rk = -1, ak = -1;       // angular functions: radial and angular factor keys (index within the element)
+    };
+
+    // radial factor R(r) of angular functions: exp(-eta (r - rs)^2) fc(r) (kind 0) or compact C(r; rl, rc) (kind 1)
+    struct N2p2RKey
+    {
+      int kind = 0, cut = 0, core = 0, asym = 0;
+      double alpha = 0.0, rc = 0.0, eta = 0.0, rs = 0.0, rl = 0.0;
+    };
+
+    // angular factor A(cos): 2^(1-zeta) (1 + lambda cos)^zeta (kind 0, izeta >= 0 integer zeta) or C(theta; al, ar)
+    struct N2p2AKey
+    {
+      int kind = 0, izeta = -1, core = 0;
+      double lambda = 1.0, zeta = 1.0, pnorm = 1.0, al = 0.0, ar = 0.0;
     };
 
     // network of one element: layer sizes (size[0] = number of symmetry functions, last = 1)
@@ -86,6 +106,12 @@ namespace exaStamp
       onika::memory::CudaMMVector<double> z;    // [ne] atomic numbers, neighbour weights of the weighted types
       onika::memory::CudaMMVector<N2p2Sf> sf;   // all elements, sorted
       onika::memory::CudaMMVector<int> sf0;     // [ne+1]
+      onika::memory::CudaMMVector<N2p2RKey> rkey;   // per element, from rk0[e]
+      onika::memory::CudaMMVector<int> rk0;         // [ne+1]
+      onika::memory::CudaMMVector<N2p2AKey> akey;   // per element, from ak0[e]
+      onika::memory::CudaMMVector<int> ak0;         // [ne+1]
+      onika::memory::CudaMMVector<int> narrow;      // [ne] element has narrow angular functions (r_jk factor)
+      onika::memory::CudaMMVector<int> pair_used;   // [ne][ne][ne] central, neighbour j, neighbour k: some angular function counts the pair
       onika::memory::CudaMMVector<N2p2Net> net; // [ne]
       onika::memory::CudaMMVector<double> w;    // weights and biases
     };
@@ -98,6 +124,12 @@ namespace exaStamp
       const double* z;
       const N2p2Sf* sf;
       const int* sf0;
+      const N2p2RKey* rkey;
+      const int* rk0;
+      const N2p2AKey* akey;
+      const int* ak0;
+      const int* narrow;
+      const int* pair_used;
       const N2p2Net* net;
       const double* w;
     };
@@ -105,7 +137,8 @@ namespace exaStamp
     inline N2p2View make_view( const N2p2Tables& T )
     {
       return N2p2View{ T.ne, T.nsf_max, T.nhid_max, T.normalize_nodes, T.rcut, T.len, T.e_scale,
-                       T.e0.data(), T.z.data(), T.sf.data(), T.sf0.data(), T.net.data(), T.w.data() };
+                       T.e0.data(), T.z.data(), T.sf.data(), T.sf0.data(),
+                       T.rkey.data(), T.rk0.data(), T.akey.data(), T.ak0.data(), T.narrow.data(), T.pair_used.data(), T.net.data(), T.w.data() };
     }
 
     struct N2p2Buffers
@@ -239,76 +272,64 @@ namespace exaStamp
         return true;
       }
 
-      // angular term of the bond pair (j, k) and its gradients with respect to r_ij and r_ik (if gj / gk). Geometry:
-      // dij, dik vectors, rij, rik lengths. False if the pair does not contribute.
-      ONIKA_HOST_DEVICE_FUNC inline bool angular_term( const N2p2Sf& f, const double* dij, double rij, const double* dik, double rik,
-                                                       double& v, double* gj, double* gk )
+      // radial factor and its r derivative, 0 outside the support
+      ONIKA_HOST_DEVICE_FUNC inline void rkey_fdf( const N2p2RKey& k, double r, double& R, double& dR )
       {
-        if( rij >= f.rc || rik >= f.rc ) return false;
-        const bool narrow = is_narrow( f.type );
-        double djk[3] = { dik[0] - dij[0], dik[1] - dij[1], dik[2] - dij[2] };
-        double rjk = 0.0;
-        if( narrow )
+        R = 0.0; dR = 0.0;
+        if( k.kind == 0 )
         {
-          rjk = sqrt( djk[0]*djk[0] + djk[1]*djk[1] + djk[2]*djk[2] );
-          if( rjk >= f.rc ) return false;
-        }
-        const double cs = ( dij[0]*dik[0] + dij[1]*dik[1] + dij[2]*dik[2] ) / ( rij * rik );
-        // pieces: v = A(cos) * Rij * Rik * Rjk, with d/d r_ij and d/d r_ik of each
-        double A, dA, Rj, dRj, Rk, dRk, Rjk = 1.0, dRjk = 0.0;
-        if( is_exp( f.type ) )
-        {
-          const double P = 1.0 + f.lambda * cs;
-          if( P <= 0.0 ) return false;
-          const double pz = pow( P, f.zeta );
-          A = pow( 2.0, 1.0 - f.zeta ) * pz;
-          dA = A * f.zeta * f.lambda / P;
+          if( r >= k.rc ) return;
           double fc, dfc;
-          const double xj = rij - f.rs, xk = rik - f.rs;
-          cutoff_fdf( f.cut, f.alpha, f.rc, rij, fc, dfc );
-          const double ej = exp( -f.eta * xj * xj );
-          Rj = ej * fc; dRj = ej * ( dfc - 2.0 * f.eta * xj * fc );
-          cutoff_fdf( f.cut, f.alpha, f.rc, rik, fc, dfc );
-          const double ek = exp( -f.eta * xk * xk );
-          Rk = ek * fc; dRk = ek * ( dfc - 2.0 * f.eta * xk * fc );
-          if( narrow )
-          {
-            const double xjk = rjk - f.rs;
-            cutoff_fdf( f.cut, f.alpha, f.rc, rjk, fc, dfc );
-            const double ejk = exp( -f.eta * xjk * xjk );
-            Rjk = ejk * fc; dRjk = ejk * ( dfc - 2.0 * f.eta * xjk * fc );
-          }
+          cutoff_fdf( k.cut, k.alpha, k.rc, r, fc, dfc );
+          const double x = r - k.rs;
+          const double e = exp( -k.eta * x * x );
+          R = e * fc;
+          dR = e * ( dfc - 2.0 * k.eta * x * fc );
+          return;
         }
-        else
-        {
-          if( rij <= f.rl || rik <= f.rl ) return false;
-          if( narrow && rjk <= f.rl ) return false;
-          if( cs <= -1.0 || cs >= 1.0 ) return false;
-          const double th = acos( cs );
-          if( th < f.al || th > f.ar ) return false;
-          double dth;
-          compact_fdf( f.core, false, f.al, f.ar, th, A, dth );
-          dA = -dth / sqrt( 1.0 - cs * cs );
-          compact_fdf( f.core, f.asym != 0, f.rl, f.rc, rij, Rj, dRj );
-          compact_fdf( f.core, f.asym != 0, f.rl, f.rc, rik, Rk, dRk );
-          if( narrow ) compact_fdf( f.core, f.asym != 0, f.rl, f.rc, rjk, Rjk, dRjk );
-        }
-        const double R = Rj * Rk * Rjk;
-        v = A * R;
-        // d cos / d r_ij = (u_ik - cos u_ij) / rij ; d r_jk / d r_ij = -u_jk ; d r_jk / d r_ik = u_jk
-        const double cA = dA * R;
-        const double cj = A * dRj * Rk * Rjk, ck = A * Rj * dRk * Rjk;
-        const double cjk = narrow ? A * Rj * Rk * dRjk / rjk : 0.0;
-        for(int c=0;c<3;c++)
-        {
-          const double uj = dij[c] / rij, uk = dik[c] / rik;
-          if( gj != nullptr ) gj[c] = cA * ( uk - cs * uj ) / rij + cj * uj - cjk * djk[c];
-          if( gk != nullptr ) gk[c] = cA * ( uj - cs * uk ) / rik + ck * uk + cjk * djk[c];
-        }
-        return true;
+        if( r <= k.rl || r >= k.rc ) return;
+        compact_fdf( k.core, k.asym != 0, k.rl, k.rc, r, R, dR );
       }
 
-      // symmetry functions of central atom a. host: one thread does every function; device: a thread per function.
+      ONIKA_HOST_DEVICE_FUNC inline double ipow( double x, int n )
+      {
+        double r = 1.0;
+        while( n > 0 ) { if( n & 1 ) r *= x; x *= x; n >>= 1; }
+        return r;
+      }
+
+      // angular factor and its derivative with respect to cos(theta), 0 outside the support
+      ONIKA_HOST_DEVICE_FUNC inline void akey_fdf( const N2p2AKey& k, double cs, double& A, double& dA )
+      {
+        A = 0.0; dA = 0.0;
+        if( k.kind == 0 )
+        {
+          const double P = 1.0 + k.lambda * cs;
+          if( P <= 0.0 ) return;
+          A = k.pnorm * ( k.izeta >= 0 ? ipow( P, k.izeta ) : pow( P, k.zeta ) );
+          dA = A * k.zeta * k.lambda / P;
+          return;
+        }
+        if( cs <= -1.0 || cs >= 1.0 ) return;
+        const double th = acos( cs );
+        if( th < k.al || th > k.ar ) return;
+        double dth;
+        compact_fdf( k.core, false, k.al, k.ar, th, A, dth );
+        dA = -dth / sqrt( 1.0 - cs * cs );
+      }
+
+      // pair (j, k), j < k, of flat index p in 0 .. nb (nb - 1) / 2
+      ONIKA_HOST_DEVICE_FUNC inline void pair_of( int64_t p, int& j, int& k )
+      {
+        int64_t kk = int64_t( ( 1.0 + sqrt( 1.0 + 8.0 * double(p) ) ) * 0.5 );
+        while( kk * ( kk - 1 ) / 2 > p ) --kk;
+        while( ( kk + 1 ) * kk / 2 <= p ) ++kk;
+        k = int( kk );
+        j = int( p - kk * ( kk - 1 ) / 2 );
+      }
+
+      // symmetry functions of central atom a. host: one thread does all; device: radial functions a thread per
+      // function, angular functions a thread per bond pair, summed in block-shared memory
       template<bool host>
       struct SymFuncFunctor
       {
@@ -321,37 +342,94 @@ namespace exaStamp
           const int Bs = host ? 1 : ONIKA_CU_BLOCK_SIZE, tid = host ? 0 : ONIKA_CU_THREAD_IDX;
           const int i = ch.order[ch.c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
+          const int nb = int( b1 - b0 );
           const double rc2 = t.rcut * t.rcut;
           double* G = ch.G + a * size_t(t.nsf_max);
-          const int s0 = t.sf0[ti], s1 = t.sf0[ti+1];
-          for(int s=s0+tid;s<s1;s+=Bs)
+          const int s0 = t.sf0[ti], ns = t.sf0[ti+1] - s0;
+          const N2p2Sf* sf = t.sf + s0;
+          ONIKA_CU_BLOCK_SHARED double Gs_shared[ kN2p2MaxSf ];
+          double* Gs = host ? G : Gs_shared;
+          for(int s=tid;s<ns;s+=Bs)
           {
-            const N2p2Sf& f = t.sf[s];
+            const N2p2Sf& f = sf[s];
             double g = 0.0;
-            double dj[3], dk[3], rj, rk;
-            for(int64_t bj=b0;bj<b1;bj++)
+            if( is_radial( f.type ) )
             {
-              if( !bond_ok( bv, bj, t.len, rc2, dj, rj ) ) continue;
-              const int ej = bv.type[ bv.j[bj] ];
-              if( is_radial( f.type ) )
+              double dj[3], rj;
+              for(int64_t bj=b0;bj<b1;bj++)
               {
-                const double wj = radial_weight( f, t.z, ej );
+                if( !bond_ok( bv, bj, t.len, rc2, dj, rj ) ) continue;
+                const double wj = radial_weight( f, t.z, bv.type[ bv.j[bj] ] );
                 double v, dv;
                 if( wj != 0.0 && radial_term( f, rj, v, dv ) ) g += wj * v;
-                continue;
-              }
-              if( !is_weighted( f.type ) && ej != f.e1 && ej != f.e2 ) continue;
-              if( rj >= f.rc ) continue;
-              for(int64_t bk=bj+1;bk<b1;bk++)
-              {
-                if( !bond_ok( bv, bk, t.len, rc2, dk, rk ) ) continue;
-                const double wjk = pair_weight( f, t.z, ej, bv.type[ bv.j[bk] ] );
-                if( wjk == 0.0 ) continue;
-                double v;
-                if( angular_term( f, dj, rj, dk, rk, v, nullptr, nullptr ) ) g += wjk * v;
               }
             }
-            G[s-s0] = g;
+            Gs[s] = g;
+          }
+          if( !host ) ONIKA_CU_BLOCK_SYNC();
+
+          const N2p2RKey* rkey = t.rkey + t.rk0[ti];
+          const N2p2AKey* akey = t.akey + t.ak0[ti];
+          const int nrk = t.rk0[ti+1] - t.rk0[ti], nak = t.ak0[ti+1] - t.ak0[ti];
+          const bool narrow = t.narrow[ti] != 0;
+          const int* used = t.pair_used + size_t(ti) * t.ne * t.ne;
+          // radial factors of every bond, once (0 for bonds out of the model or the cutoff)
+          ONIKA_CU_BLOCK_SHARED double Rc[ kN2p2BondCache ];
+          const bool cache = nak > 0 && nb * nrk <= kN2p2BondCache;
+          if( cache )
+          {
+            for(int b=tid;b<nb;b+=Bs)
+            {
+              double d3[3], r, d;
+              const bool ok = bond_ok( bv, b0 + b, t.len, rc2, d3, r );
+              for(int q=0;q<nrk;q++) { if( ok ) rkey_fdf( rkey[q], r, Rc[b*nrk+q], d ); else Rc[b*nrk+q] = 0.0; }
+            }
+            if( !host ) ONIKA_CU_BLOCK_SYNC();
+          }
+          if( nak > 0 )
+          {
+            const int64_t npair = int64_t(nb) * ( nb - 1 ) / 2;
+            for(int64_t p=tid;p<npair;p+=Bs)
+            {
+              int jl, kl;
+              pair_of( p, jl, kl );
+              double dj[3], dk[3], rj, rk;
+              if( !bond_ok( bv, b0 + jl, t.len, rc2, dj, rj ) || !bond_ok( bv, b0 + kl, t.len, rc2, dk, rk ) ) continue;
+              const int ej = bv.type[ bv.j[b0+jl] ], ek = bv.type[ bv.j[b0+kl] ];
+              if( !used[ ej * t.ne + ek ] ) continue;
+              const double cs = ( dj[0]*dk[0] + dj[1]*dk[1] + dj[2]*dk[2] ) / ( rj * rk );
+              double Rj_[kN2p2MaxKeys], Rk_[kN2p2MaxKeys], Rjk[kN2p2MaxKeys], A[kN2p2MaxKeys], d;
+              const double *Rj = Rj_, *Rk = Rk_;
+              if( cache ) { Rj = Rc + jl * nrk; Rk = Rc + kl * nrk; }
+              else for(int q=0;q<nrk;q++) { rkey_fdf( rkey[q], rj, Rj_[q], d ); rkey_fdf( rkey[q], rk, Rk_[q], d ); }
+              if( narrow )
+              {
+                const double x = dk[0] - dj[0], y = dk[1] - dj[1], z = dk[2] - dj[2];
+                const double rjk = sqrt( x*x + y*y + z*z );
+                for(int q=0;q<nrk;q++) rkey_fdf( rkey[q], rjk, Rjk[q], d );
+              }
+              for(int q=0;q<nak;q++) akey_fdf( akey[q], cs, A[q], d );
+              // each thread starts at a different function
+              const int rot = int( p % ns );
+              for(int q=0;q<ns;q++)
+              {
+                int s = q + rot; if( s >= ns ) s -= ns;
+                const N2p2Sf& f = sf[s];
+                if( f.ak < 0 ) continue;
+                const double w = pair_weight( f, t.z, ej, ek );
+                if( w == 0.0 ) continue;
+                double v = w * A[f.ak] * Rj[f.rk] * Rk[f.rk];
+                if( is_narrow( f.type ) ) v *= Rjk[f.rk];
+                if( v == 0.0 ) continue;
+                if( host ) Gs[s] += v;
+                else ONIKA_CU_BLOCK_ATOMIC_ADD( Gs[s] , v );
+              }
+            }
+          }
+          if( !host )
+          {
+            ONIKA_CU_BLOCK_SYNC();
+            for(int s=tid;s<ns;s+=Bs) G[s] = Gs[s];
           }
         }
       };
@@ -462,7 +540,35 @@ namespace exaStamp
           const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
           const double rc2 = t.rcut * t.rcut;
           const double* dE = ch.G + a * size_t(t.nsf_max);
-          const int s0 = t.sf0[ti], s1 = t.sf0[ti+1];
+          const int s0 = t.sf0[ti], s1 = t.sf0[ti+1], ns = s1 - s0;
+          const N2p2Sf* sf = t.sf + s0;
+          ONIKA_CU_BLOCK_SHARED double dE_shared[ kN2p2MaxSf ];
+          const double* dEs = dE;
+          if( !host )
+          {
+            for(int s=tid;s<ns;s+=Bs) dE_shared[s] = dE[s];
+            ONIKA_CU_BLOCK_SYNC();
+            dEs = dE_shared;
+          }
+          const N2p2RKey* rkey = t.rkey + t.rk0[ti];
+          const N2p2AKey* akey = t.akey + t.ak0[ti];
+          const int nrk = t.rk0[ti+1] - t.rk0[ti], nak = t.ak0[ti+1] - t.ak0[ti];
+          const bool narrow = t.narrow[ti] != 0;
+          const int* used = t.pair_used + size_t(ti) * t.ne * t.ne;
+          const int nb = int( b1 - b0 );
+          ONIKA_CU_BLOCK_SHARED double Rc[ kN2p2BondCache ];
+          ONIKA_CU_BLOCK_SHARED double dRc[ kN2p2BondCache ];
+          const bool cache = nak > 0 && nb * nrk <= kN2p2BondCache;
+          if( cache )
+          {
+            for(int b=tid;b<nb;b+=Bs)
+            {
+              double d3[3], r;
+              const bool ok = bond_ok( bv, b0 + b, t.len, rc2, d3, r );
+              for(int q=0;q<nrk;q++) { if( ok ) rkey_fdf( rkey[q], r, Rc[b*nrk+q], dRc[b*nrk+q] ); else { Rc[b*nrk+q] = 0.0; dRc[b*nrk+q] = 0.0; } }
+            }
+            if( !host ) ONIKA_CU_BLOCK_SYNC();
+          }
           double fi[3] = { 0.0, 0.0, 0.0 }, vi[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
           for(int64_t bj=b0+tid;bj<b1;bj+=Bs)
           {
@@ -478,26 +584,65 @@ namespace exaStamp
               const double wj = radial_weight( f, t.z, ej );
               double v, dv;
               if( wj == 0.0 || !radial_term( f, rj, v, dv ) ) continue;
-              const double c = wj * dE[s-s0] * dv / rj;
+              const double c = wj * dEs[s-s0] * dv / rj;
               for(int q=0;q<3;q++) fv[q] += c * dj[q];
             }
-            // angular functions: every other bond k
-            for(int64_t bk=b0;bk<b1;bk++)
+            // angular functions: every other bond k, factors of the pair then sums over the functions
+            if( nak > 0 )
             {
-              if( bk == bj ) continue;
-              double dk[3], rk;
-              if( !bond_ok( bv, bk, t.len, rc2, dk, rk ) ) continue;
-              const int ek = bv.type[ bv.j[bk] ];
-              for(int s=s0;s<s1;s++)
+              double Rj_[kN2p2MaxKeys], dRj_[kN2p2MaxKeys];
+              const double *Rj = Rj_, *dRj = dRj_;
+              if( cache ) { Rj = Rc + ( bj - b0 ) * nrk; dRj = dRc + ( bj - b0 ) * nrk; }
+              else for(int q=0;q<nrk;q++) rkey_fdf( rkey[q], rj, Rj_[q], dRj_[q] );
+              for(int64_t bk=b0;bk<b1;bk++)
               {
-                const N2p2Sf& f = t.sf[s];
-                if( is_radial( f.type ) ) continue;
-                const double wjk = pair_weight( f, t.z, ej, ek );
-                if( wjk == 0.0 ) continue;
-                double v, g[3];
-                if( !angular_term( f, dj, rj, dk, rk, v, g, nullptr ) ) continue;
-                const double c = wjk * dE[s-s0];
-                for(int q=0;q<3;q++) fv[q] += c * g[q];
+                if( bk == bj ) continue;
+                const int ek = bv.type[ bv.j[bk] ];
+                if( ek < 0 || !used[ ej * t.ne + ek ] ) continue;
+                double dk[3], rk;
+                if( !bond_ok( bv, bk, t.len, rc2, dk, rk ) ) continue;
+                const double cs = ( dj[0]*dk[0] + dj[1]*dk[1] + dj[2]*dk[2] ) / ( rj * rk );
+                double Rk_[kN2p2MaxKeys], Rjk[kN2p2MaxKeys], dRjk[kN2p2MaxKeys], A[kN2p2MaxKeys], dA[kN2p2MaxKeys], d;
+                const double* Rk = Rk_;
+                double djk[3] = { dk[0] - dj[0], dk[1] - dj[1], dk[2] - dj[2] }, rjk = 1.0;
+                if( cache ) Rk = Rc + ( bk - b0 ) * nrk;
+                else for(int q=0;q<nrk;q++) rkey_fdf( rkey[q], rk, Rk_[q], d );
+                if( narrow )
+                {
+                  rjk = sqrt( djk[0]*djk[0] + djk[1]*djk[1] + djk[2]*djk[2] );
+                  for(int q=0;q<nrk;q++) rkey_fdf( rkey[q], rjk, Rjk[q], dRjk[q] );
+                }
+                for(int q=0;q<nak;q++) akey_fdf( akey[q], cs, A[q], dA[q] );
+                // d/dr_ij of w A(cos) Rj Rk [Rjk]: Scos dcos/dr_ij + Sj u_ij - Sjk d_jk / r_jk
+                double Scos = 0.0, Sj = 0.0, Sjk = 0.0;
+                for(int s=0;s<ns;s++)
+                {
+                  const N2p2Sf& f = sf[s];
+                  if( f.ak < 0 ) continue;
+                  const double w = pair_weight( f, t.z, ej, ek );
+                  if( w == 0.0 ) continue;
+                  const double c = w * dEs[s];
+                  const double a_ = A[f.ak], da = dA[f.ak], r_j = Rj[f.rk], dr_j = dRj[f.rk], r_k = Rk[f.rk];
+                  if( is_narrow( f.type ) )
+                  {
+                    const double r_jk = Rjk[f.rk];
+                    Scos += c * da * r_j * r_k * r_jk;
+                    Sj += c * a_ * dr_j * r_k * r_jk;
+                    Sjk += c * a_ * r_j * r_k * dRjk[f.rk];
+                  }
+                  else
+                  {
+                    Scos += c * da * r_j * r_k;
+                    Sj += c * a_ * dr_j * r_k;
+                  }
+                }
+                if( Scos == 0.0 && Sj == 0.0 && Sjk == 0.0 ) continue;
+                const double sjk = narrow ? Sjk / rjk : 0.0;
+                for(int q=0;q<3;q++)
+                {
+                  const double uj = dj[q] / rj, uk = dk[q] / rk;
+                  fv[q] += Scos * ( uk - cs * uj ) / rj + Sj * uj - sjk * djk[q];
+                }
               }
             }
             // model length units -> exaStamp: d/dr = len d/dr_model

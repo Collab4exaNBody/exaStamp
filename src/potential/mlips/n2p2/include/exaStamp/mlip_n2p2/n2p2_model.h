@@ -442,6 +442,52 @@ namespace exaStamp
         T.nsf_max = std::max( T.nsf_max, int( M.sf[e].size() ) );
         T.nhid_max = std::max( T.nhid_max, M.net[e].nhidden );
       }
+      // factor keys of the angular functions, per element
+      T.rkey.clear(); T.akey.clear(); T.rk0.assign( 1, 0 ); T.ak0.assign( 1, 0 ); T.narrow.assign( ne, 0 );
+      T.pair_used.assign( size_t( ne ) * ne * ne, 0 );
+      for(int e=0;e<ne;e++)
+      {
+        if( int( M.sf[e].size() ) > kN2p2MaxSf )
+          throw std::runtime_error( "n2p2: " + std::to_string( M.sf[e].size() ) + " symmetry functions for " + M.elements[e] + ", at most " + std::to_string( kN2p2MaxSf ) );
+        std::vector<N2p2RKey> rk;
+        std::vector<N2p2AKey> ak;
+        for(int s=T.sf0[e];s<T.sf0[e+1];s++)
+        {
+          N2p2Sf& f = T.sf[s];
+          if( f.type == 2 || f.type == 12 || f.type == 20 || f.type == 23 ) continue;
+          const bool ex = f.type < 20;
+          N2p2RKey r;
+          r.kind = ex ? 0 : 1; r.cut = ex ? f.cut : 0; r.alpha = ex ? f.alpha : 0.0; r.rc = f.rc;
+          if( ex ) { r.eta = f.eta; r.rs = f.rs; } else { r.core = f.core; r.asym = f.asym; r.rl = f.rl; }
+          N2p2AKey a;
+          a.kind = ex ? 0 : 1;
+          if( ex )
+          {
+            a.lambda = f.lambda; a.zeta = f.zeta; a.pnorm = std::pow( 2.0, 1.0 - f.zeta );
+            a.izeta = ( f.zeta >= 0.0 && f.zeta <= 64.0 && f.zeta == std::floor( f.zeta ) ) ? int( f.zeta ) : -1;
+          }
+          else { a.al = f.al; a.ar = f.ar; a.core = f.core; }
+          auto same_r = [&]( const N2p2RKey& x ) { return x.kind == r.kind && x.cut == r.cut && x.core == r.core && x.asym == r.asym && x.alpha == r.alpha
+                                                          && x.rc == r.rc && x.eta == r.eta && x.rs == r.rs && x.rl == r.rl; };
+          auto same_a = [&]( const N2p2AKey& x ) { return x.kind == a.kind && x.lambda == a.lambda && x.zeta == a.zeta && x.al == a.al && x.ar == a.ar && x.core == a.core; };
+          int ir = int( std::find_if( rk.begin(), rk.end(), same_r ) - rk.begin() );
+          if( ir == int( rk.size() ) ) rk.push_back( r );
+          int ia = int( std::find_if( ak.begin(), ak.end(), same_a ) - ak.begin() );
+          if( ia == int( ak.size() ) ) ak.push_back( a );
+          f.rk = ir; f.ak = ia;
+          for(int ej=0;ej<ne;ej++) for(int ek=0;ek<ne;ek++)
+          {
+            const bool w = f.type == 13 || f.type >= 24 || ( ej == f.e1 && ek == f.e2 ) || ( ej == f.e2 && ek == f.e1 );
+            if( w ) T.pair_used[ ( size_t( e ) * ne + ej ) * ne + ek ] = 1;
+          }
+          if( f.type == 3 || f.type == 13 || f.type == 21 || f.type == 24 ) T.narrow[e] = 1;
+        }
+        if( int( rk.size() ) > kN2p2MaxKeys || int( ak.size() ) > kN2p2MaxKeys )
+          throw std::runtime_error( "n2p2: the angular functions of " + M.elements[e] + " have " + std::to_string( rk.size() ) + " radial and " + std::to_string( ak.size() )
+                                    + " angular parameter sets, at most " + std::to_string( kN2p2MaxKeys ) + " each" );
+        T.rkey.insert( T.rkey.end(), rk.begin(), rk.end() ); T.rk0.push_back( int( T.rkey.size() ) );
+        T.akey.insert( T.akey.end(), ak.begin(), ak.end() ); T.ak0.push_back( int( T.akey.size() ) );
+      }
       T.net.assign( M.net.begin(), M.net.end() );
       T.w.assign( M.w.begin(), M.w.end() );
     }
