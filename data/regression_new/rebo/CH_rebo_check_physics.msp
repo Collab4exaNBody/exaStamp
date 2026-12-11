@@ -18,16 +18,11 @@ compute_force_prolog:
   - zero_force_energy: { ghost: true }
 
 compute_force:
-  - rebo_bond_order
-  - ghost_update_opt: { opt_fields: [ "NijC", "NijH" ] }
-  - rebo_conjugation
-  - ghost_update_opt: { opt_fields: [ "Nconj" ] }
-  - rebo_pairwise
-  - rebo_manybody
+  - rebo_force
 
 # Update forces of non-ghost particles from their ghosts before pushing total force to acceleration
 compute_force_epilog:
-  - update_force_from_ghost
+  - update_virial_force_energy_from_ghost
   #  - sum_forces
   - force_to_accel
 

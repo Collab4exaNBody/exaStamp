@@ -1,0 +1,14 @@
+# REBO reference: CH216 replicated 2x2x2 (1728 atoms), energy and forces at step 0 (metal units: eV, ang)
+units           metal
+boundary        p p p
+atom_modify     map array sort 0 0.0
+read_data       CH216.lmp
+replicate       2 2 2
+pair_style      rebo
+pair_coeff      * * CH.rebo H C
+compute         pe all pe/atom
+thermo_style    custom step pe press pxx pyy pzz pxy pxz pyz
+thermo_modify   format float %20.12f
+dump            d all custom 1 forces_lammps.dump id type x y z fx fy fz c_pe
+dump_modify     d sort id format float %20.14g
+run             0

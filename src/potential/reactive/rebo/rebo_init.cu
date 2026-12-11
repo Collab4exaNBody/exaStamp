@@ -19,7 +19,6 @@ under the License.
 #include <exanb/core/domain.h>
 #include <onika/math/basic_types.h>
 #include <onika/math/basic_types_operators.h>
-#include <exanb/compute/compute_cell_particle_pairs.h>
 #include <exaStamp/particle_species/particle_specie.h>
 
 #include <onika/scg/operator.h>
@@ -29,9 +28,6 @@ under the License.
 #include <onika/log.h>
 #include <onika/cpp_utils.h>
 #include <onika/file_utils.h>
-#include <exanb/core/particle_type_id.h>
-
-#include <omp.h>
 
 #include "rebo_params.h"
 
@@ -42,41 +38,25 @@ namespace exaStamp
 
   class ReboInit : public OperatorNode
   {
-    ADD_SLOT( ReboParams       , parameters , INPUT_OUTPUT , REQUIRED );
-    ADD_SLOT( double             , rcut_max   , INPUT_OUTPUT , 0.0 );  
-    ADD_SLOT( double             , bondorder_cutoff    , OUTPUT);    
-    ADD_SLOT( double             , rebo_cutoff         , OUTPUT );   
-    ADD_SLOT( ParticleSpecies    , species    , INPUT        , REQUIRED );
+    ADD_SLOT( ReboParams      , parameters     , INPUT_OUTPUT , REQUIRED );
+    ADD_SLOT( ParticleSpecies , species        , INPUT        , REQUIRED );
+    ADD_SLOT( double          , rcut_max       , INPUT_OUTPUT , 0.0 );
+    ADD_SLOT( double          , ghost_dist_max , INPUT_OUTPUT , 0.0 );
 
   public:
 
+    // neighbor list at rcmax (REBO bonds only); the ghost layer of 3 rcmax holds the complete bond neighbourhood of
+    // every atom up to 2 rcmax from an owned atom (k, l and their neighbours in the bond order of an owned bond)
     inline void execute() override final
     {
-      ldbg << "Initializing Rebo potential" << std::endl;
-
       const auto& p = *parameters;
-
-      // --- REBO max range: max(rcmax[i][j]) over all species pairs ---
       double rcmax_max = 0.0;
       for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j)
           rcmax_max = std::max(rcmax_max, p.rcmax[i][j]);
-
-      // bondorder_cutoff: BondOrderOp + NconjOp — REBO range only
-      *bondorder_cutoff = rcmax_max;
-
-      // rebo_cutoff: REBOForceOp — 2×rcmax so that j's REBO neighbours
-      //   are always within i's buffer (r_il ≤ r_ij + r_jl ≤ 2×rcmax)
-      *rebo_cutoff = 3.0 * rcmax_max;
-
-      // rcut_max: neighbour list construction cutoff = max of all active cutoffs
-      *rcut_max = std::max({ *rcut_max,
-                             *bondorder_cutoff,
-                             *rebo_cutoff });
-
-      lout << "REBO bondorder_cutoff = " << *bondorder_cutoff << std::endl;
-      lout << "REBO rebo_cutoff      = " << *rebo_cutoff      << std::endl;
-      lout << "REBO rcut_max         = " << *rcut_max         << std::endl;
+      *rcut_max = std::max( *rcut_max , rcmax_max );
+      *ghost_dist_max = std::max( *ghost_dist_max , 3.0 * rcmax_max );
+      lout << "REBO rcut_max = " << *rcut_max << " , ghost_dist_max = " << *ghost_dist_max << std::endl;
     }
 
   };

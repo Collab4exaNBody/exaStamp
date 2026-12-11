@@ -1,4 +1,4 @@
-# REBO C-H (rebo_manybody), hydrocarbon configuration CH216 replicated 2x2x2
+# REBO C-H (rebo_force), hydrocarbon configuration CH216 replicated 2x2x2
 includes:
   - ../common.yaml
 
@@ -16,15 +16,10 @@ compute_force_prolog:
   - zero_force_energy: { ghost: true }
 
 compute_force:
-  - rebo_bond_order
-  - ghost_update_opt: { opt_fields: [ "NijC", "NijH" ] }
-  - rebo_conjugation
-  - ghost_update_opt: { opt_fields: [ "Nconj" ] }
-  - rebo_pairwise_nobuffer
-  - rebo_manybody
+  - rebo_force
 
 compute_force_epilog:
-  - update_force_from_ghost
+  - update_virial_force_energy_from_ghost
   - force_to_accel
 
 setup_system:

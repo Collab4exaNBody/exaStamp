@@ -129,8 +129,7 @@ namespace exaStamp
     onika::memory::CudaMMVector<double> Tijdom_data;
     onika::memory::CudaMMVector<double> Tijc_data;
 
-    // Rebuild all spline coefficient arrays from hardcoded knot values.
-    // Mirrors LAMMPS PairRebo::spline_init(). Must be called after reading
+    // Rebuild all spline coefficient arrays from hardcoded knot values. Must be called after reading
     // the parameter file and before finalize_spline_data().
     inline void rebo_spline_init()
     {
@@ -756,8 +755,7 @@ namespace YAML
       };
 
       // ======================================================================
-      // Scalar parameters — file order matches the CH.Rebo / CH.Rebo-m
-      // parameter list (same order as LAMMPS PairRebo::read_file).
+      // Scalar parameters, in the order of the CH.Rebo / CH.Rebo-m files.
       // ======================================================================
 
       // REBO cutoffs
@@ -948,7 +946,7 @@ namespace YAML
               read_n(v.Tijc[i][j][k], 64);
       }
 
-      // Overwrite file-read spline data with hardcoded knot values (mirrors LAMMPS spline_init)
+      // Overwrite file-read spline data with hardcoded knot values
       v.rebo_spline_init();
 
       // Populate GPU-accessible flat mirrors

@@ -32,7 +32,7 @@ add_subdirectory(eam_potentials)
 # ======================================================= #
 # ================== Reactive Potentials ================ #
 add_subdirectory(LCHBOP)
-add_subdirectory(rebo)
+add_subdirectory(reactive)
 add_subdirectory(sw)
 # ======================================================= #
 

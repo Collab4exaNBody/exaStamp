@@ -14,9 +14,10 @@
 # specific language governing permissions and limitations
 # under the License.
 #
-# ====================================
-# ===== exaStamp REBO potential   =====
-# ====================================
+# ==========================================================
+# ===== exaStamp reactive potentials: common bond list =====
+# ==========================================================
 
-set(exaStampREBO_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
-onika_add_plugin(exaStampREBO ${CMAKE_CURRENT_SOURCE_DIR})
+set(exaStampReactiveCommon_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
+set(exaStampReactiveCommon_INCLUDE_DIRS ${EXASTAMP_REACTIVE_INCLUDE_DIR})
+onika_add_plugin(exaStampReactiveCommon ${CMAKE_CURRENT_SOURCE_DIR})
