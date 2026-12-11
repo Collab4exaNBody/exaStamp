@@ -36,6 +36,8 @@ under the License.
 #include <exaStamp/mlip_utils/mlip_flat_bonds.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
+#include <onika/atomic.h>
 #include <onika/memory/allocator.h>
 #include <onika/parallel/parallel_for.h>
 
@@ -396,6 +398,7 @@ namespace exaStamp
       }
 
       // host kernel: one atom per call, its edges by blocks of kTaggedLanes in SIMD lanes (padding lanes: zero components)
+      // host only (OpenMP threads): its atomics are onika::inplace_atomic_add, an OpenMP atomic; not atomic in device code
       struct TaggedHostFunctor
       {
         Ye3tTaggedView t;
@@ -633,16 +636,16 @@ namespace exaStamp
               const int jj = el[b*L+l], j = bv.j[b0+jj];
               const double* d = bv.rij + 3 * ( b0 + jj );
               const double x0 = f0[l], x1 = f1[l], x2 = f2[l];
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) ] , -x0 );
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) + 1 ] , -x1 );
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) + 2 ] , -x2 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) ] , -x0 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) + 1 ] , -x1 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) + 2 ] , -x2 );
               fi[0] += x0; fi[1] += x1; fi[2] += x2;
               vi[0] -= d[0] * x0; vi[1] -= d[1] * x1; vi[2] -= d[2] * x2;
               vi[3] -= d[0] * x1; vi[4] -= d[0] * x2; vi[5] -= d[1] * x2;
             }
           }
-          for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
+          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
           lap(3);
         }
       };
@@ -691,7 +694,7 @@ namespace exaStamp
         tprof += std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
         std::fprintf( stderr, "YE3T_PROF tagged %.3f s (comp %.3f pass1 %.3f readout %.3f pass2 %.3f)\n", tprof, tprof_stage()[0], tprof_stage()[1], tprof_stage()[2], tprof_stage()[3] );
       }
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
 
   }

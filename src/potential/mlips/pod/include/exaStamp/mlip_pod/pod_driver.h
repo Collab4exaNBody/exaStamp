@@ -23,6 +23,7 @@ under the License.
 #include <exaStamp/mlip_pod/pod_kernels.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -76,7 +77,7 @@ namespace exaStamp
       static double tprof[3] = { 0.0, 0.0, 0.0 };
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
-      auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE(); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
+      auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
       for(int c0=0;c0<inum;c0+=chunk)
       {
         const int nc = std::min( chunk , inum - c0 );
@@ -91,7 +92,7 @@ namespace exaStamp
         lap(2);
       }
       if( prof ) std::fprintf( stderr, "POD_PROF basis %.3f s readout %.3f s forces %.3f s\n", tprof[0], tprof[1], tprof[2] );
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
 
     // per-atom descriptors (desc[i*mdesc*ncl + m + mdesc*k], flat atom index i) and, if agg != nullptr, their
@@ -114,7 +115,7 @@ namespace exaStamp
         else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "pod_basis" );
         pec.flat( nc , DescriptorFunctor{ tv, bv, ch, desc, agg } , "pod_descriptors" );
       }
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
   }
 }

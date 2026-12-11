@@ -23,6 +23,7 @@ under the License.
 #include <exaStamp/mlip_n2p2/n2p2_kernels.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -57,7 +58,7 @@ namespace exaStamp
       static double tprof[3] = { 0.0, 0.0, 0.0 };
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
-      auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE(); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
+      auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
       for(int c0=0;c0<inum;c0+=chunk)
       {
         const int nc = std::min( chunk , inum - c0 );
@@ -72,7 +73,7 @@ namespace exaStamp
         lap(2);
       }
       if( prof ) std::fprintf( stderr, "N2P2_PROF symfunc %.3f s network %.3f s forces %.3f s\n", tprof[0], tprof[1], tprof[2] );
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
   }
 }

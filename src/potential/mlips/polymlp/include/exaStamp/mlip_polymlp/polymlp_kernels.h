@@ -30,6 +30,7 @@ under the License.
 #include <exaStamp/mlip_utils/mlip_ylm.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/atomic.h>
 #include <onika/parallel/parallel_for.h>
 #include <onika/parallel/block_parallel_for.h>
 
@@ -582,6 +583,7 @@ namespace exaStamp
         }
       };
 
+      // host only (OpenMP threads): its atomics are onika::inplace_atomic_add, an OpenMP atomic; not atomic in device code
       struct ForcesHostFunctor
       {
         PolymlpView t;
@@ -630,7 +632,7 @@ namespace exaStamp
               {
                 const int j = bv.j[ b0 + h.jl[k0+x] ];
                 const double fv[3] = { rad[x] * h.ux[x] + ax[x], rad[x] * h.uy[x] + ay[x], rad[x] * h.uz[x] + az[x] };
-                for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) + k ] , -fv[k] );
+                for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) + k ] , -fv[k] );
                 for(int k=0;k<3;k++) fi[k] += fv[k];
                 const double ddx = h.dx[x], ddy = h.dy[x], ddz = h.dz[x];
                 vi[0] -= ddx * fv[0]; vi[1] -= ddy * fv[1]; vi[2] -= ddz * fv[2];
@@ -638,8 +640,8 @@ namespace exaStamp
               }
             }
           }
-          for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
+          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 
