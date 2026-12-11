@@ -34,6 +34,7 @@ under the License.
 #include "deepmd_dpa2.h"
 #include "deepmd_dpa4.h"
 #include "deepmd_model.h"
+#include "deepmd_dpa3_gpu.h"
 
 namespace exaStamp
 {
@@ -50,7 +51,11 @@ namespace exaStamp
     ADD_SLOT( GridParticleLocks         , particle_locks  , INPUT        , OPTIONAL , DocString{"particle spin locks (unused, updates are atomic)"} );
     ADD_SLOT( MPI_Comm                  , mpi             , INPUT        , MPI_COMM_WORLD );
     ADD_SLOT( GhostCommunicationScheme  , ghost_comm_scheme , INPUT      , OPTIONAL , DocString{"ghost scheme of the last ghost update (DPA3 / DPA2: node features exchanged between layers)"} );
-    ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute)"} );
+    ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute). On GPU the store is required: past this size DPA3 runs on the host"} );
+    ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
+
+    std::unique_ptr<dpa3_gpu::D3Buffers> m_dpa3_gpu;
+    bool m_dpa3_host_warned = false;
 
     static constexpr bool UseWeights   = false;
     static constexpr bool UseNeighbors = true;
@@ -117,6 +122,16 @@ Per-atom energy : the atomic energy of the model.
       }
       if( c.descriptor == DP_DPA3 )
       {
+        const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
+        if( onika::parallel::functor_gpu_support_v< dpa3_gpu::ForwardFunctor > && pec.gpu() )
+        {
+          if( m_dpa3_gpu == nullptr ) m_dpa3_gpu = std::make_unique<dpa3_gpu::D3Buffers>();
+          const std::vector<int> sp( c.species_type.begin(), c.species_type.end() );
+          if( dpa3_gpu::dpa3_gpu_compute( *grid, *chunk_neighbors, *domain, *c.dpa3, DeepmdModelView( c, conv_energy ), sp,
+                                          ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, *m_dpa3_gpu,
+                                          *dpa3_store_gb, *dpa3_scratch_gb, pec ) ) return;
+          if( !m_dpa3_host_warned ) { lout << "deepmd_force: DPA3 edge / angle store larger than dpa3_store_gb, DPA3 runs on the host" << std::endl; m_dpa3_host_warned = true; }
+        }
         dpa3_compute( *grid, *chunk_neighbors, *domain, *c.dpa3, DeepmdModelView( c, conv_energy ),
                       ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, *c.dpa3_buf, *dpa3_store_gb );
         return;
