@@ -1,0 +1,44 @@
+# ReaxFF + QEq (qeq_reaxff, LAMMPS fix qeq/reaxff 1 0.0 10.0 1e-6 param.qeq.reax), CHO x8 (840 atoms), step 0, against
+# LAMMPS (lammps/in.qeq, lammps/log.qeq): PotEng = -81812.4536932 kcal/mol, charges and forces in
+# lammps/cho8_qeq_forces.dump (compare with: python3 lammps/compare_forces.py lammps/cho8_qeq_forces.dump forces_exastamp.xyz).
+# Run from this directory.
+
+species:
+  - H:  { z: 1, mass: 1.0080 Da, charge: 0.0 e- }
+  - C:  { z: 6, mass: 12.0107 Da, charge: 0.0 e- }
+  - O:  { z: 8, mass: 15.9994 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: lammps/ffield.reax.cho }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - qeq_reaxff: { param_file: lammps/param.qeq.reax, swb: 10.0, tolerance: 1.0e-6, verbose: true }
+  - reaxff_nonbonded: { print_energies: true }
+  - reaxff_bonded: { print_energies: true }
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - write_xyz: { filename: forces_exastamp.xyz, fields: [ id, type, charge, force, ep ], units: { force: kcal/mol/ang, ep: kcal/mol } }
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: cho8.xyz
+  - copy_charge_species_to_particle
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  rcut_inc: 0.5 ang
+  dt: 1.0e-9 ps

@@ -1,0 +1,17 @@
+# Reference for exaStamp ReaxFF + QEq dynamics: CHO x8 (840 atoms), zero initial velocity, NVE 20 steps of 0.25 fs.
+units           real
+atom_style      charge
+read_data       data.CHO
+replicate       2 2 2
+pair_style      reaxff NULL checkqeq no
+pair_coeff      * * ffield.reax.cho H C O
+neighbor        1 bin
+neigh_modify    every 1 delay 0 check yes
+fix             qeq all qeq/reaxff 1 0.0 10.0 1e-6 param.qeq.reax
+fix             1 all nve
+timestep        0.25
+thermo_style    custom step pe ke etotal
+thermo_modify   format float %20.12g
+thermo          1
+run             20
+write_dump      all custom cho8_nve20.dump id type x y z q fx fy fz modify sort id format float %20.14g

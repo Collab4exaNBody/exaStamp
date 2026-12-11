@@ -1,0 +1,129 @@
+LAMMPS (4 Jul 2026 - Development - 8a5d536b39-modified)
+OMP_NUM_THREADS environment is not set. Defaulting to 1 thread.
+  using 1 OpenMP thread(s) per MPI task
+# Reference for exaStamp ReaxFF + QEq dynamics: CHO x8 (840 atoms), zero initial velocity, NVE 20 steps of 0.25 fs.
+units           real
+atom_style      charge
+read_data       data.CHO
+Reading data file ...
+  orthogonal box = (0 0 0) to (25 25 25)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  105 atoms
+  read_data CPU = 0.000 seconds
+replicate       2 2 2
+Replication is creating a 2x2x2 = 8 times larger system...
+  orthogonal box = (0 0 0) to (50 50 50)
+  1 by 1 by 1 MPI processor grid
+  840 atoms
+  replicate CPU = 0.000 seconds
+pair_style      reaxff NULL checkqeq no
+pair_coeff      * * ffield.reax.cho H C O
+Reading potential file ffield.reax.cho with DATE: 2011-02-18
+neighbor        1 bin
+neigh_modify    every 1 delay 0 check yes
+fix             qeq all qeq/reaxff 1 0.0 10.0 1e-6 param.qeq.reax
+fix             1 all nve
+timestep        0.25
+thermo_style    custom step pe ke etotal
+thermo_modify   format float %20.12g
+thermo          1
+run             20
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+
+- pair reaxff command: https://doi.org/10.1016/j.parco.2011.08.005
+
+@Article{Aktulga12,
+ author = {H. M. Aktulga and J. C. Fogarty and S. A. Pandit and A. Y. Grama},
+ title = {Parallel Reactive Molecular Dynamics: {N}umerical Methods and Algorithmic Techniques},
+ journal = {Parallel Computing},
+ year =    2012,
+ volume =  38,
+ number =  {4--5},
+ pages =   {245--259}
+}
+
+- fix qeq/reaxff command: https://doi.org/10.1016/j.parco.2011.08.005
+
+@Article{Aktulga12,
+ author = {H. M. Aktulga and J. C. Fogarty and S. A. Pandit and A. Y. Grama},
+ title = {Parallel Reactive Molecular Dynamics: {N}umerical Methods and Algorithmic Techniques},
+ journal = {Parallel Computing},
+ year =    2012,
+ volume =  38,
+ pages =   {245--259}
+}
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 11
+  ghost atom cutoff = 11
+  binsize = 5.5, bins = 10 10 10
+  2 neighbor lists, perpetual/occasional/extra = 2 0 0
+  (1) pair reaxff, perpetual
+      attributes: half, newton off, ghost
+      pair build: half/bin/ghost/newtoff
+      stencil: full/ghost/bin/3d
+      bin: standard
+  (2) fix qeq/reaxff, perpetual, copy from (1)
+      attributes: half, newton off
+      pair build: copy
+      stencil: none
+      bin: none
+Per MPI rank memory allocation (min/avg/max) = 37.82 | 37.82 | 37.82 Mbytes
+   Step         PotEng         KinEng         TotEng    
+         0        -81812.4536949                    0       -81812.4536949
+         1         -81812.461532     0.00787489998572       -81812.4536571
+         2        -81812.4849451      0.0311746567428       -81812.4537705
+         3        -81812.5227408      0.0689439931506       -81812.4537968
+         4        -81812.5735623       0.119653934647       -81812.4539084
+         5        -81812.6352057       0.181292585716       -81812.4539131
+         6        -81812.7055285       0.251482432509       -81812.4540461
+         7        -81812.7817318       0.327612715561       -81812.4541191
+         8        -81812.8612039       0.406986281306       -81812.4542176
+         9        -81812.9412058       0.486962218057       -81812.4542435
+        10        -81813.0194609       0.565089768466       -81812.4543712
+        11         -81813.093502        0.63922045228       -81812.4542816
+        12        -81813.1619092         0.7075944455       -81812.4543148
+        13        -81813.2231729       0.768898105471       -81812.4542748
+        14        -81813.2766357       0.822293209236       -81812.4543424
+        15        -81813.3215687       0.867411355534       -81812.4541574
+        16         -81813.358425       0.904315262618       -81812.4541097
+        17        -81813.3874773       0.933439731212       -81812.4540375
+        18        -81813.4096553       0.955518357683        -81812.454137
+        19        -81813.4255215       0.971499115053       -81812.4540223
+        20        -81813.4364328       0.982457877975        -81812.453975
+Loop time of 0.0813291 on 1 procs for 20 steps with 840 atoms
+
+Performance: 5.312 ns/day, 4.518 hours/ns, 245.914 timesteps/s, 206.568 katom-step/s
+99.7% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 0.064498   | 0.064498   | 0.064498   |   0.0 | 79.30
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 9.7325e-05 | 9.7325e-05 | 9.7325e-05 |   0.0 |  0.12
+Output  | 0.00026248 | 0.00026248 | 0.00026248 |   0.0 |  0.32
+Modify  | 0.016376   | 0.016376   | 0.016376   |   0.0 | 20.13
+Other   |            | 9.606e-05  |            |       |  0.12
+
+Nlocal:            840 ave         840 max         840 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:           1462 ave        1462 max        1462 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:          23960 ave       23960 max       23960 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 23960
+Ave neighs/atom = 28.52381
+Neighbor list builds = 0
+Dangerous builds = 0
+write_dump      all custom cho8_nve20.dump id type x y z q fx fy fz modify sort id format float %20.14g
+Total wall time: 0:00:00

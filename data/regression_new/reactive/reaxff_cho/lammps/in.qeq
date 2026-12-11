@@ -1,0 +1,14 @@
+# Reference for exaStamp ReaxFF with hydrogen bonds: CHO x8 (840 atoms), QEq (fix qeq/reaxff, param.qeq.reax), no tabulation.
+units           real
+atom_style      charge
+read_data       data.CHO
+replicate       2 2 2
+pair_style      reaxff NULL checkqeq no
+pair_coeff      * * ffield.reax.cho H C O
+fix qeq all qeq/reaxff 1 0.0 10.0 1e-6 param.qeq.reax
+compute reax all pair reaxff
+compute pe all pe/atom
+thermo_style    custom step pe c_reax[1] c_reax[2] c_reax[3] c_reax[4] c_reax[5] c_reax[6] c_reax[7] c_reax[8] c_reax[9] c_reax[10] c_reax[11] c_reax[12] c_reax[13] c_reax[14]
+thermo_modify   format float %20.12g
+run             0
+write_dump      all custom cho8_qeq_forces.dump id type x y z q fx fy fz c_pe modify sort id format float %20.14g
