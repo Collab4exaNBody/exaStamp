@@ -37,6 +37,7 @@ under the License.
 #include "deepmd_dpa3_gpu.h"
 #include "deepmd_dpa2_gpu.h"
 #include "deepmd_atten_gpu.h"
+#include "deepmd_dpa4_gpu.h"
 
 namespace exaStamp
 {
@@ -60,6 +61,8 @@ namespace exaStamp
     std::unique_ptr<dpa2_gpu::D2Buffers> m_dpa2_gpu;
     bool m_dpa2_host_warned = false;
     std::unique_ptr<atten_gpu::ABuffers> m_atten_gpu;
+    std::unique_ptr<dpa4_gpu::D4Buffers> m_dpa4_gpu;
+    bool m_dpa4_host_warned = false;
     bool m_dpa3_host_warned = false;
 
     static constexpr bool UseWeights   = false;
@@ -121,8 +124,22 @@ Per-atom energy : the atomic energy of the model.
       const DeepmdContext& c = *deepmd_ctx;
       if( c.descriptor == DP_DPA4 )
       {
+        // the blocks on the GPU (deepmd_dpa4_gpu.h), the rest of the driver on the host
+        using Launch = mlip_utils::OnikaLauncher<DeepmdForce>;
+        const Launch pec{ this };
+        std::unique_ptr< dpa4_gpu::D4Accel<Launch> > acc;
+        if( onika::parallel::functor_gpu_support_v< dpa4_gpu::ReverseFunctor > && pec.gpu() )
+        {
+          if( m_dpa4_gpu == nullptr ) m_dpa4_gpu = std::make_unique<dpa4_gpu::D4Buffers>();
+          acc = std::make_unique< dpa4_gpu::D4Accel<Launch> >( *m_dpa4_gpu, pec, *c.dpa4, *dpa3_scratch_gb );
+          if( !acc->ok() )
+          {
+            if( !m_dpa4_host_warned ) { lout << "deepmd_force: DPA4 with more than " << dpa4_gpu::MAXL << " SO(2) layers, the blocks run on the host" << std::endl; m_dpa4_host_warned = true; }
+            acc.reset();
+          }
+        }
         dpa4_compute( *grid, *chunk_neighbors, *domain, *c.dpa4, DeepmdModelView( c, conv_energy ),
-                      ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, *c.dpa4_buf );
+                      ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, *c.dpa4_buf, acc.get() );
         return;
       }
       if( c.descriptor == DP_DPA3 )

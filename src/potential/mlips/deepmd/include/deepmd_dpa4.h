@@ -42,6 +42,8 @@ under the License.
 #include <exanb/mpi/flat_buffer_ghosts.h>
 #include <exaStamp/unit_system.h>
 
+#include <onika/memory/allocator.h>
+
 #include <algorithm>
 #include <limits>
 
@@ -145,12 +147,23 @@ namespace exaStamp
 
   struct DPA4Buffers
   {
+    using dvec = onika::memory::CudaMMVector<double>;               // arrays the GPU blocks read or write (deepmd_dpa4_gpu.h)
     DPA3Buffers c;
-    std::vector<int> ecount;                                        // kept neighbors per atom row
-    std::vector<double> envv, rr, rbf, Dq, rf, GD, Grf, Genv, Grbf, Gv, isd, deg, gie, seed;
-    std::vector<double> Xp, Kn, GXp, GKn, dX1;
-    std::vector< std::vector<double> > X, G;
+    onika::memory::CudaMMVector<int> ecount;                        // kept neighbors per atom row
+    dvec envv, Dq, rf, GD, Grf, Genv;
+    std::vector<double> rr, rbf, Grbf, Gv, isd, deg, gie, seed;
+    dvec Xp, Kn, GXp, GKn, dX1;
+    std::vector<dvec> X, G;
     std::vector< std::vector<DPA4AtomState> > store;                // [block][atom], dpa4_store_forward only
+  };
+
+  // the block phases on an accelerator (deepmd_dpa4_gpu.h); the driver keeps geometry, read-out, ghost exchanges and the chain
+  struct DPA4Accel
+  {
+    virtual ~DPA4Accel() = default;
+    virtual void forward_block( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) = 0;   // X[b] -> X[b+1], central atoms
+    virtual void reverse_block( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) = 0;   // G[b+1] -> dX1, GXp (ghost rows unfolded), GD, Grf, Genv
+    virtual void reverse_input( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) = 0;   // GXp (folded), dX1 -> G[b]
   };
 
   // ------------------------------------------------------------------ small dense helpers
@@ -1102,7 +1115,8 @@ namespace exaStamp
 
   template<class GridT>
   inline void dpa4_compute( GridT& grid, const GridChunkNeighbors& chunk_neighbors, const Domain& domain, const DPA4Model& M,
-                            const DeepmdModelView& fit, const GhostCommunicationScheme* scheme, MPI_Comm comm, DPA4Buffers& BB )
+                            const DeepmdModelView& fit, const GhostCommunicationScheme* scheme, MPI_Comm comm, DPA4Buffers& BB,
+                            DPA4Accel* acc = nullptr )
   {
     static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
     static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
@@ -1161,7 +1175,7 @@ namespace exaStamp
         BB.ecount[i] = M.nnei;
       }
     }
-    auto exchange = [&](std::vector<double>& buf, bool to_ghost, size_t row = 0)
+    auto exchange = [&](DPA4Buffers::dvec& buf, bool to_ghost, size_t row = 0)
     {
       if( row == 0 ) row = DC;
       if( scheme == nullptr ) fatal_error() << "DPA4: no ghost communication scheme (a ghost update must run before deepmd_force)" << std::endl;
@@ -1314,9 +1328,16 @@ namespace exaStamp
     };
 
     // forward blocks
-    if( M.store_forward ) { BB.store.resize( NB ); for(auto& v : BB.store) v.resize( inum ); }
+    const bool store = M.store_forward && acc == nullptr;
+    if( store ) { BB.store.resize( NB ); for(auto& v : BB.store) v.resize( inum ); }
     for(int b = 0; b < NB; b++)
     {
+      if( acc != nullptr )
+      {
+        acc->forward_block( b, BB, inum, n_nodes );
+        if( b + 1 < NB ) exchange( BB.X[b+1], true );
+        continue;
+      }
       node_prep( b );
 #     pragma omp parallel
       {
@@ -1325,7 +1346,7 @@ namespace exaStamp
         for(int q = 0; q < inum; q++)
         {
           const int i = B.flat.ilist[q];
-          DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
+          DPA4AtomState& A = store ? BB.store[b][q] : S.own;
           dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, BB.X[b+1].data() + size_t(i) * DC );
         }
       }
@@ -1411,6 +1432,13 @@ namespace exaStamp
     BB.dX1.resize( n_nodes * DC );
     for(int b = NB - 1; b >= 0; b--)
     {
+      if( acc != nullptr )
+      {
+        acc->reverse_block( b, BB, inum, n_nodes );
+        exchange( BB.GXp, false, DW );
+        acc->reverse_input( b, BB, inum, n_nodes );
+        continue;
+      }
       node_prep( b );
       BB.GXp.assign( n_nodes * DW, 0.0 );
       BB.GKn.assign( n_nodes * W, 0.0 );
@@ -1422,8 +1450,8 @@ namespace exaStamp
         for(int q = 0; q < inum; q++)
         {
           const int i = B.flat.ilist[q];
-          DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
-          if( ! M.store_forward ) dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, x2.data() );
+          DPA4AtomState& A = store ? BB.store[b][q] : S.own;
+          if( ! store ) dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, x2.data() );
           dpa4_block_vjp( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.G[b+1].data() + size_t(i) * DC, A, S, BB.dX1.data() + size_t(i) * DC );
         }
       }
