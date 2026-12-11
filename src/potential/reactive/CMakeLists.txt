@@ -19,6 +19,7 @@
 # ==========================================================
 # common/   : bond list and bond-graph tools shared by the bond-order potentials (header-only, plus a test operator)
 # reaxff/   : ReaxFF (bonded, nonbonded, bonds dump, bond graph)
+# analysis/ : NMF concentrations of bond-graph time series (nmf_concentrations, nmf_project)
 # rebo/     : REBO (Brenner 2002, C-H)
 
 set(EXASTAMP_REACTIVE_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/include)
@@ -27,4 +28,5 @@ set(EXASTAMP_REAXFF_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/reaxff/include PAREN
 
 add_subdirectory(common)
 add_subdirectory(reaxff)
+add_subdirectory(analysis)
 add_subdirectory(rebo)

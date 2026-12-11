@@ -1,0 +1,14 @@
+# Reference for exaStamp reaxff_nonbonded: RDX x27 (567 atoms), fixed charges, no QEq, no tabulation.
+# c_reax[11] = ew (vdW), c_reax[12] = ep (Coulomb), c_reax[14] = eqeq (polarisation self energy)
+units           real
+atom_style      charge
+read_data       data.rdx
+replicate       3 3 3
+set type 1 charge  0.3
+set type 2 charge  0.1
+set type 3 charge -0.25
+set type 4 charge -0.1
+pair_style      reaxff NULL checkqeq no
+pair_coeff      * * ffield.reax C H O N
+fix bonds all reaxff/bonds 1 bonds_lammps.reaxc
+run 0

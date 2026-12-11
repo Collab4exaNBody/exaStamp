@@ -1,0 +1,51 @@
+# In situ bond analysis on RDX x27 (567 atoms), fixed charges, NVE from rest: bond graph every 10 steps,
+# NMF in the simulation epilog. With a basis file (pass 2, `basis` below), instantaneous global and per-cell
+# concentrations. Run from this directory:
+#   pass 1: exaStamp insitu.msp                 -> graph_insitu.reaxc, out_insitu_concentrations_2comp.dat, out_insitu_nmf_basis_2comp.dat
+#   pass 2: exaStamp insitu_project.msp -> concentrations_insitu.dat, nmf_*.pvti
+
+species:
+  - C: { z: 6, mass: 12.0000 Da, charge:  0.3 e- }
+  - H: { z: 1, mass: 1.0080 Da, charge:  0.1 e- }
+  - O: { z: 8, mass: 15.9990 Da, charge: -0.25 e- }
+  - N: { z: 7, mass: 14.0000 Da, charge: -0.1 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: lammps/ffield.reax }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - reaxff_nonbonded
+  - reaxff_bonded
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+perform_analysis:
+  - reaxff_bond_graph: { filename: graph_insitu.reaxc, verbose: true }
+
+simulation_epilog:
+  - nmf_concentrations: { ncomp: [ 2 ], prefix: out_insitu_ }
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: ../reaxff_rdx/rdx27.xyz
+  - copy_charge_species_to_particle
+
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 100
+  simulation_analysis_frequency: 10
+  simulation_thermostate_screen_frequency: 50
+  simulation_snapshot_frequency: -1
+  rcut_inc: 0.5 ang
+  dt: 0.25 fs
