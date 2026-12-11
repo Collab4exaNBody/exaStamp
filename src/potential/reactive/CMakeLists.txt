@@ -18,6 +18,7 @@
 # ===== exaStamp reactive (bond-order) potentials      =====
 # ==========================================================
 # common/   : bond list and bond-graph tools shared by the bond-order potentials (header-only, plus a test operator)
+# reaxff/   : ReaxFF (bonded, nonbonded, bonds dump, bond graph)
 # rebo/     : REBO (Brenner 2002, C-H)
 
 set(EXASTAMP_REACTIVE_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/include)
@@ -25,4 +26,5 @@ set(EXASTAMP_REACTIVE_INCLUDE_DIR ${EXASTAMP_REACTIVE_INCLUDE_DIR} PARENT_SCOPE)
 set(EXASTAMP_REAXFF_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/reaxff/include PARENT_SCOPE)
 
 add_subdirectory(common)
+add_subdirectory(reaxff)
 add_subdirectory(rebo)
