@@ -59,7 +59,7 @@ namespace exaStamp
         {
           T* p = nullptr;
           ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MALLOC( &p, m_n * sizeof(T) ) );
-          m_dev.reset( p, [](T* q){ ONIKA_CU_FREE( q ); } );
+          m_dev.reset( p, [](T* q){ ONIKA_CU_CHECK_ERRORS( ONIKA_CU_FREE( q ) ); } );
         }
 #       endif
       }

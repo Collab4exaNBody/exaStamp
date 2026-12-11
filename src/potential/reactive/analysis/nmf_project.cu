@@ -204,7 +204,7 @@ namespace exaStamp
       if( rank == 0 && ! filename->empty() && ! g.frames.empty() )
       {
         const std::vector<double>& x = g.frames.back();
-        double cvec[nmf::kMaxComp], w[nmf::kMaxComp];
+        double cvec[nmf::kMaxComp] = {}, w[nmf::kMaxComp] = {};
         for(int c=0;c<k;c++) { double s = 0.0; for(int r=0;r<nr;r++) s += st.B.host()[c*nr+r] * x[r]; cvec[c] = s; }
         nmf::nnls( st.G.data(), cvec, k, w );
         double s = 0.0; for(int c=0;c<k;c++) s += w[c];
@@ -237,7 +237,7 @@ namespace exaStamp
       for(size_t i=0;i<ncells*hc.components();i++) hd[i] = 0.0;
       reactive::build_atom_cell_map( *grid, st.cell_of, pec );
       pec.flat( n, nmf::CellHistFunctor{ g.env_row.data(), st.cell_of.data(), hd, hc.components() }, "nmf_cell_hist" );
-      if( gpu ) { ONIKA_CU_DEVICE_SYNCHRONIZE(); }
+      if( gpu ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); }
       if( *radius > 0 ) update_hist_ghosts( hc );
 
       // output fields
@@ -252,7 +252,7 @@ namespace exaStamp
       f.dims = grid->dimension(); f.gl = int( grid->ghost_layers() ); f.radius = int( *radius ); f.min_atoms = *min_atoms;
       f.out = cv.data().data(); f.ostride = cv.components(); f.c_off = cv.field(fc).m_offset; f.n_off = cv.field(fn).m_offset;
       pec.flat( ncells, f, "nmf_cell_project" );
-      if( gpu ) { ONIKA_CU_DEVICE_SYNCHRONIZE(); }
+      if( gpu ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); }
     }
   };
 
