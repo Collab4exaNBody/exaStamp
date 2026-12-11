@@ -18,24 +18,15 @@
 # ===        n2p2 potential         ===
 # ===================================
 
-option(EXASTAMP_MLIP_N2P2_BUILD "Build N2P2 potential" OFF)
-set(EXASTAMP_MLIP_N2P2_ROOT_DIR /usr/local/n2p2 CACHE STRING "N2P2 installation directory")
+option(EXASTAMP_MLIP_N2P2_BUILD "Build the n2p2 neural network potential (native kernels, no external library)" ON)
 
-# Mirror our own explicit toggle into onika_add_plugin's auto-generated one so it doesn't show up
-# as a second, redundant, independently-settable ccmake entry -- FORCED in both branches, so it
-# always tracks EXASTAMP_MLIP_N2P2_BUILD (further forced OFF if the SDK directory isn't found).
-if(NOT IS_DIRECTORY ${EXASTAMP_MLIP_N2P2_ROOT_DIR})
-  if(EXASTAMP_MLIP_N2P2_BUILD)
-    message(STATUS "N2P2 directory not found in ${EXASTAMP_MLIP_N2P2_ROOT_DIR}, N2P2 is forced OFF")
-  endif()
-  set(ONIKA_BUILD_exaStampMlipN2P2_FORCED ON)
-  set(ONIKA_BUILD_exaStampMlipN2P2_DEFAULT OFF)
-else()
-  set(ONIKA_BUILD_exaStampMlipN2P2_FORCED ON)
-  set(ONIKA_BUILD_exaStampMlipN2P2_DEFAULT ${EXASTAMP_MLIP_N2P2_BUILD})
+set(ONIKA_BUILD_exaStampMlipN2P2_DEFAULT ${EXASTAMP_MLIP_N2P2_BUILD})
+set(ONIKA_BUILD_exaStampMlipN2P2_FORCED ON)
+
+if(EXASTAMP_MLIP_N2P2_BUILD)
+  # native kernels on the shared flat bonds of mlips/utils (exaStamp/mlip_n2p2/), no external library
+  set(exaStampMlipN2P2_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
+  set(exaStampMlipN2P2_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 endif()
 
-set(exaStampMlipN2P2_INCLUDE_DIRS ${EXASTAMP_MLIP_N2P2_ROOT_DIR}/include)
-set(exaStampMlipN2P2_LINK_LIBRARIES exaStampPotential ${EXASTAMP_MLIP_N2P2_ROOT_DIR}/lib/libnnp.so ${EXASTAMP_MLIP_N2P2_ROOT_DIR}/lib/libnnpif.so)
 onika_add_plugin(exaStampMlipN2P2 ${CMAKE_CURRENT_SOURCE_DIR})
-

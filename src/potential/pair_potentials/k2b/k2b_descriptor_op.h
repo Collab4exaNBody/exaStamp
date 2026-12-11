@@ -33,7 +33,7 @@ namespace exaStamp
   // g_k is the k-th Gaussian RBF from k2b_potential_compute_force (potential.h) with w/Delta
   // stripped out, plus its compact per-atom derivative aggregate -- same central+=/neighbor-=
   // scatter idiom as POD's PodDescriptorOp (mlips/pod/include/pod_descriptor_op.h), but computed
-  // directly here since k2b has no external descriptor library (no EAPOD equivalent).
+  // directly here since k2b has no external descriptor library.
   //
   // Sign convention: buf.drx/dry/drz point from the central particle to the neighbor. The
   // aggregate is force-signed, -d(g_k)/dx (F = +coeff . aggregate, same as POD and SNAP), with the

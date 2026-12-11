@@ -1,0 +1,20 @@
+# random POD test model (exaStamp/scripts/python/pod_test_model.py)
+species Ta W
+pbc 1 1 1
+rin 1.0
+rcut 5.0
+number_of_environment_clusters 2
+number_of_principal_components 2
+bessel_polynomial_degree 3
+inverse_polynomial_degree 6
+twobody_number_radial_basis_functions 6
+threebody_number_radial_basis_functions 5
+threebody_angular_degree 4
+fourbody_number_radial_basis_functions 3
+fourbody_angular_degree 3
+fivebody_number_radial_basis_functions 2
+fivebody_angular_degree 2
+sixbody_number_radial_basis_functions 2
+sixbody_angular_degree 1
+sevenbody_number_radial_basis_functions 1
+sevenbody_angular_degree 1

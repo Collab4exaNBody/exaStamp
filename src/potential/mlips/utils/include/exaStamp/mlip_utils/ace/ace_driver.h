@@ -23,6 +23,7 @@ under the License.
 #include <exaStamp/mlip_utils/ace/ace_kernels.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
 #include <onika/cuda/cuda_context.h>
 #include <omp.h>
 #include <algorithm>
@@ -118,7 +119,7 @@ namespace exaStamp
         lap(2);
       }
       if( prof ) std::fprintf( stderr, "ACE_PROF basis %.3f s readout %.3f s forces %.3f s\n", tprof[0], tprof[1], tprof[2] );
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
       n_rho_limit = buf.flags[0];
     }
 

@@ -1,0 +1,36 @@
+# enable-if-EXASTAMP_MLIP_MACE_BUILD : MACE as mlip_mace_doctor with splined radial functions (radial: spline, tables within 1e-7) recomputed by bond chunks (edge_memory_gb tiny: chunks of 1024 bonds), TurboMACE test model doctor.tmace (MIT licence in doctor.tmace.LICENSE), random 240-atom triclinic H/C/O frame
+includes:
+  - ../common.yaml
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
+
+species:
+  - H: { mass: 1.008 Da, z: 1, charge: 0 e- }
+  - C: { mass: 12.011 Da, z: 6, charge: 0 e- }
+  - O: { mass: 15.999 Da, z: 8, charge: 0 e- }
+
+init_parameters:
+  - species
+  - mace_init:
+      parameters: { file: "doctor.tmace" }
+
+compute_force:
+  - mace_force: { radial: "spline", edge_memory_gb: 1.0e-5 }
+
+setup_system:
+  - domain:
+      cell_size: 2.8 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "hco240.xyz"
+  - physics_regression_noise
+
++global:
+  rcut_inc: 0.5 ang
+  dt: 2.5e-4 ps

@@ -15,126 +15,94 @@ specific language governing permissions and limitations
 under the License.
 */
 
-#include <exanb/core/grid.h>
 #include <exanb/core/domain.h>
-#include <onika/math/basic_types.h>
-#include <onika/math/basic_types_operators.h>
-#include <exanb/compute/compute_cell_particle_pairs.h>
-#include <exaStamp/particle_species/particle_specie.h>
+#include <exanb/core/grid.h>
+#include <exanb/core/grid_fields.h>
+#include <exanb/core/make_grid_variant_operator.h>
+#include <exanb/particle_neighbors/chunk_neighbors.h>
+#include <exaStamp/mlip_pod/pod_driver.h>
+#include <exaStamp/mlip_utils/mlip_flat_bonds.h>
+#include <exaStamp/mlip_utils/mlip_onika_launch.h>
 
+#include <onika/log.h>
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_factory.h>
 #include <onika/scg/operator_slot.h>
-#include <exanb/core/make_grid_variant_operator.h>
-#include <onika/log.h>
-#include <onika/cpp_utils.h>
-#include <onika/file_utils.h>
 
-#include <exanb/particle_neighbors/chunk_neighbors.h>
-#include <exanb/core/particle_type_id.h>
+#include <omp.h>
 
-#include <memory>
-#include <vector>
-#include <mpi.h>
-
-#include "pod_params.h"
 #include "pod_config.h"
-#include "pod_force_op.h"
 
 namespace exaStamp
 {
-
   using namespace exanb;
-  using onika::memory::DEFAULT_ALIGNMENT;
 
-  template<
-    class GridT,
-    class = AssertGridHasFields< GridT, field::_ep, field::_fx, field::_fy, field::_fz >
-    >
+  template <class GridT, class = AssertGridHasFields<GridT, field::_ep, field::_fx, field::_fy, field::_fz, field::_type>>
   class PodForce : public OperatorNode
   {
-    ADD_SLOT( MPI_Comm                  , mpi                 , INPUT        , REQUIRED );
-    ADD_SLOT( double                    , rcut_max            , INPUT_OUTPUT , 0.0 );
-    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors     , INPUT        , exanb::GridChunkNeighbors{}, DocString{"neighbor list"} );
-    ADD_SLOT( bool                      , ghost               , INPUT        , false );
-    ADD_SLOT( bool                      , conv_coef_units     , INPUT        , true );
-    ADD_SLOT( bool                      , trigger_thermo_state, INPUT        , OPTIONAL );
-    ADD_SLOT( GridT                     , grid                , INPUT_OUTPUT );
-    ADD_SLOT( Domain                    , domain              , INPUT        , REQUIRED );
-    ADD_SLOT( GridParticleLocks         , particle_locks      , INPUT        , OPTIONAL, DocString{"particle spin locks"} );
-    ADD_SLOT( long                      , timestep            , INPUT        , REQUIRED, DocString{"Iteration number"} );
-    ADD_SLOT( ParticleSpecies           , species             , INPUT        , REQUIRED );
-    ADD_SLOT( ParticleTypeMap           , particle_type_map   , INPUT        , REQUIRED );
-    ADD_SLOT( PodContext                , pod_ctx             , INPUT );
+    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list (full, not symmetric)"} );
+    ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
+    ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED );
+    ADD_SLOT( PodContext                , pod_ctx         , INPUT_OUTPUT , REQUIRED , DocString{"model built by pod_init"} );
 
-    static constexpr bool UseWeights   = false;
-    static constexpr bool UseNeighbors = true;
-    using ComputeBuffer = ComputePairBuffer2<UseWeights, UseNeighbors, PodComputeBuffer, CopyParticleType>;
-
-    using CellParticles = typename GridT::CellParticles;
     static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
-
-    using ComputeFieldsWithoutVirial = FieldSet< field::_ep, field::_fx, field::_fy, field::_fz, field::_type >;
-    using ComputeFieldsWithVirial    = FieldSet< field::_ep, field::_fx, field::_fy, field::_fz, field::_type, field::_virial >;
-    using ComputeFields = std::conditional_t< has_virial_field, ComputeFieldsWithVirial, ComputeFieldsWithoutVirial >;
-    static constexpr ComputeFields compute_force_field_set{};
 
   public:
 
-    inline void execute() override final
+    inline std::string documentation() const override final
     {
-      assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
-      const size_t nt = omp_get_max_threads();
+      return R"EOF(
 
-      // Thread contexts are pre-allocated in pod_init. Warn if the runtime
-      // thread count exceeds what was available at init time.
-      if (nt > pod_ctx->m_eapod.size()) {
-        lerr << "POD: omp_get_max_threads() grew from " << pod_ctx->m_eapod.size()
-             << " to " << nt << " after init — some threads lack an EAPOD context."
-             << " Re-run with the correct OMP_NUM_THREADS set before launch." << std::endl;
-        fatal_error() << "POD thread context size mismatch" << std::endl;
-      }
+Proper orthogonal descriptor potential (LAMMPS pair_style pod models) forces, energies and virial, native onika
+kernels: GPU if available, else OpenMP. The model comes from pod_init. Central atoms and their ghost neighbours are
+gathered into flat arrays, the kernels give forces on every atom, ghosts included, so forces and energies must be
+zeroed in the ghost layer before and ghost contributions folded back afterwards:
 
-      if (grid->number_of_cells() == 0) return;
+init_parameters:
+  - species
+  - pod_init:
+      parameters: { pod_file: "Ta_param.pod", coeff_file: "Ta_coefficients.pod" }
 
-      if (!particle_locks.has_value()) {
-        fatal_error() << "No particle locks" << std::endl;
-      }
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
 
-      bool eflag = false;
-      if (trigger_thermo_state.has_value()) {
-        ldbg << "trigger_thermo_state = " << *trigger_thermo_state << std::endl;
-        eflag = *trigger_thermo_state;
-      } else {
-        ldbg << "trigger_thermo_state missing" << std::endl;
-      }
+compute_force:
+  - pod_force
 
-      ComputePairNullWeightIterator cp_weight{};
-      exanb::GridChunkNeighborsLightWeightIt<false> nbh_it{ *chunk_neighbors };
-      auto force_buf = make_compute_pair_buffer<ComputeBuffer>();
-      LinearXForm cp_xform{ domain->xform() };
+Per-atom energy: the site energy E_i of the model. Per-atom virial: the whole virial of each bond on its central atom.
 
-      auto compute_opt_locks = [&](auto cp_locks)
-      {
-        PodForceOp force_op{ pod_ctx->m_eapod, pod_ctx->type_map, !(*conv_coef_units), eflag };
-        compute_cell_particle_pairs(
-            *grid, *rcut_max, *ghost,
-            make_compute_pair_optional_args(nbh_it, cp_weight, cp_xform, cp_locks),
-            force_buf, force_op, compute_force_field_set,
-            parallel_execution_context());
-      };
-
-      if (omp_get_max_threads() > 1) compute_opt_locks(ComputePairOptionalLocks<true>{ particle_locks->data() });
-      else                           compute_opt_locks(ComputePairOptionalLocks<false>{});
+)EOF";
     }
 
+    inline void execute() override final
+    {
+      PodContext& ctx = *pod_ctx;
+      if( ctx.tables == nullptr ) fatal_error() << "pod_force: no model, pod_init must run first" << std::endl;
+      if( grid->number_of_cells() == 0 ) return;
+      assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
+      const mlip_pod::PodTables& T = *ctx.tables;
+      const int nth = omp_get_max_threads();
+      mlip_utils::BondsView bv;
+      mlip_utils::OutputsView out;
+      // GPU: gather, kernels and scatter on the device; else everything on the host (OpenMP)
+      const mlip_utils::OnikaLauncher<PodForce> pec{ this };
+      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_pod::pod_onika::BasisFunctor<false> > && pec.gpu();
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.type_map, T.ne, T.rcut, has_virial_field, ctx.flat, bv, out, pec );
+      else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.type_map, T.rcut, has_virial_field, ctx.flat, bv, out, nth );
+      mlip_pod::pod_onika_compute( T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
+    }
   };
 
   template<class GridT> using PodForceTmpl = PodForce<GridT>;
 
-  ONIKA_AUTORUN_INIT(pod)
+  ONIKA_AUTORUN_INIT(pod_force)
   {
-    OperatorNodeFactory::instance()->register_factory("pod_force", make_grid_variant_operator<PodForceTmpl>);
+    OperatorNodeFactory::instance()->register_factory( "pod_force", make_grid_variant_operator<PodForceTmpl> );
   }
 
 }

@@ -18,7 +18,7 @@
 # ===== exaStamp MTP potential   =====
 # ====================================
 
-option(EXASTAMP_MLIP_MTP_BUILD "Build MTP potential" OFF)
+option(EXASTAMP_MLIP_MTP_BUILD "Build the moment tensor potential (native kernels, no external library)" ON)
 
 # Mirror our own explicit toggle into onika_add_plugin's auto-generated one so it doesn't show up
 # as a second, redundant, independently-settable ccmake entry.
@@ -27,12 +27,9 @@ set(ONIKA_BUILD_exaStampMlipMTP_FORCED ON)
 
 # MTP needs no BLAS/LAPACK; like every MLIP, nothing is compiled when the toggle is off.
 if(EXASTAMP_MLIP_MTP_BUILD)
-  add_library(emtp STATIC emtp.cpp)
-  target_include_directories(emtp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-  target_compile_features(emtp PUBLIC cxx_std_17)
-  set_target_properties(emtp PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-  set(exaStampMlipMTP_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors emtp)
+  # native kernels on the shared flat bonds of mlips/utils (exaStamp/mlip_mtp/), no external library
+  set(exaStampMlipMTP_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
+  set(exaStampMlipMTP_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 endif()
 
 onika_add_plugin(exaStampMlipMTP ${CMAKE_CURRENT_SOURCE_DIR})
