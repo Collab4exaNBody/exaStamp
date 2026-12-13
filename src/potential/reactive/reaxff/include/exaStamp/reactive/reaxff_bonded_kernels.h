@@ -735,9 +735,8 @@ namespace exaStamp
                 ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , -sCEval8 * dcos_theta_dj[d] );
                 ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , -sCEval8 * dcos_theta_dk[d] );
               }
-              const double eng = sw * eng0;
-              ONIKA_CU_ATOMIC_ADD( w.eatom[i] , 0.5 * eng );
-              ONIKA_CU_ATOMIC_ADD( w.eatom[j] , 0.5 * eng );
+              // per-atom energy: the angle, penalty and coalition energies go to the central atom i
+              ONIKA_CU_ATOMIC_ADD( w.eatom[i] , sw * eng0 );
               e_ang_sum += sw * e_ang; e_pen_sum += sw * e_pen; e_coa_sum += sw * e_coa;
             }
           }
@@ -1089,8 +1088,11 @@ namespace exaStamp
               ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , -fj_tmp );
               ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , -fk_tmp );
             }
-            ONIKA_CU_ATOMIC_ADD( w.eatom[i] , 0.5 * sw * e_hb );
-            ONIKA_CU_ATOMIC_ADD( w.eatom[j] , 0.5 * sw * e_hb );
+            // per-atom energy: the hydrogen bond energy is split in thirds between H (i), donor (j) and acceptor (k)
+            const double e_hb3 = sw * e_hb / 3.0;
+            ONIKA_CU_ATOMIC_ADD( w.eatom[i] , e_hb3 );
+            ONIKA_CU_ATOMIC_ADD( w.eatom[j] , e_hb3 );
+            ONIKA_CU_ATOMIC_ADD( w.eatom[k] , e_hb3 );
             e_hb_sum += sw * e_hb;
           }
         }
