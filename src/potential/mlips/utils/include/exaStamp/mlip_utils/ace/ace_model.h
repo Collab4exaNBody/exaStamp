@@ -228,7 +228,7 @@ namespace exaStamp
         if( e == w.c_str() || *e != '\0' ) ace_fail(".ace: '", w, "' is not a number (", what, ")");
         return v;
       }
-      int inum(const char* what)
+      int n_central(const char* what)
       {
         const std::string w = word( what );
         char* e = nullptr;
@@ -252,15 +252,15 @@ namespace exaStamp
       }
       AceModel M;
       sc.lit( "nelements=", "nelements" );
-      const int nel = sc.inum( "nelements" );
+      const int nel = sc.n_central( "nelements" );
       if( nel < 1 ) ace_fail(".ace: nelements must be positive");
       sc.lit( "elements:", "elements" );
       for(int mu=0;mu<nel;mu++) M.elements.push_back( sc.word( "elements" ) );
       sc.lit( "lmax=", "lmax" );
-      const int lmax = sc.inum( "lmax" );
+      const int lmax = sc.n_central( "lmax" );
       AceModelEmbedding E0;
       if( sc.at( "embedding-function:" ) ) { sc.lit( "embedding-function:", "embedding-function" ); E0.npoti = sc.word( "embedding-function" ); }
-      const int nfs = sc.inum( "FS parameters size" );
+      const int nfs = sc.n_central( "FS parameters size" );
       sc.lit( "FS parameters:", "FS parameters" );
       for(int k=0;k<nfs;k++) E0.fs.push_back( sc.num( "FS parameter" ) );
       M.emb.assign( nel, E0 );   // the .ace format has one embedding, for every element
@@ -272,9 +272,9 @@ namespace exaStamp
       const std::string radbasename = sc.word( "radbasename" );
       if( radbasename != "ChebExpCos" && radbasename != "ChebPow" ) ace_fail(".ace: radbasename ", radbasename, " is not supported (ChebExpCos, ChebPow)");
       sc.lit( "nradbase=", "nradbase" );
-      const int nradbase = sc.inum( "nradbase" );
+      const int nradbase = sc.n_central( "nradbase" );
       sc.lit( "nradmax=", "nradmax" );
-      const int nradmax = sc.inum( "nradmax" );
+      const int nradmax = sc.n_central( "nradmax" );
       sc.lit( "cutoffmax=", "cutoffmax" );
       sc.num( "cutoffmax" );
       sc.lit( "deltaSplineBins=", "deltaSplineBins" );
@@ -297,9 +297,9 @@ namespace exaStamp
           B.crad[ ( size_t(n) * ( lmax + 1 ) + l ) * nradbase + k ] = sc.num( "crad" );
       }
       sc.lit( "rankmax=", "rankmax" );
-      sc.inum( "rankmax" );
+      sc.n_central( "rankmax" );
       sc.lit( "ndensitymax=", "ndensitymax" );
-      const int ndens = sc.inum( "ndensitymax" );
+      const int ndens = sc.n_central( "ndensitymax" );
       for(auto& E : M.emb) E.ndensity = ndens;
       sc.lit( "num_c_tilde_max=", "num_c_tilde_max" );
       sc.word( "num_c_tilde_max" );
@@ -310,19 +310,19 @@ namespace exaStamp
       {
         AceModelFunction F;
         sc.lit( "ctilde_basis_func:", "ctilde_basis_func" );
-        sc.lit( "rank=", "rank" ); F.rank = sc.inum( "rank" );
-        sc.lit( "ndens=", "ndens" ); F.ndens = sc.inum( "ndens" );
+        sc.lit( "rank=", "rank" ); F.rank = sc.n_central( "rank" );
+        sc.lit( "ndens=", "ndens" ); F.ndens = sc.n_central( "ndens" );
         sc.lit( "mu0=", "mu0" );
-        if( sc.inum( "mu0" ) != mu_expected ) ace_fail(".ace: a basis function of element ", mu_expected, " has another mu0");
+        if( sc.n_central( "mu0" ) != mu_expected ) ace_fail(".ace: a basis function of element ", mu_expected, " has another mu0");
         if( F.rank < 1 || F.ndens < 1 ) ace_fail(".ace: invalid rank or ndens");
-        sc.lit( "mu=(", "mu" ); for(int r=0;r<F.rank;r++) F.mus.push_back( sc.inum( "mu" ) ); sc.lit( ")", "mu" );
-        sc.lit( "n=(", "n" ); for(int r=0;r<F.rank;r++) F.ns.push_back( sc.inum( "n" ) ); sc.lit( ")", "n" );
-        sc.lit( "l=(", "l" ); for(int r=0;r<F.rank;r++) F.ls.push_back( sc.inum( "l" ) ); sc.lit( ")", "l" );
-        sc.lit( "num_ms=", "num_ms" ); F.nrow = sc.inum( "num_ms" );
+        sc.lit( "mu=(", "mu" ); for(int r=0;r<F.rank;r++) F.mus.push_back( sc.n_central( "mu" ) ); sc.lit( ")", "mu" );
+        sc.lit( "n=(", "n" ); for(int r=0;r<F.rank;r++) F.ns.push_back( sc.n_central( "n" ) ); sc.lit( ")", "n" );
+        sc.lit( "l=(", "l" ); for(int r=0;r<F.rank;r++) F.ls.push_back( sc.n_central( "l" ) ); sc.lit( ")", "l" );
+        sc.lit( "num_ms=", "num_ms" ); F.nrow = sc.n_central( "num_ms" );
         for(int row=0;row<F.nrow;row++)
         {
           sc.lit( "<", "ms" );
-          for(int r=0;r<F.rank;r++) F.ms.push_back( sc.inum( "ms" ) );
+          for(int r=0;r<F.rank;r++) F.ms.push_back( sc.n_central( "ms" ) );
           sc.lit( ">:", "ms" );
           for(int p=0;p<F.ndens;p++) F.ct.push_back( sc.num( "ctilde" ) );
         }
@@ -330,10 +330,10 @@ namespace exaStamp
       };
       sc.lit( "total_basis_size_rank1:", "total_basis_size_rank1" );
       std::vector<int> n1( nel ), n2( nel );
-      for(int mu=0;mu<nel;mu++) n1[mu] = sc.inum( "total_basis_size_rank1" );
+      for(int mu=0;mu<nel;mu++) n1[mu] = sc.n_central( "total_basis_size_rank1" );
       for(int mu=0;mu<nel;mu++) for(int k=0;k<n1[mu];k++) read_func( mu );
       sc.lit( "total_basis_size:", "total_basis_size" );
-      for(int mu=0;mu<nel;mu++) n2[mu] = sc.inum( "total_basis_size" );
+      for(int mu=0;mu<nel;mu++) n2[mu] = sc.n_central( "total_basis_size" );
       for(int mu=0;mu<nel;mu++) for(int k=0;k<n2[mu];k++) read_func( mu );
       return M;
     }
@@ -588,7 +588,7 @@ namespace exaStamp
         // complex-conjugate symmetry: the monomial with the partner channels (m -> -m) has the conjugate value times
         // prod (s_c / s_partner)^p (channel = s X, X = A or conj A), the same real part times the ratio: one monomial of
         // each pair is kept with the summed coefficients (exact for Re rho). strict_real: the coefficients must agree and
-        // every monomial must have its partner (the real densities of ye3t-lammps models)
+        // every monomial must have its partner (the real densities of ye3t models)
         std::vector<int> partner( chan_keys.size(), -1 );
         for(size_t c=0;c<chan_keys.size();c++)
         {

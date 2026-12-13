@@ -42,6 +42,8 @@ under the License.
 #include <exanb/mpi/flat_buffer_ghosts.h>
 #include <exaStamp/unit_system.h>
 
+#include <onika/memory/allocator.h>
+
 #include <algorithm>
 #include <limits>
 
@@ -145,12 +147,28 @@ namespace exaStamp
 
   struct DPA4Buffers
   {
+    using dvec = onika::memory::CudaMMVector<double>;               // arrays the GPU blocks read or write (deepmd_dpa4_gpu.h)
     DPA3Buffers c;
-    std::vector<int> ecount;                                        // kept neighbors per atom row
-    std::vector<double> envv, rr, rbf, Dq, rf, GD, Grf, Genv, Grbf, Gv, isd, deg, gie, seed;
-    std::vector<double> Xp, Kn, GXp, GKn, dX1;
-    std::vector< std::vector<double> > X, G;
+    onika::memory::CudaMMVector<int> ecount;                        // kept neighbors per atom row
+    dvec envv, Dq, rf, GD, Grf, Genv;
+    dvec rr, rbf, Grbf, Gv, isd, deg, gie, seed;
+    dvec Xp, Kn, GXp, GKn, dX1;
+    dvec f, virial_atom, energy_atom;                                           // accelerator outputs (host path: DPA3Buffers c)
+    std::vector<dvec> X, G;
     std::vector< std::vector<DPA4AtomState> > store;                // [block][atom], dpa4_store_forward only
+  };
+
+  // the block phases on an accelerator (deepmd_dpa4_gpu.h); the driver keeps geometry, read-out, ghost exchanges and the chain
+  struct DPA4Accel
+  {
+    virtual ~DPA4Accel() = default;
+    virtual void forward_block( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) = 0;   // X[b] -> X[b+1], central atoms
+    virtual void reverse_block( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) = 0;   // G[b+1] -> dX1, GXp (ghost rows unfolded), GD, Grf, Genv
+    virtual void reverse_input( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) = 0;   // GXp (folded), dX1 -> G[b]
+    // optional stages, false: the host runs them
+    virtual bool init_stage( DPA4Buffers&, int, size_t ) { return false; }       // edge geometry, radial features, X[0] of the central atoms
+    virtual bool readout_stage( DPA4Buffers&, int, size_t ) { return false; }    // BB.energy_atom, G[NB]
+    virtual bool chain_stage( DPA4Buffers&, int, size_t ) { return false; }      // initial features backward, geometric chain, BB.f / BB.virial_atom
   };
 
   // ------------------------------------------------------------------ small dense helpers
@@ -1102,7 +1120,8 @@ namespace exaStamp
 
   template<class GridT>
   inline void dpa4_compute( GridT& grid, const GridChunkNeighbors& chunk_neighbors, const Domain& domain, const DPA4Model& M,
-                            const DeepmdModelView& fit, const GhostCommunicationScheme* scheme, MPI_Comm comm, DPA4Buffers& BB )
+                            const DeepmdModelView& fit, const GhostCommunicationScheme* scheme, MPI_Comm comm, DPA4Buffers& BB,
+                            DPA4Accel* acc = nullptr )
   {
     static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
     static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
@@ -1127,9 +1146,9 @@ namespace exaStamp
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds( grid, chunk_neighbors, domain, mlip_utils::SpeciesMapView{ fit.species_type, fit.nspecies }, M.rc, false, B.flat, bv, out, omp_get_max_threads() );
     }
-    const size_t ncentral = B.flat.ilist.size();
+    const size_t ncentral = B.flat.central_atoms.size();
     const size_t nbonds = B.flat.offset[n_nodes];
-    const int inum = ncentral;
+    const int n_central = ncentral;
     int* nbh = B.flat.nbh.data();
     double* rij = B.flat.rij.data();
     const int64_t* offset = B.flat.offset.data();
@@ -1141,9 +1160,9 @@ namespace exaStamp
       std::vector<int> nb2;
       std::vector<double> rr2;
 #     pragma omp for schedule(dynamic, 16)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q];
+        const int i = B.flat.central_atoms[q];
         const int64_t b0 = offset[i];
         const int cnt = offset[i+1] - b0;
         BB.ecount[i] = cnt;
@@ -1161,7 +1180,7 @@ namespace exaStamp
         BB.ecount[i] = M.nnei;
       }
     }
-    auto exchange = [&](std::vector<double>& buf, bool to_ghost, size_t row = 0)
+    auto exchange = [&](DPA4Buffers::dvec& buf, bool to_ghost, size_t row = 0)
     {
       if( row == 0 ) row = DC;
       if( scheme == nullptr ) fatal_error() << "DPA4: no ghost communication scheme (a ghost update must run before deepmd_force)" << std::endl;
@@ -1172,13 +1191,15 @@ namespace exaStamp
     };
 
     // per edge geometry, radial features, initial node features
+    const int Sc = M.s_r + 2 * M.tdim, Em = M.emb, Ax = M.axis;
+    if( acc == nullptr || !acc->init_stage( BB, n_central, n_nodes ) )
+    {
     BB.envv.assign( nbonds, 0.0 ); BB.rr.assign( nbonds, 0.0 ); BB.rbf.assign( nbonds * M.nrad, 0.0 ); BB.Dq.assign( nbonds * M.nDq, 0.0 );
     BB.rf.assign( nbonds * L * C, 0.0 );
     BB.GD.assign( nbonds * M.nDq, 0.0 ); BB.Grf.assign( nbonds * L * C, 0.0 ); BB.Genv.assign( nbonds, 0.0 ); BB.Grbf.assign( nbonds * M.nrad, 0.0 ); BB.Gv.assign( nbonds * 3, 0.0 );
     BB.isd.assign( n_nodes, 0.0 ); BB.deg.assign( n_nodes, 0.0 );
     BB.X.resize( NB + 1 ); BB.G.resize( NB + 1 );
     for(auto& v : BB.X) v.assign( n_nodes * DC, 0.0 );
-    const int Sc = M.s_r + 2 * M.tdim, Em = M.emb, Ax = M.axis;
     BB.seed.assign( n_nodes * size_t(Em) * 4 , 0.0 );      // env seed aggregate (normalized) [4][emb]
     BB.gie.assign( n_nodes * DC, 0.0 );                    // unnormalized initial l > 0 sums
 #   pragma omp parallel
@@ -1186,9 +1207,9 @@ namespace exaStamp
       std::vector<double> Dd( size_t(Em) * Ax ), rt(4), film( 2 * C );
       std::vector<double> filmn( 2 * C ), hb, shb, f1b, f2b, ginb, ghb, gib;
 #     pragma omp for schedule(dynamic, 8)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q];
+        const int i = B.flat.central_atoms[q];
         const int64_t b0 = offset[i];
         const int n = BB.ecount[i];
         double deg = 0.0;
@@ -1287,6 +1308,7 @@ namespace exaStamp
         for(size_t t = C; t < DC; t++) x[t] = gs[t] * isd;
       }
     }
+    }
     exchange( BB.X[0], true );
     mark(0);
 
@@ -1314,18 +1336,25 @@ namespace exaStamp
     };
 
     // forward blocks
-    if( M.store_forward ) { BB.store.resize( NB ); for(auto& v : BB.store) v.resize( inum ); }
+    const bool store = M.store_forward && acc == nullptr;
+    if( store ) { BB.store.resize( NB ); for(auto& v : BB.store) v.resize( n_central ); }
     for(int b = 0; b < NB; b++)
     {
+      if( acc != nullptr )
+      {
+        acc->forward_block( b, BB, n_central, n_nodes );
+        if( b + 1 < NB ) exchange( BB.X[b+1], true );
+        continue;
+      }
       node_prep( b );
 #     pragma omp parallel
       {
         static thread_local DPA4Scratch S;
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
-          DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
+          const int i = B.flat.central_atoms[q];
+          DPA4AtomState& A = store ? BB.store[b][q] : S.own;
           dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, BB.X[b+1].data() + size_t(i) * DC );
         }
       }
@@ -1334,7 +1363,10 @@ namespace exaStamp
 
     mark(1);
     // read-out, fitting
-    B.eatom.assign( n_nodes, 0.0 );
+    const bool acc_readout = acc != nullptr && acc->readout_stage( BB, n_central, n_nodes );
+    if( !acc_readout )
+    {
+    B.energy_atom.assign( n_nodes, 0.0 );
     BB.G[NB].assign( n_nodes * DC, 0.0 );
     const int Ce = M.Ce, Ch = M.Ch, K = M.K, DK = D * K;
     const size_t DCe = size_t(D) * Ce;
@@ -1343,9 +1375,9 @@ namespace exaStamp
       std::vector<double> h( 2 * DCe ), fus( size_t(DK) * 2 * Ch ), ll( size_t(DK) * M.rhid ), rr( size_t(DK) * M.rhid ), s( M.rhid ), co( Ch ), pair( 2 * Ch ), zg( Ch ), z( Ch ), y( C ), desc( C );
       std::vector<double> yh( 2 * M.fit_h ), v( M.fit_h ), dv( M.fit_h ), dy( 2 * M.fit_h ), dd( C ), dz( Ch ), dco( Ch ), ds( M.rhid ), dgt( Ch ), dp( 2 * Ch ), dl( size_t(DK) * M.rhid ), dr( size_t(DK) * M.rhid ), dfus( size_t(DK) * 2 * Ch ), dh( 2 * DCe );
 #     pragma omp for schedule(static)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q], ti = B.flat.type[i];
+        const int i = B.flat.central_atoms[q], ti = B.flat.type[i];
         const double* x = BB.X[NB].data() + size_t(i) * DC;
         dpa4_so3( M.lmax, M.rlin1.data(), C, 2 * Ce, x, h.data() );
         // fused [D K][2 Ch]: left and right of each frame side by side
@@ -1371,7 +1403,7 @@ namespace exaStamp
         dpa3_gemm( false, false, 1, 2 * H, C, 1.0, desc.data(), C, M.fw.data(), 2 * H, 1.0, yh.data(), 2 * H );
         double e = M.fout_b;
         for(int a = 0; a < H; a++) { const double sg = dpa4_sig( yh[H + a] ); v[a] = yh[a] * yh[H + a] * sg; e += v[a] * M.fout[a]; }
-        B.eatom[i] = e + M.ebias[ti];
+        B.energy_atom[i] = e + M.ebias[ti];
         // backward: dE/dv = out, to yh, to desc
         for(int a = 0; a < H; a++)
         {
@@ -1404,6 +1436,7 @@ namespace exaStamp
         dpa4_so3_t( M.lmax, M.rlin1.data(), C, 2 * Ce, dh.data(), gi, 1.0 );
       }
     }
+    }
 
     mark(2);
     // reverse blocks
@@ -1411,6 +1444,13 @@ namespace exaStamp
     BB.dX1.resize( n_nodes * DC );
     for(int b = NB - 1; b >= 0; b--)
     {
+      if( acc != nullptr )
+      {
+        acc->reverse_block( b, BB, n_central, n_nodes );
+        exchange( BB.GXp, false, DW );
+        acc->reverse_input( b, BB, n_central, n_nodes );
+        continue;
+      }
       node_prep( b );
       BB.GXp.assign( n_nodes * DW, 0.0 );
       BB.GKn.assign( n_nodes * W, 0.0 );
@@ -1419,11 +1459,11 @@ namespace exaStamp
         static thread_local DPA4Scratch S;
         std::vector<double> x2( DC );
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
-          DPA4AtomState& A = M.store_forward ? BB.store[b][q] : S.own;
-          if( ! M.store_forward ) dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, x2.data() );
+          const int i = B.flat.central_atoms[q];
+          DPA4AtomState& A = store ? BB.store[b][q] : S.own;
+          if( ! store ) dpa4_block_forward( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.X[b].data() + size_t(i) * DC, A, S, x2.data() );
           dpa4_block_vjp( M, M.blocks[b], BB, i, offset[i], BB.ecount[i], nbh, BB.G[b+1].data() + size_t(i) * DC, A, S, BB.dX1.data() + size_t(i) * DC );
         }
       }
@@ -1448,9 +1488,9 @@ namespace exaStamp
       {
       std::vector<double> dn(DC), yn(DC), wn(C + 1);
 #     pragma omp for schedule(static)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q];
+        const int i = B.flat.central_atoms[q];
         double* g = BB.G[b].data() + size_t(i) * DC;
         dpa4_so3_t( M.lmax, P.pre_mix.data(), C, W, BB.GXp.data() + size_t(i) * DW, dn.data() );
         const double* xi = BB.X[b].data() + size_t(i) * DC;
@@ -1464,23 +1504,27 @@ namespace exaStamp
 
     mark(3);
     // initial features backward, geometric chain
+    const bool acc_chain = acc != nullptr && acc->chain_stage( BB, n_central, n_nodes );
+    if( !acc_chain )
+    {
 #   pragma omp parallel
     {
       std::vector<double> ft( 2 * C ), dfl( 2 * C ), Dg( size_t(Em) * Ax ), Ag( size_t(4) * Em ), Fi( 2 * C ), film( 2 * C ), filmn( 2 * C ), Dd( size_t(Em) * Ax );
       std::vector<double> f1z, f1b, f2z, ginb, ghz, ghb, giz, gib, dgg, dgh, dgi, dg2, dr1, h, sh, dh, dhh;
 #     pragma omp for schedule(dynamic, 8)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q];
+        const int i = B.flat.central_atoms[q];
         const int64_t b0 = offset[i];
         const int n = BB.ecount[i];
         const double isd = BB.isd[i];
         const double* G0 = BB.G[0].data() + size_t(i) * DC;
         const double* te = M.te.data() + size_t( B.flat.type[i] ) * C;
         const double* ga = BB.seed.data() + size_t(i) * Em * 4;
-        // film chain, forward values
+        // film chain, forward values (Fi: before the activation)
         dpa3_gemm( true, false, Em, Ax, 4, 1.0, ga, Em, ga, Em, 0.0, Dd.data(), Ax );
         dpa3_gemm( false, false, 1, 2 * C, Em * Ax, 1.0, Dd.data(), Em * Ax, M.s_out.data(), 2 * C, 0.0, film.data(), 2 * C );
+        std::copy( film.begin(), film.begin() + 2 * C, Fi.begin() );
         if( M.s_a[4] ) dpa4_silu_n( film.data(), 2 * C );
         dpa4_rms( M.film_s, C, film.data(), filmn.data() );
         dpa4_rms( M.film_f, C, film.data() + C, filmn.data() + C );
@@ -1493,6 +1537,7 @@ namespace exaStamp
         std::fill( dfl.begin(), dfl.end(), 0.0 );
         dpa4_rms_t( M.film_s, C, film.data(), ft.data(), dfl.data() );
         dpa4_rms_t( M.film_f, C, film.data() + C, ft.data() + C, dfl.data() + C );
+        if( M.s_a[4] ) dpa4_dsilu_n( Fi.data(), 2 * C, dfl.data() );
         dpa3_gemm( false, true, 1, Em * Ax, 2 * C, 1.0, dfl.data(), 2 * C, M.s_out.data(), 2 * C, 0.0, Dg.data(), Em * Ax );
         // Dd[a][b] = sum_x ga[x][a] ga[x][b]: dga[x][a] = sum_b Dg[a][b] ga[x][b] + (a < Ax) sum_e Dg[e][a] ga[x][e]
         for(int x = 0; x < 4; x++)
@@ -1652,14 +1697,18 @@ namespace exaStamp
       }
     }
 
+    }
+
     mark(4);
     // forces, per-atom virials, energies into the grid
-    B.f.assign( 3 * n_nodes, 0.0 );
-    B.vatom.assign( 9 * n_nodes, 0.0 );
-#   pragma omp parallel for schedule(dynamic, 16)
-    for(int q = 0; q < inum; q++)
+    if( !acc_chain )
     {
-      const int i = B.flat.ilist[q];
+    B.f.assign( 3 * n_nodes, 0.0 );
+    B.virial_atom.assign( 9 * n_nodes, 0.0 );
+#   pragma omp parallel for schedule(dynamic, 16)
+    for(int q = 0; q < n_central; q++)
+    {
+      const int i = B.flat.central_atoms[q];
       double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
       const int n = BB.ecount[i];
       for(int64_t b = offset[i]; b < offset[i] + n; b++)
@@ -1673,8 +1722,12 @@ namespace exaStamp
       }
       DPA3RowLock l( &B.locks[i] );
       for(int x = 0; x < 3; x++) B.f[3*size_t(i) + x] += fi[x];
-      for(int x = 0; x < 9; x++) B.vatom[9*size_t(i) + x] += vi[x];
+      for(int x = 0; x < 9; x++) B.virial_atom[9*size_t(i) + x] += vi[x];
     }
+    }
+    const double* fo = acc_chain ? BB.f.data() : B.f.data();
+    const double* vo = acc_chain ? BB.virial_atom.data() : B.virial_atom.data();
+    const double* eo = acc_readout ? BB.energy_atom.data() : B.energy_atom.data();
 #   pragma omp parallel for schedule(static)
     for(size_t c = 0; c < ncells; c++)
     {
@@ -1682,13 +1735,13 @@ namespace exaStamp
       for(size_t p = 0; p < np; p++)
       {
         const size_t i = poff[c] + p;
-        cells[c][field::fx][p] += B.f[3*i] * conv_energy;
-        cells[c][field::fy][p] += B.f[3*i+1] * conv_energy;
-        cells[c][field::fz][p] += B.f[3*i+2] * conv_energy;
-        cells[c][field::ep][p] += B.eatom[i] * conv_energy;
+        cells[c][field::fx][p] += fo[3*i] * conv_energy;
+        cells[c][field::fy][p] += fo[3*i+1] * conv_energy;
+        cells[c][field::fz][p] += fo[3*i+2] * conv_energy;
+        cells[c][field::ep][p] += eo[i] * conv_energy;
         if constexpr ( has_virial_field )
         {
-          const double* v = B.vatom.data() + 9*i;
+          const double* v = vo + 9*i;
           cells[c][field::virial][p] += Mat3d{ v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8] } * conv_energy;
         }
       }

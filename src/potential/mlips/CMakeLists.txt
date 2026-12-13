@@ -26,6 +26,8 @@ set(EXASTAMP_MLIP_UTILS_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/utils/include)
 add_subdirectory(deepmd)
 # Moment Tensor Potential
 add_subdirectory(mtp)
+# MACE (TurboMACE .tmace models), native kernels
+add_subdirectory(mace)
 # Neural Network Potential
 add_subdirectory(n2p2)
 # Atomic Cluster Expansion Potential (ML-PACE), native kernels of the shared ACE engine

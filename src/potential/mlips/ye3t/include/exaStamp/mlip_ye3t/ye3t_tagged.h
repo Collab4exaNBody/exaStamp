@@ -17,7 +17,7 @@ under the License.
 
 #pragma once
 
-// Tagged-Cauchy correction of a YE3T composite model (ye3t-lammps model_family tagged_cauchy, slice v2 with a .yace
+// Tagged-Cauchy correction of a YE3T composite model (ye3t model_family tagged_cauchy, slice v2 with a .yace
 // backbone), flat tables and onika kernels, CPU and GPU, fp64. For a central atom i of element mu, over its edges
 // j (r_ij = r_j - r_i, neighbour element nu):
 //   components phi_c(r_ij) = R_n(r) Y_c(r_ij / r), n = radial channel of c (PACE ChebExpCos base g_n, analytic), Y_c a
@@ -36,6 +36,8 @@ under the License.
 #include <exaStamp/mlip_utils/mlip_flat_bonds.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
+#include <onika/atomic.h>
 #include <onika/memory/allocator.h>
 #include <onika/parallel/parallel_for.h>
 
@@ -211,7 +213,7 @@ namespace exaStamp
 
         ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t a ) const
         {
-          const int i = bv.ilist[c0+a], ti = bv.type[i];
+          const int i = bv.central_atoms[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
           const int jnum = int( bv.offset[i+1] - b0 );
           double* s = scratch + ONIKA_CU_VALUE_IF_CUDA( a , size_t( ONIKA_CU_BLOCK_IDX ) ) * nscratch;
@@ -292,7 +294,7 @@ namespace exaStamp
               -- top;
             }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
 
           // pass 2: forces
           for(int c=0;c<t.ncomp;c++) GA[c] = 0.0;
@@ -349,7 +351,7 @@ namespace exaStamp
             vi[3] -= dx * fv[1]; vi[4] -= dx * fv[2]; vi[5] -= dy * fv[2];
           }
           for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 
@@ -396,6 +398,7 @@ namespace exaStamp
       }
 
       // host kernel: one atom per call, its edges by blocks of kTaggedLanes in SIMD lanes (padding lanes: zero components)
+      // host only (OpenMP threads): its atomics are onika::inplace_atomic_add, an OpenMP atomic; not atomic in device code
       struct TaggedHostFunctor
       {
         Ye3tTaggedView t;
@@ -409,7 +412,7 @@ namespace exaStamp
         inline void operator () ( size_t a ) const
         {
           constexpr int L = kTaggedLanes;
-          const int i = bv.ilist[a], ti = bv.type[i];
+          const int i = bv.central_atoms[a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
           const int jnum = int( bv.offset[i+1] - b0 );
           const int C = t.ncomp, N = t.nmnode;
@@ -585,7 +588,7 @@ namespace exaStamp
             }
             while( top >= 1 ) { const int u = pvar[top]; GX[u] += ar[top] * pvs[top-1]; ar[top-1] += ar[top] * X[u]; -- top; }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
           lap(2);
           if( nb == 0 ) return;
 
@@ -633,16 +636,16 @@ namespace exaStamp
               const int jj = el[b*L+l], j = bv.j[b0+jj];
               const double* d = bv.rij + 3 * ( b0 + jj );
               const double x0 = f0[l], x1 = f1[l], x2 = f2[l];
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) ] , -x0 );
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) + 1 ] , -x1 );
-              ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(j) + 2 ] , -x2 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) ] , -x0 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) + 1 ] , -x1 );
+              ::onika::inplace_atomic_add( out.f[ 3 * size_t(j) + 2 ] , -x2 );
               fi[0] += x0; fi[1] += x1; fi[2] += x2;
               vi[0] -= d[0] * x0; vi[1] -= d[1] * x1; vi[2] -= d[2] * x2;
               vi[3] -= d[0] * x1; vi[4] -= d[0] * x2; vi[5] -= d[1] * x2;
             }
           }
-          for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
           lap(3);
         }
       };
@@ -655,8 +658,8 @@ namespace exaStamp
                                      bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace ye3t_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const Ye3tTaggedView tv = make_tagged_view( T );
       static const bool prof = std::getenv( "YE3T_PROF" ) != nullptr;
       static double tprof = 0.0;
@@ -665,18 +668,18 @@ namespace exaStamp
       {
         const size_t rec = tagged_record( tv );
         const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-        const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(rec) , 2.0e9 ) ) ) );
+        const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(rec) , 2.0e9 ) ) ) );
         buf.scratch.resize( rec * size_t(chunk) );
-        for(int c0=0;c0<inum;c0+=chunk)
+        for(int c0=0;c0<n_central;c0+=chunk)
         {
-          const int nc = std::min( chunk , inum - c0 );
+          const int nc = std::min( chunk , n_central - c0 );
           pec.flat( nc , TaggedFunctor{ tv, bv, out, buf.scratch.data(), rec, c0 } , "ye3t_tagged" );
         }
       }
       else
       {
         size_t jmax = 0;
-        for(int q=0;q<inum;q++) { const int i = bv.ilist[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
+        for(int q=0;q<n_central;q++) { const int i = bv.central_atoms[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
         const size_t rec = ( host_tagged_scratch( tv, jmax ) + kTaggedLanes - 1 ) / kTaggedLanes * kTaggedLanes;
         // the allocator only guarantees the SIMD alignment of the build (32 bytes with AVX2): over-allocate one cache
         // line and align the base to 64 bytes, so that every per-thread slot (rec is a multiple of 8 doubles) starts on a line
@@ -684,14 +687,14 @@ namespace exaStamp
         double* scr = buf.scratch.data();
         scr += ( ( 64 - reinterpret_cast<uintptr_t>( scr ) % 64 ) % 64 ) / sizeof(double);
 #       pragma omp parallel for schedule(dynamic,16)
-        for(int q=0;q<inum;q++) TaggedHostFunctor{ tv, bv, out, scr, rec, jmax, prof }( q );
+        for(int q=0;q<n_central;q++) TaggedHostFunctor{ tv, bv, out, scr, rec, jmax, prof }( q );
       }
       if( prof )
       {
         tprof += std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
         std::fprintf( stderr, "YE3T_PROF tagged %.3f s (comp %.3f pass1 %.3f readout %.3f pass2 %.3f)\n", tprof, tprof_stage()[0], tprof_stage()[1], tprof_stage()[2], tprof_stage()[3] );
       }
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
 
   }
