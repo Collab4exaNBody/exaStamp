@@ -95,7 +95,7 @@ namespace exaStamp
           if( ft < 0 ) { lout << "ReaxFF: species " << species->at(s).name() << " (" << el << ") not in " << fname << ", ignored by ReaxFF" << std::endl; continue; }
           ctx.species_type[s] = int( ctx.ptype_to_ffield.size() );
           ctx.ptype_to_ffield.push_back( ft );
-          map_str << " " << species->at(s).name() << "->" << ctx.params.sbp[ft].name;
+          map_str << " " << species->at(s).name() << "->" << ctx.params.atom_prm[ft].name;
         }
         if( ctx.ptype_to_ffield.empty() ) fatal_error() << "reaxff_init: no species of the simulation is in " << fname << std::endl;
         ctx.initialized = true;
@@ -108,7 +108,7 @@ namespace exaStamp
         if( ctx.control.tapered )
           lout << "ReaxFF tapered      : bond orders switched over [" << ctx.params.bo_cut() << "," << ctx.params.bo_cut() * ( 1.0 + ctx.control.taper_bo )
                << "], angles/torsions over [" << ctx.control.thb_cut << "," << ctx.control.thb_cut * ( 1.0 + ctx.control.taper_bo )
-               << "], hbond BO over [" << reaxff::HB_THRESHOLD << "," << reaxff::HB_THRESHOLD * ( 1.0 + ctx.control.taper_bo )
+               << "], hbond BO over [" << reaxff::HBOND_BO_MIN << "," << reaxff::HBOND_BO_MIN * ( 1.0 + ctx.control.taper_bo )
                << "], hbond distance over [" << ctx.control.hbond_cut * ( 1.0 - ctx.control.taper_hb ) << "," << ctx.control.hbond_cut << "] ang"
                << ( ctx.control.taper_products ? ", product cutoffs switched" : ", no product cutoffs" ) << std::endl;
         if( std::abs( ctx.params.nonb_low() ) > 0.01 ) lout << "ReaxFF warning: non-zero lower taper-radius cutoff" << std::endl;

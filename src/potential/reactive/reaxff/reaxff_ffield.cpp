@@ -76,7 +76,7 @@ namespace exaStamp
     int ReaxFFParams::type_of(const std::string& element) const
     {
       const std::string e = upper( element ).substr( 0, 3 );
-      for(int t=0;t<nt;t++) if( e == sbp[t].name ) return t;
+      for(int t=0;t<nt;t++) if( e == atom_prm[t].name ) return t;
       return -1;
     }
 
@@ -98,8 +98,8 @@ namespace exaStamp
       auto w = r.values( 1, "number of global parameters" );
       int n = r.i( w, 0 );
       if( n < 1 ) r.error( "invalid number of global parameters" );
-      P.gp.resize( n );
-      for(int k=0;k<n;k++) { w = r.values( 1, "global parameter" ); P.gp[k] = r.d( w, 0 ); }
+      P.general_prm.resize( n );
+      for(int k=0;k<n;k++) { w = r.values( 1, "global parameter" ); P.general_prm[k] = r.d( w, 0 ); }
       if( n < 36 ) r.error( "too few global parameters" );
 
       // atom types: count line + 3 comment lines
@@ -108,11 +108,11 @@ namespace exaStamp
       if( nt < 1 ) r.error( "invalid number of atom types" );
       r.skip(); r.skip(); r.skip();
       P.nt = nt;
-      P.sbp.assign( nt, SingleBody{} );
-      P.tbp.assign( size_t(nt)*nt, TwoBody{} );
-      P.thbp.assign( size_t(nt)*nt*nt, ThreeBody{} );
-      P.hbp.assign( size_t(nt)*nt*nt, HBond{} );
-      P.fbp.assign( size_t(nt)*nt*nt*nt, FourBody{} );
+      P.atom_prm.assign( nt, SingleBody{} );
+      P.pair_prm.assign( size_t(nt)*nt, TwoBody{} );
+      P.angle_prm.assign( size_t(nt)*nt*nt, ThreeBody{} );
+      P.hbond_prm.assign( size_t(nt)*nt*nt, HBond{} );
+      P.torsion_prm.assign( size_t(nt)*nt*nt*nt, FourBody{} );
       std::vector<char> tor_flag( size_t(nt)*nt*nt*nt, 0 );
       auto T2 = [nt](int a,int b){ return size_t(a)*nt+b; };
       auto T3 = [nt](int a,int b,int c){ return (size_t(a)*nt+b)*nt+c; };
@@ -120,7 +120,7 @@ namespace exaStamp
 
       for(int t=0;t<nt;t++)
       {
-        SingleBody& s = P.sbp[t];
+        SingleBody& s = P.atom_prm[t];
         w = r.values( 9, "atom line 1" );
         const std::string el = upper( w[0] );
         for(size_t k=0;k<3 && k<el.size();k++) s.name[k] = el[k];
@@ -153,7 +153,7 @@ namespace exaStamp
       // equate vval3 to valf for first-row elements (25/10/2004)
       for(int t=0;t<nt;t++)
       {
-        SingleBody& s = P.sbp[t];
+        SingleBody& s = P.atom_prm[t];
         if( s.mass < 21 && s.valency_val != s.valency_boc )
         {
           P.warnings.push_back( std::string("changed valency_val to valency_boc for ") + s.name );
@@ -173,7 +173,7 @@ namespace exaStamp
         const bool in = a < nt && b < nt;
         if( in )
         {
-          for( auto* t : { &P.tbp[T2(a,b)], &P.tbp[T2(b,a)] } )
+          for( auto* t : { &P.pair_prm[T2(a,b)], &P.pair_prm[T2(b,a)] } )
           {
             t->De_s = r.d(w,2); t->De_p = r.d(w,3); t->De_pp = r.d(w,4); t->p_be1 = r.d(w,5); t->p_bo5 = r.d(w,6);
             t->v13cor = r.d(w,7); t->p_bo6 = r.d(w,8); t->p_ovun1 = r.d(w,9);
@@ -182,7 +182,7 @@ namespace exaStamp
         w = r.values( 7, "bond line 2" );
         if( in )
         {
-          for( auto* t : { &P.tbp[T2(a,b)], &P.tbp[T2(b,a)] } )
+          for( auto* t : { &P.pair_prm[T2(a,b)], &P.pair_prm[T2(b,a)] } )
           {
             t->p_be2 = r.d(w,0); t->p_bo3 = r.d(w,1); t->p_bo4 = r.d(w,2); t->p_bo1 = r.d(w,4); t->p_bo2 = r.d(w,5);
             t->ovc = ( w.size() > 6 ) ? r.d(w,6) : 0.0;
@@ -194,9 +194,9 @@ namespace exaStamp
       for(int a=0;a<nt;a++)
       for(int b=a;b<nt;b++)
       {
-        const SingleBody& si = P.sbp[a];
-        const SingleBody& sj = P.sbp[b];
-        for( auto* t : { &P.tbp[T2(a,b)], &P.tbp[T2(b,a)] } )
+        const SingleBody& si = P.atom_prm[a];
+        const SingleBody& sj = P.atom_prm[b];
+        for( auto* t : { &P.pair_prm[T2(a,b)], &P.pair_prm[T2(b,a)] } )
         {
           t->r_s = 0.5 * ( sj.r_s + si.r_s );
           t->r_p = 0.5 * ( sj.r_pi + si.r_pi );
@@ -213,7 +213,7 @@ namespace exaStamp
           t->ecore = std::sqrt( si.ecore2 * sj.ecore2 );
           t->acore = std::sqrt( si.acore2 * sj.acore2 );
           t->lgcij = std::sqrt( si.lgcij * sj.lgcij );
-          t->lgre = 2.0 * P.gp[35] * std::sqrt( si.lgre * sj.lgre );
+          t->lgre = 2.0 * P.general_prm[35] * std::sqrt( si.lgre * sj.lgre );
         }
       }
 
@@ -228,7 +228,7 @@ namespace exaStamp
         if( a < nt && b < nt )
         {
           double v;
-          for( auto* t : { &P.tbp[T2(a,b)], &P.tbp[T2(b,a)] } )
+          for( auto* t : { &P.pair_prm[T2(a,b)], &P.pair_prm[T2(b,a)] } )
           {
             v = r.d(w,2); if( v > 0.0 ) t->D = v;
             v = r.d(w,3); if( v > 0.0 ) t->r_vdW = 2 * v;
@@ -250,10 +250,10 @@ namespace exaStamp
         if( a < 0 || b < 0 || c < 0 ) r.error( "inconsistent force field file" );
         if( a < nt && b < nt && c < nt )
         {
-          ThreeBody& h1 = P.thbp[T3(a,b,c)];
-          ThreeBody& h2 = P.thbp[T3(c,b,a)];
+          ThreeBody& h1 = P.angle_prm[T3(a,b,c)];
+          ThreeBody& h2 = P.angle_prm[T3(c,b,a)];
           const int cnt = h1.cnt;
-          if( cnt >= MAX_3BODY_PARAM || h2.cnt >= MAX_3BODY_PARAM ) r.error( "too many angle parameter sets for one triplet" );
+          if( cnt >= MAX_ANGLE_SETS || h2.cnt >= MAX_ANGLE_SETS ) r.error( "too many angle parameter sets for one triplet" );
           h1.cnt ++;
           h2.cnt ++;   // both counters incremented, both written at index cnt (same counter for a != c)
           ThreeBodyParam pr;
@@ -279,9 +279,9 @@ namespace exaStamp
           if( a < nt && b < nt && c < nt && d < nt )
           {
             tor_flag[T4(a,b,c,d)] = tor_flag[T4(d,c,b,a)] = 1;
-            P.fbp[T4(a,b,c,d)].cnt = P.fbp[T4(d,c,b,a)].cnt = 1;
-            P.fbp[T4(a,b,c,d)].prm[0] = pr;
-            P.fbp[T4(d,c,b,a)].prm[0] = pr;
+            P.torsion_prm[T4(a,b,c,d)].cnt = P.torsion_prm[T4(d,c,b,a)].cnt = 1;
+            P.torsion_prm[T4(a,b,c,d)].prm[0] = pr;
+            P.torsion_prm[T4(d,c,b,a)].prm[0] = pr;
           }
         }
         else if( b < nt && c < nt )    // 0-X-Y-0 form
@@ -289,8 +289,8 @@ namespace exaStamp
           for(int p=0;p<nt;p++)
           for(int o=0;o<nt;o++)
           {
-            if( tor_flag[T4(p,b,c,o)] == 0 ) { P.fbp[T4(p,b,c,o)].cnt = 1; P.fbp[T4(p,b,c,o)].prm[0] = pr; }
-            if( tor_flag[T4(o,c,b,p)] == 0 ) { P.fbp[T4(o,c,b,p)].cnt = 1; P.fbp[T4(o,c,b,p)].prm[0] = pr; }
+            if( tor_flag[T4(p,b,c,o)] == 0 ) { P.torsion_prm[T4(p,b,c,o)].cnt = 1; P.torsion_prm[T4(p,b,c,o)].prm[0] = pr; }
+            if( tor_flag[T4(o,c,b,p)] == 0 ) { P.torsion_prm[T4(o,c,b,p)].cnt = 1; P.torsion_prm[T4(o,c,b,p)].prm[0] = pr; }
           }
         }
       }
@@ -310,7 +310,7 @@ namespace exaStamp
         if( a < 0 || b < 0 || c < 0 ) r.error( "inconsistent force field file" );
         if( a < nt && b < nt && c < nt )
         {
-          HBond& h = P.hbp[T3(a,b,c)];
+          HBond& h = P.hbond_prm[T3(a,b,c)];
           h.r0_hb = r.d(w,3); h.p_hb1 = r.d(w,4); h.p_hb2 = r.d(w,5); h.p_hb3 = r.d(w,6);
         }
       }
@@ -323,24 +323,24 @@ namespace exaStamp
       const int ft = P.nt;
       for(int t : map) if( t < 0 || t >= ft ) throw std::runtime_error( "ReaxFF: potential type not in the force field" );
 
-      st.gp.assign( P.gp.begin(), P.gp.end() );
-      st.sbp.resize( nt );
-      st.tbp.resize( size_t(nt)*nt );
-      st.thbp.resize( size_t(nt)*nt*nt );
-      st.hbp.resize( size_t(nt)*nt*nt );
-      st.fbp.resize( size_t(nt)*nt*nt*nt );
+      st.general_prm.assign( P.general_prm.begin(), P.general_prm.end() );
+      st.atom_prm.resize( nt );
+      st.pair_prm.resize( size_t(nt)*nt );
+      st.angle_prm.resize( size_t(nt)*nt*nt );
+      st.hbond_prm.resize( size_t(nt)*nt*nt );
+      st.torsion_prm.resize( size_t(nt)*nt*nt*nt );
       for(int a=0;a<nt;a++)
       {
-        st.sbp[a] = P.sbp[ map[a] ];
+        st.atom_prm[a] = P.atom_prm[ map[a] ];
         for(int b=0;b<nt;b++)
         {
-          st.tbp[size_t(a)*nt+b] = P.tbp[ size_t(map[a])*ft + map[b] ];
+          st.pair_prm[size_t(a)*nt+b] = P.pair_prm[ size_t(map[a])*ft + map[b] ];
           for(int c=0;c<nt;c++)
           {
             const size_t f3 = ( size_t(map[a])*ft + map[b] )*ft + map[c];
-            st.thbp[(size_t(a)*nt+b)*nt+c] = P.thbp[f3];
-            st.hbp[(size_t(a)*nt+b)*nt+c] = P.hbp[f3];
-            for(int d=0;d<nt;d++) st.fbp[((size_t(a)*nt+b)*nt+c)*nt+d] = P.fbp[ f3*ft + map[d] ];
+            st.angle_prm[(size_t(a)*nt+b)*nt+c] = P.angle_prm[f3];
+            st.hbond_prm[(size_t(a)*nt+b)*nt+c] = P.hbond_prm[f3];
+            for(int d=0;d<nt;d++) st.torsion_prm[((size_t(a)*nt+b)*nt+c)*nt+d] = P.torsion_prm[ f3*ft + map[d] ];
           }
         }
       }
@@ -348,12 +348,12 @@ namespace exaStamp
       ReaxFFParamsRO ro;
       ro.nt = nt;
       ro.vdw_type = P.vdw_type;
-      ro.gp = st.gp.data();
-      ro.sbp = st.sbp.data();
-      ro.tbp = st.tbp.data();
-      ro.thbp = st.thbp.data();
-      ro.hbp = st.hbp.data();
-      ro.fbp = st.fbp.data();
+      ro.general_prm = st.general_prm.data();
+      ro.atom_prm = st.atom_prm.data();
+      ro.pair_prm = st.pair_prm.data();
+      ro.angle_prm = st.angle_prm.data();
+      ro.hbond_prm = st.hbond_prm.data();
+      ro.torsion_prm = st.torsion_prm.data();
       ro.bo_cut = P.bo_cut();
       ro.nonb_low = P.nonb_low();
       ro.nonb_cut = P.nonb_cut();

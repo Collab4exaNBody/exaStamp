@@ -17,7 +17,7 @@ under the License.
 
 // reaxff_nonbonded: ReaxFF non-bonded terms (without lgvdw, ACKS2 and tabulation):
 //   - polarisation self energy  E_pol = 23.02 (chi q + eta/2 q^2)          (owned atoms)
-//   - van der Waals (shielded Morse, inner wall) and shielded Coulomb C_ele q_i q_j / cbrt(r^3 + gamma^-3), both times
+//   - van der Waals (shielded Morse, inner wall) and shielded Coulomb COULOMB_KCAL_ANG q_i q_j / cbrt(r^3 + gamma^-3), both times
 //     the 7th order taper Tap(r) on [nonb_low, nonb_cut]
 // over the full neighbour list: each owned atom gets the force of all its pairs and half their energy, so no force
 // goes to the ghosts. Charges from field::charge (QEq, or fixed). Kernels in kcal/mol and angstrom.
@@ -86,7 +86,7 @@ namespace exaStamp
         const ReaxFFParamsRO& p = *P;
         const double cut_nbsq = p.nonb_cut * p.nonb_cut;
         const double* tap = p.Tap;
-        const double* gp = p.gp;
+        const double* general_prm = p.general_prm;
         const int vdwflag = p.vdw_type;
 
         const auto* __restrict__ ty = cells[c][field::type];
@@ -106,8 +106,8 @@ namespace exaStamp
 
           if( itype >= 0 )
           {
-            const double chi = p.sbp[itype].chi;
-            const double eta = p.sbp[itype].eta;
+            const double chi = p.atom_prm[itype].chi;
+            const double eta = p.atom_prm[itype].eta;
             const double epol = EV_TO_KCALMOL * ( chi * qi + ( 0.5 * eta ) * qi * qi );
             en += epol;
             sum_pol += epol;
@@ -167,10 +167,10 @@ namespace exaStamp
 
                 if( vdwflag == 1 || vdwflag == 3 )
                 {
-                  const double tmp_var = pow( rij, gp[28] - 2.0 );
+                  const double tmp_var = pow( rij, general_prm[28] - 2.0 );
                   const double powr_vdw = tmp_var * rij * rij;
-                  const double powgi_vdw = pow( 1.0 / gamma_w, gp[28] );
-                  double dfn13 = pow( powr_vdw + powgi_vdw, 1.0 / gp[28] - 1.0 );
+                  const double powgi_vdw = pow( 1.0 / gamma_w, general_prm[28] );
+                  double dfn13 = pow( powr_vdw + powgi_vdw, 1.0 / general_prm[28] - 1.0 );
                   const double fn13 = dfn13 * ( powr_vdw + powgi_vdw );
                   dfn13 = dfn13 * tmp_var;
                   const double exp2 = exp( 0.5 * alpha * ( 1.0 - fn13 / r_vdw ) );
@@ -198,8 +198,8 @@ namespace exaStamp
                 const double shld = tb.gamma;
                 const double denom1 = rij * rij * rij + shld;
                 const double denom3 = cbrt( denom1 );
-                const double ecoul = C_ele * qi * qj * Tap / denom3;
-                const double fcoul = C_ele * qi * qj * ( dTap - Tap * rij / denom1 ) / denom3;
+                const double ecoul = COULOMB_KCAL_ANG * qi * qj * Tap / denom3;
+                const double fcoul = COULOMB_KCAL_ANG * qi * qj * ( dTap - Tap * rij / denom1 ) / denom3;
 
                 const double ftotal = fvdwl + fcoul;
                 const Vec3d fe = d * ftotal;

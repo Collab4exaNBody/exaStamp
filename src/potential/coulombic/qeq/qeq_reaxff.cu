@@ -106,7 +106,7 @@ namespace exaStamp
     };
 
     // matrix values of the owned rows (calculate_H)
-    struct ComputeHFunctor
+    struct CoulombMatrixFunctor
     {
       reactive::BondListView H; const char* local = nullptr; const QEqParamsRO* P = nullptr; double* val = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -270,7 +270,7 @@ namespace exaStamp
     ADD_SLOT( double                    , swa               , INPUT , 0.0 , DocString{"lower taper radius (ang)"} );
     ADD_SLOT( double                    , swb               , INPUT , 10.0 , DocString{"upper taper radius (ang), interaction cutoff"} );
     ADD_SLOT( double                    , tolerance         , INPUT , 1.0e-6 , DocString{"CG relative residual tolerance"} );
-    ADD_SLOT( bool                      , consistent_coulomb, INPUT , false , DocString{"matrix Coulomb constant C_ele/23.02 = 14.4250 eV.ang, consistent with the ReaxFF energy (C_ele = 332.06371 kcal/mol.ang, chi and eta x 23.02): the charges then minimise the reported energy and the forces are its exact gradient. Default false: 14.4, as the reference codes (forces not exactly conservative)"} );
+    ADD_SLOT( bool                      , consistent_coulomb, INPUT , false , DocString{"matrix Coulomb constant 332.06371/23.02 = 14.4250 eV.ang, consistent with the ReaxFF energy (332.06371 kcal/mol.ang, chi and eta x 23.02): the charges then minimise the reported energy and the forces are its exact gradient. Default false: 14.4, as the reference codes (forces not exactly conservative)"} );
     ADD_SLOT( long                      , maxiter           , INPUT , 200 , DocString{"maximum CG iterations"} );
     ADD_SLOT( bool                      , verbose           , INPUT , false , DocString{"print iterations and charge sums"} );
     ADD_SLOT( double                    , rcut_max          , INPUT_OUTPUT , 0.0 );
@@ -292,7 +292,7 @@ namespace exaStamp
         {
           const int t = reaxff->species_type[s];
           if( t < 0 ) continue;
-          const auto& sb = reaxff->params.sbp[ reaxff->ptype_to_ffield[t] ];
+          const auto& sb = reaxff->params.atom_prm[ reaxff->ptype_to_ffield[t] ];
           wk.chi[s] = sb.chi; wk.eta[s] = sb.eta; wk.gamma[s] = sb.gamma;
         }
       }
@@ -336,7 +336,7 @@ namespace exaStamp
       {
         const double a = *swa, b = *swb;
         const double d7 = pow( b - a, 7 ), a2 = a*a, a3 = a2*a, b2 = b*b, b3 = b2*b;
-        Pv.coul = *consistent_coulomb ? reaxff::C_ele / reaxff::EV_TO_KCALMOL : COULOMB_EV_ANG;
+        Pv.coul = *consistent_coulomb ? reaxff::COULOMB_KCAL_ANG / reaxff::EV_TO_KCALMOL : COULOMB_EV_ANG;
         Pv.Tap[7] =  20.0 / d7;
         Pv.Tap[6] = -70.0 * (a + b) / d7;
         Pv.Tap[5] =  84.0 * (a2 + 3.0*a*b + b2) / d7;
@@ -364,7 +364,7 @@ namespace exaStamp
 
       QEqGatherFunctor<typename GridT::CellParticles> ga{ grid->cells(), grid->cell_particle_offset_data(), grid->dimension(), ssize_t( grid->ghost_layers() ), wk.local.data(), wk.tag.data() };
       pec.flat( grid->number_of_cells() , ga , "qeq_gather" );
-      pec.flat( n , ComputeHFunctor{ Hv, wk.local.data(), P, wk.Hval.data() } , "qeq_compute_H" );
+      pec.flat( n , CoulombMatrixFunctor{ Hv, wk.local.data(), P, wk.Hval.data() } , "qeq_coulomb_matrix" );
 
       // history of the owned atoms: kept in flat order if the owned atoms did not move in the flat order, else remapped
       bool same_order = wk.has_prev && wk.prev_n == n;

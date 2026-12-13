@@ -18,8 +18,8 @@ under the License.
 #pragma once
 
 // ReaxFF bonded kernels on the flat atoms (owned + ghosts, reactive_bond_list.h; "local" = owned).
-//   all atoms:   BuildListsFull, BondOrder1/2/3, UpdateBond, Bond2
-//   owned atoms: Bond1, Multi1/2, angles, torsions, hydrogen bonds
+//   all atoms:   uncorrected and corrected bond orders, coordination, reverse bond derivatives, bond order forces
+//   owned atoms: bond energy, over/under coordination and lone pair energies, angles, torsions, hydrogen bonds
 // A pair seen from both rows is processed once (pair_skip). Forces go to owned and ghost atoms
 // (update_force_energy_from_ghost afterwards). Units: kcal/mol, angstrom.
 
@@ -102,24 +102,24 @@ namespace exaStamp
                                                    double& BO_s, double& BO_pi, double& BO_pi2, double& C12, double& C34, double& C56 )
     {
       const TwoBody& t = P.tb( itype, jtype );
-      if( P.sbp[itype].r_s > 0 && P.sbp[jtype].r_s > 0 )
+      if( P.atom_prm[itype].r_s > 0 && P.atom_prm[jtype].r_s > 0 )
       {
         C12 = t.p_bo1 * ( ( t.p_bo2 != 0 ) ? pow( rij / t.r_s, t.p_bo2 ) : 1.0 );
         BO_s = ( 1.0 + P.bo_cut ) * exp( C12 );
       } else BO_s = C12 = 0;
-      if( P.sbp[itype].r_pi > 0 && P.sbp[jtype].r_pi > 0 )
+      if( P.atom_prm[itype].r_pi > 0 && P.atom_prm[jtype].r_pi > 0 )
       {
         C34 = t.p_bo3 * ( ( t.p_bo4 != 0 ) ? pow( rij / t.r_p, t.p_bo4 ) : 1.0 );
         BO_pi = exp( C34 );
       } else BO_pi = C34 = 0;
-      if( P.sbp[itype].r_pi_pi > 0 && P.sbp[jtype].r_pi_pi > 0 )
+      if( P.atom_prm[itype].r_pi_pi > 0 && P.atom_prm[jtype].r_pi_pi > 0 )
       {
         C56 = t.p_bo5 * ( ( t.p_bo6 != 0 ) ? pow( rij / t.r_pp, t.p_bo6 ) : 1.0 );
         BO_pi2 = exp( C56 );
       } else BO_pi2 = C56 = 0;
     }
 
-    // bond list filter: r <= bond_cut and BO' >= bo_cut (BuildListsHalfPreview); tapered: one of the components above
+    // bond list filter: r <= bond_cut and BO' >= bo_cut; tapered: one of the components above
     // bo_cut (the others give a zero tapered bond order)
     struct KeepBond
     {
@@ -134,20 +134,20 @@ namespace exaStamp
       }
     };
 
-    // hydrogen bond list filter: H (p_hbond 1) to acceptor (p_hbond 2) within hbond_cut (build_hb_list)
+    // hydrogen bond list filter: H (p_hbond 1) to acceptor (p_hbond 2) within hbond_cut
     struct KeepHBond
     {
       const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline bool operator () ( int itype, int jtype, double rsq ) const
       {
-        return P->hbond_cut > 0.0 && rsq <= P->hbond_cut * P->hbond_cut && P->sbp[itype].p_hbond == 1 && P->sbp[jtype].p_hbond == 2;
+        return P->hbond_cut > 0.0 && rsq <= P->hbond_cut * P->hbond_cut && P->atom_prm[itype].p_hbond == 1 && P->atom_prm[jtype].p_hbond == 2;
       }
     };
 
     template<class CellsT> using GatherAtomsFunctor = reactive::GatherAtomsFunctor<CellsT>;
 
-    // BuildListsFull: BO', its derivatives, total_bo (all atoms)
-    struct BuildListsFullFunctor
+    // uncorrected bond orders BO', their derivatives, total_bo (all atoms)
+    struct UncorrectedBondOrderFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -203,7 +203,7 @@ namespace exaStamp
       }
     };
 
-    struct BondOrder1Functor
+    struct DeltaPrimeFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -211,13 +211,13 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( itype < 0 ) return;
-        w.Deltap[i] = w.total_bo[i] - P->sbp[itype].valency;
-        w.Deltap_boc[i] = w.total_bo[i] - P->sbp[itype].valency_val;
+        w.Deltap[i] = w.total_bo[i] - P->atom_prm[itype].valency;
+        w.Deltap_boc[i] = w.total_bo[i] - P->atom_prm[itype].valency_val;
       }
     };
 
-    // BondOrder2: corrected bond orders and their derivative coefficients
-    struct BondOrder2Functor
+    // corrected bond orders and their derivative coefficients
+    struct CorrectedBondOrderFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -226,15 +226,15 @@ namespace exaStamp
         const int itype = w.type[i];
         w.CdDelta[i] = 0.0;
         if( itype < 0 ) { w.total_bo[i] = 0.0; return; }
-        const double p_boc1 = P->gp[0];
-        const double p_boc2 = P->gp[1];
-        const double val_i = P->sbp[itype].valency;
+        const double p_boc1 = P->general_prm[0];
+        const double p_boc2 = P->general_prm[1];
+        const double val_i = P->atom_prm[itype].valency;
         double total_bo = 0.0;
         for(int64_t q=w.bo_first[i];q<w.bo_first[i+1];q++)
         {
           const int j = w.bo_list[q];
           const int jtype = w.type[j];
-          const double val_j = P->sbp[jtype].valency;
+          const double val_j = P->atom_prm[jtype].valency;
           const TwoBody& t = P->tb( itype, jtype );
           const double ovc = t.ovc, v13cor = t.v13cor, p_boc3 = t.p_boc3, p_boc4 = t.p_boc4, p_boc5 = t.p_boc5;
 
@@ -322,7 +322,7 @@ namespace exaStamp
       }
     };
 
-    struct BondOrder3Functor
+    struct CoordinationFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -332,16 +332,16 @@ namespace exaStamp
         w.sum_ovun[3*i+1] = 0;
         w.sum_ovun[3*i+2] = 0;
         if( itype < 0 ) return;
-        const SingleBody& s = P->sbp[itype];
-        const double* gp = P->gp;
+        const SingleBody& s = P->atom_prm[itype];
+        const double* general_prm = P->general_prm;
         w.Delta[i] = w.total_bo[i] - s.valency;
         const double Delta_e = w.total_bo[i] - s.valency_e;
         w.Delta_boc[i] = w.total_bo[i] - s.valency_boc;
         const double vlpex = Delta_e - 2.0 * (int)( Delta_e / 2.0 );
-        const double explp1 = exp( -gp[15] * ( 2.0 + vlpex ) * ( 2.0 + vlpex ) );
+        const double explp1 = exp( -general_prm[15] * ( 2.0 + vlpex ) * ( 2.0 + vlpex ) );
         const double nlp = explp1 - (int)( Delta_e / 2.0 );
         w.Delta_lp[i] = s.nlp_opt - nlp;
-        const double Clp = 2.0 * gp[15] * explp1 * ( 2.0 + vlpex );
+        const double Clp = 2.0 * general_prm[15] * explp1 * ( 2.0 + vlpex );
         w.dDelta_lp[i] = Clp;
         if( s.mass > 21.0 )
         {
@@ -352,8 +352,8 @@ namespace exaStamp
       }
     };
 
-    // ComputeBond1: bond energy and terminal triple bond stabilisation (owned atoms)
-    struct Bond1Functor
+    // bond energy and terminal triple bond stabilisation (owned atoms)
+    struct BondEnergyFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -361,15 +361,15 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        const double* gp = P->gp;
-        const double imass = P->sbp[itype].mass;
+        const double* general_prm = P->general_prm;
+        const double imass = P->atom_prm[itype].mass;
         double CdDelta_i = 0.0, ebond_sum = 0.0;
         for(int64_t q=w.bo_first[i];q<w.bo_first[i+1];q++)
         {
           const int j = w.bo_list[q];
           if( w.pair_skip( i, j ) ) continue;
           const int jtype = w.type[j];
-          const double jmass = P->sbp[jtype].mass;
+          const double jmass = P->atom_prm[jtype].mass;
           const TwoBody& t = P->tb( itype, jtype );
           const double BO_i = w.BO[q], BO_s_i = w.BO_s[q], BO_pi_i = w.BO_pi[q], BO_pi2_i = w.BO_pi2[q];
           const double pow_BOs_be2 = ( BO_s_i == 0.0 ) ? 0.0 : pow( BO_s_i, t.p_be2 );
@@ -383,17 +383,17 @@ namespace exaStamp
           double estriph = 0.0;
           if( BO_i >= 1.00 )
           {
-            if( gp[37] == 2 || ( imass == 12.0000 && jmass == 15.9990 ) || ( jmass == 12.0000 && imass == 15.9990 ) )
+            if( general_prm[37] == 2 || ( imass == 12.0000 && jmass == 15.9990 ) || ( jmass == 12.0000 && imass == 15.9990 ) )
             {
-              const double exphu = exp( -gp[7] * ( BO_i - 2.50 ) * ( BO_i - 2.50 ) );
-              const double exphua1 = exp( -gp[3] * ( w.total_bo[i] - BO_i ) );
-              const double exphub1 = exp( -gp[3] * ( w.total_bo[j] - BO_i ) );
-              const double exphuov = exp( gp[4] * ( w.Delta[i] + w.Delta[j] ) );
+              const double exphu = exp( -general_prm[7] * ( BO_i - 2.50 ) * ( BO_i - 2.50 ) );
+              const double exphua1 = exp( -general_prm[3] * ( w.total_bo[i] - BO_i ) );
+              const double exphub1 = exp( -general_prm[3] * ( w.total_bo[j] - BO_i ) );
+              const double exphuov = exp( general_prm[4] * ( w.Delta[i] + w.Delta[j] ) );
               const double hulpov = 1.0 / ( 1.0 + 25.0 * exphuov );
-              estriph = gp[10] * exphu * hulpov * ( exphua1 + exphub1 );
-              const double decobdbo = gp[10] * exphu * hulpov * ( exphua1 + exphub1 ) * ( gp[3] - 2.0 * gp[7] * ( BO_i - 2.50 ) );
-              const double decobdboua = -gp[10] * exphu * hulpov * ( gp[3]*exphua1 + 25.0*gp[4]*exphuov*hulpov*( exphua1 + exphub1 ) );
-              const double decobdboub = -gp[10] * exphu * hulpov * ( gp[3]*exphub1 + 25.0*gp[4]*exphuov*hulpov*( exphua1 + exphub1 ) );
+              estriph = general_prm[10] * exphu * hulpov * ( exphua1 + exphub1 );
+              const double decobdbo = general_prm[10] * exphu * hulpov * ( exphua1 + exphub1 ) * ( general_prm[3] - 2.0 * general_prm[7] * ( BO_i - 2.50 ) );
+              const double decobdboua = -general_prm[10] * exphu * hulpov * ( general_prm[3]*exphua1 + 25.0*general_prm[4]*exphuov*hulpov*( exphua1 + exphub1 ) );
+              const double decobdboub = -general_prm[10] * exphu * hulpov * ( general_prm[3]*exphub1 + 25.0*general_prm[4]*exphuov*hulpov*( exphua1 + exphub1 ) );
               w.Cdbo[q] += decobdbo;
               CdDelta_i += decobdboua;
               ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , decobdboub );
@@ -409,8 +409,8 @@ namespace exaStamp
       }
     };
 
-    // ComputeMulti1: sums of the over/under coordination terms (owned atoms)
-    struct Multi1Functor
+    // sums of the over/under coordination terms (owned atoms)
+    struct OverUnderSumsFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -418,7 +418,7 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        const double dfvl = ( P->sbp[itype].mass > 21.0 ) ? 0.0 : 1.0;
+        const double dfvl = ( P->atom_prm[itype].mass > 21.0 ) ? 0.0 : 1.0;
         double sum_ovun1 = 0.0, sum_ovun2 = 0.0;
         for(int64_t q=w.bo_first[i];q<w.bo_first[i+1];q++)
         {
@@ -432,8 +432,8 @@ namespace exaStamp
       }
     };
 
-    // ComputeMulti2: lone pair, over and under coordination energies and their derivatives (owned atoms)
-    struct Multi2Functor
+    // lone pair, over and under coordination energies and their derivatives (owned atoms)
+    struct CoordinationEnergyFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -441,20 +441,20 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        const double* gp = P->gp;
-        const SingleBody& si = P->sbp[itype];
+        const double* general_prm = P->general_prm;
+        const SingleBody& si = P->atom_prm[itype];
         const double imass = si.mass;
         const double val_i = si.valency;
         const double dfvl = ( imass > 21.0 ) ? 0.0 : 1.0;
         const bool enobonds = P->enobondsflag != 0;
-        const double p_lp3 = gp[5];
+        const double p_lp3 = general_prm[5];
         const double p_ovun2 = si.p_ovun2;
-        const double p_ovun3 = gp[32];
-        const double p_ovun4 = gp[31];
+        const double p_ovun3 = general_prm[32];
+        const double p_ovun4 = general_prm[31];
         const double p_ovun5 = si.p_ovun5;
-        const double p_ovun6 = gp[6];
-        const double p_ovun7 = gp[8];
-        const double p_ovun8 = gp[9];
+        const double p_ovun6 = general_prm[6];
+        const double p_ovun7 = general_prm[8];
+        const double p_ovun8 = general_prm[9];
         const double sum_ovun1 = w.sum_ovun[3*i+1];
         const double sum_ovun2 = w.sum_ovun[3*i+2];
 
@@ -507,7 +507,7 @@ namespace exaStamp
         {
           const int j = w.bo_list[q];
           const int jtype = w.type[j];
-          const double jmass = P->sbp[jtype].mass;
+          const double jmass = P->atom_prm[jtype].mass;
           const TwoBody& t = P->tb( itype, jtype );
 
           // multibody lone pair: correction for C2
@@ -546,7 +546,7 @@ namespace exaStamp
 
     // Valence angle, penalty and coalition energies, one thread per owned central atom i, angles j-i-k over its bond
     // pairs (k after j), all the parameter sets of a triplet.
-    struct AngularFunctor
+    struct ValenceAngleFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -554,13 +554,13 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        const double* gp = P->gp;
-        const SingleBody& si = P->sbp[itype];
+        const double* general_prm = P->general_prm;
+        const SingleBody& si = P->atom_prm[itype];
         const int64_t b0 = w.bo_first[i], b1 = w.bo_first[i+1];
 
         // compute_angular_sbo
-        const double p_val8 = gp[33];
-        const double p_val9 = gp[16];
+        const double p_val8 = general_prm[33];
+        const double p_val9 = general_prm[16];
         double SBOp = 0.0, prod_SBO = 1.0;
         for(int64_t q=b0;q<b1;q++)
         {
@@ -574,7 +574,7 @@ namespace exaStamp
         double vlpadj, dSBO2;
         const double Delta_e = w.total_bo[i] - si.valency_e;
         const double vlpex = Delta_e - 2.0 * (int)( Delta_e / 2.0 );
-        const double explp1 = exp( -gp[15] * ( 2.0 + vlpex ) * ( 2.0 + vlpex ) );
+        const double explp1 = exp( -general_prm[15] * ( 2.0 + vlpex ) * ( 2.0 + vlpex ) );
         const double nlp = explp1 - (int)( Delta_e / 2.0 );
         if( vlpex >= 0.0 ) { vlpadj = 0.0; dSBO2 = prod_SBO - 1.0; }
         else { vlpadj = nlp; dSBO2 = ( prod_SBO - 1.0 ) * ( 1.0 - p_val8 * w.dDelta_lp[i] ); }
@@ -586,9 +586,9 @@ namespace exaStamp
         else if( SBO > 1.0 && SBO < 2.0 ) { SBO2 = 2.0 - pow( 2.0 - SBO, p_val9 ); CSBO2 = p_val9 * pow( 2.0 - SBO, p_val9 - 1.0 ); }
         else { SBO2 = 2.0; CSBO2 = 0.0; }
 
-        const double p_val6 = gp[14], p_val10 = gp[17];
-        const double p_pen2 = gp[19], p_pen3 = gp[20], p_pen4 = gp[21];
-        const double p_coa2 = gp[2], p_coa3 = gp[38], p_coa4 = gp[30];
+        const double p_val6 = general_prm[14], p_val10 = general_prm[17];
+        const double p_pen2 = general_prm[19], p_pen3 = general_prm[20], p_pen4 = general_prm[21];
+        const double p_coa2 = general_prm[2], p_coa3 = general_prm[38], p_coa4 = general_prm[30];
         const double p_val3 = si.p_val3, p_val5 = si.p_val5;
         const double Delta_val = w.total_bo[i] - si.valency_val;
         const double expval6 = exp( p_val6 * w.Delta_boc[i] );
@@ -671,14 +671,14 @@ namespace exaStamp
               const double f8_Dj = p_val5 - ( ( p_val5 - 1.0 ) * ( 2.0 + expval6 ) / trm8 );
               const double Cf8j = ( ( 1.0 - p_val5 ) / ( trm8*trm8 ) ) * ( p_val6 * expval6 * trm8 - ( 2.0 + expval6 ) * ( p_val6*expval6 - p_val7*expval7 ) );
               double theta_0 = 180.0 - theta_00 * ( 1.0 - exp( -p_val10 * ( 2.0 - SBO2 ) ) );
-              theta_0 = theta_0 * constPI / 180.0;
+              theta_0 = theta_0 * REAXFF_PI / 180.0;
               const double expval2theta = exp( -p_val2 * ( theta_0 - theta ) * ( theta_0 - theta ) );
               const double expval12theta = ( p_val1 >= 0 ) ? p_val1 * ( 1.0 - expval2theta ) : p_val1 * -expval2theta;
               const double CEval1 = Cf7ij * f7_jk * f8_Dj * expval12theta;
               const double CEval2 = Cf7jk * f7_ij * f8_Dj * expval12theta;
               const double CEval3 = Cf8j * f7_ij * f7_jk * expval12theta;
               const double CEval4 = -2.0 * p_val1 * p_val2 * f7_ij * f7_jk * f8_Dj * expval2theta * ( theta_0 - theta );
-              const double Ctheta_0 = p_val10 * theta_00 * constPI / 180.0 * exp( -p_val10 * ( 2.0 - SBO2 ) );
+              const double Ctheta_0 = p_val10 * theta_00 * REAXFF_PI / 180.0 * exp( -p_val10 * ( 2.0 - SBO2 ) );
               const double CEval5 = -CEval4 * Ctheta_0 * CSBO2;
               const double CEval6 = CEval5 * dSBO1;
               const double CEval7 = CEval5 * dSBO2;
@@ -752,7 +752,7 @@ namespace exaStamp
       }
     };
 
-    // Torsion and 4-body conjugation energies (preprocess_torsion + ComputeTorsionPreprocessed): one thread per owned
+    // Torsion and 4-body conjugation energies: one thread per owned
     // atom i, central bonds i-j processed once (tag parity rule), dihedrals k-i-j-l. Derivatives of other atoms' rows
     // (Cdbo(j,l)) are written by atomics.
     struct TorsionFunctor
@@ -763,8 +763,8 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        const double* gp = P->gp;
-        const double p_tor2 = gp[23], p_tor3 = gp[24], p_tor4 = gp[25], p_cot2 = gp[27];
+        const double* general_prm = P->general_prm;
+        const double p_tor2 = general_prm[23], p_tor3 = general_prm[24], p_tor4 = general_prm[25], p_cot2 = general_prm[27];
         const double thb_cut = P->thb_cut;
         const bool tapered = P->tapered;
         const double thb_xr = P->taper_bo * thb_cut;
@@ -825,8 +825,8 @@ namespace exaStamp
             }
             const double sin_ijk = sin( theta_ijk );
             double tan_ijk_i;
-            if( sin_ijk >= 0 && sin_ijk <= MIN_SINE ) tan_ijk_i = cos_ijk / MIN_SINE;
-            else if( sin_ijk <= 0 && sin_ijk >= -MIN_SINE ) tan_ijk_i = -cos_ijk / MIN_SINE;
+            if( sin_ijk >= 0 && sin_ijk <= SINE_MIN ) tan_ijk_i = cos_ijk / SINE_MIN;
+            else if( sin_ijk <= 0 && sin_ijk >= -SINE_MIN ) tan_ijk_i = -cos_ijk / SINE_MIN;
             else tan_ijk_i = cos_ijk / sin_ijk;
             const double exp_tor2_ik = exp( -p_tor2 * BOA_ik );
             const double exp_cot2_ik = exp( -p_cot2 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
@@ -871,8 +871,8 @@ namespace exaStamp
               }
               const double sin_jil = sin( theta_jil );
               double tan_jil_i;
-              if( sin_jil >= 0 && sin_jil <= MIN_SINE ) tan_jil_i = cos_jil / MIN_SINE;
-              else if( sin_jil <= 0 && sin_jil >= -MIN_SINE ) tan_jil_i = -cos_jil / MIN_SINE;
+              if( sin_jil >= 0 && sin_jil <= SINE_MIN ) tan_jil_i = cos_jil / SINE_MIN;
+              else if( sin_jil <= 0 && sin_jil >= -SINE_MIN ) tan_jil_i = -cos_jil / SINE_MIN;
               else tan_jil_i = cos_jil / sin_jil;
 
               for(int d=0;d<3;d++) dellk[d] = w.xd(k,d) - w.xd(l,d);
@@ -880,10 +880,10 @@ namespace exaStamp
               const double rlk = sqrt( rsqlk );
 
               double sin_ijk_rnd = sin_ijk, sin_jil_rnd = sin_jil;
-              if( sin_ijk >= 0 && sin_ijk <= MIN_SINE ) sin_ijk_rnd = MIN_SINE;
-              else if( sin_ijk <= 0 && sin_ijk >= -MIN_SINE ) sin_ijk_rnd = -MIN_SINE;
-              if( sin_jil >= 0 && sin_jil <= MIN_SINE ) sin_jil_rnd = MIN_SINE;
-              else if( sin_jil <= 0 && sin_jil >= -MIN_SINE ) sin_jil_rnd = -MIN_SINE;
+              if( sin_ijk >= 0 && sin_ijk <= SINE_MIN ) sin_ijk_rnd = SINE_MIN;
+              else if( sin_ijk <= 0 && sin_ijk >= -SINE_MIN ) sin_ijk_rnd = -SINE_MIN;
+              if( sin_jil >= 0 && sin_jil <= SINE_MIN ) sin_jil_rnd = SINE_MIN;
+              else if( sin_jil <= 0 && sin_jil >= -SINE_MIN ) sin_jil_rnd = -SINE_MIN;
 
               const double dot_ij_jk = -( delij[0]*delik[0] + delij[1]*delik[1] + delij[2]*delik[2] );
               const double dot_ij_lj = delij[0]*deljl[0] + delij[1]*deljl[1] + delij[2]*deljl[2];
@@ -1007,9 +1007,9 @@ namespace exaStamp
       }
     };
 
-    // ComputeHydrogen: hydrogen bonds j-i...k, i an owned H, j bonded to i (BO >= HB_THRESHOLD, p_hbond 2), k in the
+    // hydrogen bonds j-i...k, i an owned H, j bonded to i (BO >= HBOND_BO_MIN, p_hbond 2), k in the
     // hydrogen bond list of i
-    struct HydrogenFunctor
+    struct HydrogenBondFunctor
     {
       WorkView w; const ReaxFFParamsRO* P = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -1017,7 +1017,7 @@ namespace exaStamp
         const int i = int(ii);
         const int itype = w.type[i];
         if( !w.local[i] || itype < 0 ) return;
-        if( P->sbp[itype].p_hbond != 1 ) return;
+        if( P->atom_prm[itype].p_hbond != 1 ) return;
         double fitmp[3] = {0,0,0};
         double e_hb_sum = 0.0;
         for(int64_t qk=w.hb_first[i];qk<w.hb_first[i+1];qk++)
@@ -1034,7 +1034,7 @@ namespace exaStamp
             const int j = w.bo_list[qj];
             const int jtype = w.type[j];
             const double bo_ij = w.BO[qj];
-            if( !( P->sbp[jtype].p_hbond == 2 && bo_ij >= HB_THRESHOLD ) ) continue;
+            if( !( P->atom_prm[jtype].p_hbond == 2 && bo_ij >= HBOND_BO_MIN ) ) continue;
             if( w.tag[j] == ktag ) continue;
             double delij[3];
             for(int d=0;d<3;d++) delij[d] = w.xd(j,d) - w.xd(i,d);
@@ -1069,7 +1069,7 @@ namespace exaStamp
             if( P->tapered )
             {
               double dSb, dSr;
-              const double Sb = taper_up( bo_ij, HB_THRESHOLD, P->taper_bo * HB_THRESHOLD, dSb );
+              const double Sb = taper_up( bo_ij, HBOND_BO_MIN, P->taper_bo * HBOND_BO_MIN, dSb );
               const double Sr = taper_down( rik, P->hbond_cut, P->taper_hb * P->hbond_cut, dSr );
               sw = Sb * Sr;
               dsw_bo = e_hb * dSb * Sr;
@@ -1101,8 +1101,8 @@ namespace exaStamp
       }
     };
 
-    // UpdateBond: dE/dBO of the pairs processed from i's side added to the reverse bond (all atoms)
-    struct UpdateBondFunctor
+    // dE/dBO of the pairs processed from i's side added to the reverse bond (all atoms)
+    struct ReverseBondDerivFunctor
     {
       WorkView w;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
@@ -1122,8 +1122,8 @@ namespace exaStamp
       }
     };
 
-    // ComputeBond2: dE/dBO and dE/dDelta to forces (all atoms)
-    struct Bond2Functor
+    // dE/dBO and dE/dDelta to forces (all atoms)
+    struct BondOrderForceFunctor
     {
       WorkView w;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const

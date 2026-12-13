@@ -109,22 +109,22 @@ namespace exaStamp
       pec.flat( grid->number_of_cells() , ga , "reaxff_gather" );
 
       // bond orders (all atoms)
-      pec.flat( n , reaxff::BuildListsFullFunctor{ w, P } , "reaxff_bo_full" );
-      pec.flat( n , reaxff::BondOrder1Functor{ w, P } , "reaxff_bo1" );
-      pec.flat( n , reaxff::BondOrder2Functor{ w, P } , "reaxff_bo2" );
-      pec.flat( n , reaxff::BondOrder3Functor{ w, P } , "reaxff_bo3" );
+      pec.flat( n , reaxff::UncorrectedBondOrderFunctor{ w, P } , "reaxff_bo_uncorrected" );
+      pec.flat( n , reaxff::DeltaPrimeFunctor{ w, P } , "reaxff_delta_prime" );
+      pec.flat( n , reaxff::CorrectedBondOrderFunctor{ w, P } , "reaxff_bo_corrected" );
+      pec.flat( n , reaxff::CoordinationFunctor{ w, P } , "reaxff_coordination" );
 
       // energies, dE/dBO, dE/dDelta (owned atoms)
-      pec.flat( n , reaxff::Bond1Functor{ w, P } , "reaxff_bond1" );
-      pec.flat( n , reaxff::Multi1Functor{ w, P } , "reaxff_multi1" );
-      pec.flat( n , reaxff::Multi2Functor{ w, P } , "reaxff_multi2" );
-      pec.flat( n , reaxff::AngularFunctor{ w, P } , "reaxff_angular" );
+      pec.flat( n , reaxff::BondEnergyFunctor{ w, P } , "reaxff_bond_energy" );
+      pec.flat( n , reaxff::OverUnderSumsFunctor{ w, P } , "reaxff_over_under_sums" );
+      pec.flat( n , reaxff::CoordinationEnergyFunctor{ w, P } , "reaxff_coordination_energy" );
+      pec.flat( n , reaxff::ValenceAngleFunctor{ w, P } , "reaxff_valence_angle" );
       pec.flat( n , reaxff::TorsionFunctor{ w, P } , "reaxff_torsion" );
-      pec.flat( n , reaxff::HydrogenFunctor{ w, P } , "reaxff_hydrogen" );
+      pec.flat( n , reaxff::HydrogenBondFunctor{ w, P } , "reaxff_hbond" );
 
       // dE/dBO to forces (all atoms)
-      pec.flat( n , reaxff::UpdateBondFunctor{ w } , "reaxff_update_bond" );
-      pec.flat( n , reaxff::Bond2Functor{ w } , "reaxff_bond2" );
+      pec.flat( n , reaxff::ReverseBondDerivFunctor{ w } , "reaxff_reverse_bond" );
+      pec.flat( n , reaxff::BondOrderForceFunctor{ w } , "reaxff_bond_order_forces" );
 
       static constexpr bool has_virial = GridHasField<GridT, field::_virial>::value;
       reaxff::ScatterAtomsFunctor<typename GridT::CellParticles, has_virial> sc;

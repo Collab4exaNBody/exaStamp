@@ -77,7 +77,7 @@ namespace exaStamp
         r[1] = double( tag[i] + id_offset );
         r[2] = double( cells[c][field::type][p] + 1 );
         r[4] = ( t >= 0 ) ? total_bo[i] : 0.0;
-        r[5] = ( t >= 0 ) ? P->sbp[t].nlp_opt - Delta_lp[i] : 0.0;     // number of lone pairs
+        r[5] = ( t >= 0 ) ? P->atom_prm[t].nlp_opt - Delta_lp[i] : 0.0;     // number of lone pairs
         if constexpr ( HasCharge ) r[6] = cells[c][field::charge][p]; else r[6] = 0.0;
         int nb = 0;
         for(int64_t q=bo_first[i];q<bo_first[i+1];q++)

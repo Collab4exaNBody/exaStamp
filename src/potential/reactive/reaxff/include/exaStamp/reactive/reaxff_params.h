@@ -19,7 +19,7 @@ under the License.
 
 // ReaxFF force field parameters, in ffield units (kcal/mol, angstrom, e). ReaxFFParams holds the ffield element types;
 // ReaxFFParamsRO is the device copy for the exaStamp species (potential types), as flat arrays:
-// tbp[ti*nt+tj], thbp[(ti*nt+tj)*nt+tk], fbp[((ti*nt+tj)*nt+tk)*nt+tl], hbp like thbp.
+// pair_prm[ti*nt+tj], angle_prm[(ti*nt+tj)*nt+tk], torsion_prm[((ti*nt+tj)*nt+tk)*nt+tl], hbond_prm like angle_prm.
 
 #include <onika/cuda/cuda.h>
 #include <onika/memory/allocator.h>
@@ -32,12 +32,12 @@ namespace exaStamp
 {
   namespace reaxff
   {
-    static constexpr double constPI = 3.14159265;         // truncated pi of the reference ReaxFF codes
-    static constexpr double C_ele = 332.06371;            // e^2/(4 pi eps0) in kcal/mol.ang
+    static constexpr double REAXFF_PI = 3.14159265;         // truncated pi of the reference ReaxFF codes
+    static constexpr double COULOMB_KCAL_ANG = 332.06371;            // e^2/(4 pi eps0) in kcal/mol.ang
     static constexpr double EV_TO_KCALMOL = 23.02;        // eV -> kcal/mol factor of chi, eta
-    static constexpr double HB_THRESHOLD = 1e-2;
-    static constexpr double MIN_SINE = 1e-10;
-    static constexpr int MAX_3BODY_PARAM = 5;
+    static constexpr double HBOND_BO_MIN = 1e-2;
+    static constexpr double SINE_MIN = 1e-10;
+    static constexpr int MAX_ANGLE_SETS = 5;
 
     // Tapered ReaxFF (Furman & Wales, J. Phys. Chem. Lett. 10, 7215 (2019)): 7th-order switch from 0 (x <= xmin) to
     // 1 (x >= xmin + xr), zero first to third derivatives at both ends; dS = dS/dx
@@ -57,7 +57,7 @@ namespace exaStamp
       dS = -dS;
       return 1.0 - s;
     }
-    static constexpr int MAX_4BODY_PARAM = 5;
+    static constexpr int MAX_TORSION_SETS = 5;
 
     struct SingleBody
     {
@@ -83,28 +83,28 @@ namespace exaStamp
     };
 
     struct ThreeBodyParam { double theta_00 = 0, p_val1 = 0, p_val2 = 0, p_val4 = 0, p_val7 = 0, p_pen1 = 0, p_coa1 = 0; };
-    struct ThreeBody { int cnt = 0; ThreeBodyParam prm[MAX_3BODY_PARAM]; };
+    struct ThreeBody { int cnt = 0; ThreeBodyParam prm[MAX_ANGLE_SETS]; };
     struct HBond { double r0_hb = -1.0, p_hb1 = 0, p_hb2 = 0, p_hb3 = 0; };
     struct FourBodyParam { double V1 = 0, V2 = 0, V3 = 0, p_tor1 = 0, p_cot1 = 0; };
-    struct FourBody { int cnt = 0; FourBodyParam prm[MAX_4BODY_PARAM]; };
+    struct FourBody { int cnt = 0; FourBodyParam prm[MAX_TORSION_SETS]; };
 
     // host side, as read from the ffield file (all its element types)
     struct ReaxFFParams
     {
-      std::vector<double> gp;         // global parameters gp.l[]
+      std::vector<double> general_prm;         // general parameters of the ffield file, in file order
       int vdw_type = 0;               // 1: shielding, 2: inner wall, 3: both
       int nt = 0;
-      std::vector<SingleBody> sbp;    // [nt]
-      std::vector<TwoBody> tbp;       // [nt*nt]
-      std::vector<ThreeBody> thbp;    // [nt^3]
-      std::vector<HBond> hbp;         // [nt^3]
-      std::vector<FourBody> fbp;      // [nt^4]
+      std::vector<SingleBody> atom_prm;    // [nt]
+      std::vector<TwoBody> pair_prm;       // [nt*nt]
+      std::vector<ThreeBody> angle_prm;    // [nt^3]
+      std::vector<HBond> hbond_prm;         // [nt^3]
+      std::vector<FourBody> torsion_prm;      // [nt^4]
       std::vector<std::string> warnings;
 
       // control values derived from the general parameters
-      inline double bo_cut() const { return 0.01 * gp.at(29); }
-      inline double nonb_low() const { return gp.at(11); }
-      inline double nonb_cut() const { return gp.at(12); }
+      inline double bo_cut() const { return 0.01 * general_prm.at(29); }
+      inline double nonb_low() const { return general_prm.at(11); }
+      inline double nonb_cut() const { return general_prm.at(12); }
 
       // ffield type of an element name (case insensitive, ffield names are stored uppercase), -1 if absent
       int type_of(const std::string& element) const;
@@ -118,12 +118,12 @@ namespace exaStamp
     {
       int nt = 0;
       int vdw_type = 0;
-      const double* gp = nullptr;
-      const SingleBody* sbp = nullptr;
-      const TwoBody* tbp = nullptr;
-      const ThreeBody* thbp = nullptr;
-      const HBond* hbp = nullptr;
-      const FourBody* fbp = nullptr;
+      const double* general_prm = nullptr;
+      const SingleBody* atom_prm = nullptr;
+      const TwoBody* pair_prm = nullptr;
+      const ThreeBody* angle_prm = nullptr;
+      const HBond* hbond_prm = nullptr;
+      const FourBody* torsion_prm = nullptr;
       double bo_cut = 0, thb_cut = 0.001, thb_cutsq = 0.00001, hbond_cut = 7.5, bond_cut = 5.0, nonb_low = 0, nonb_cut = 10.0;
       double Tap[8] = {0,0,0,0,0,0,0,0};   // taper polynomial coefficients (Init_Taper)
       int enobondsflag = 1;
@@ -132,21 +132,21 @@ namespace exaStamp
       double taper_hb = 0.9;               // hydrogen bond distance switch width / hbond_cut
       int taper_products = 0;              // switches at the bond order product cutoffs instead of removing them
 
-      ONIKA_HOST_DEVICE_FUNC inline const TwoBody& tb(int i,int j) const { return tbp[i*nt+j]; }
-      ONIKA_HOST_DEVICE_FUNC inline const ThreeBody& th(int i,int j,int k) const { return thbp[(i*nt+j)*nt+k]; }
-      ONIKA_HOST_DEVICE_FUNC inline const HBond& hb(int i,int j,int k) const { return hbp[(i*nt+j)*nt+k]; }
-      ONIKA_HOST_DEVICE_FUNC inline const FourBody& fb(int i,int j,int k,int l) const { return fbp[((i*nt+j)*nt+k)*nt+l]; }
+      ONIKA_HOST_DEVICE_FUNC inline const TwoBody& tb(int i,int j) const { return pair_prm[i*nt+j]; }
+      ONIKA_HOST_DEVICE_FUNC inline const ThreeBody& th(int i,int j,int k) const { return angle_prm[(i*nt+j)*nt+k]; }
+      ONIKA_HOST_DEVICE_FUNC inline const HBond& hb(int i,int j,int k) const { return hbond_prm[(i*nt+j)*nt+k]; }
+      ONIKA_HOST_DEVICE_FUNC inline const FourBody& fb(int i,int j,int k,int l) const { return torsion_prm[((i*nt+j)*nt+k)*nt+l]; }
     };
 
     // storage of the device copy
     struct ReaxFFParamsStorage
     {
-      onika::memory::CudaMMVector<double> gp;
-      onika::memory::CudaMMVector<SingleBody> sbp;
-      onika::memory::CudaMMVector<TwoBody> tbp;
-      onika::memory::CudaMMVector<ThreeBody> thbp;
-      onika::memory::CudaMMVector<HBond> hbp;
-      onika::memory::CudaMMVector<FourBody> fbp;
+      onika::memory::CudaMMVector<double> general_prm;
+      onika::memory::CudaMMVector<SingleBody> atom_prm;
+      onika::memory::CudaMMVector<TwoBody> pair_prm;
+      onika::memory::CudaMMVector<ThreeBody> angle_prm;
+      onika::memory::CudaMMVector<HBond> hbond_prm;
+      onika::memory::CudaMMVector<FourBody> torsion_prm;
       onika::memory::CudaMMVector<ReaxFFParamsRO> ro;   // one element, the view itself (device addressable)
     };
 
@@ -185,13 +185,13 @@ namespace exaStamp
       ReaxFFParamsStorage storage;
       bool initialized = false;
 
-      const void* ro_built_for = nullptr;   // storage.sbp.data() when the device view was built (host side, no managed access)
+      const void* ro_built_for = nullptr;   // storage.atom_prm.data() when the device view was built (host side, no managed access)
       inline const ReaxFFParamsRO* ro()
       {
-        if( ro_built_for == nullptr || ro_built_for != static_cast<const void*>( storage.sbp.data() ) || storage.ro.empty() )
+        if( ro_built_for == nullptr || ro_built_for != static_cast<const void*>( storage.atom_prm.data() ) || storage.ro.empty() )
         {
           make_params_ro( params, ptype_to_ffield, control, storage );
-          ro_built_for = storage.sbp.data();
+          ro_built_for = storage.atom_prm.data();
         }
         return storage.ro.data();
       }
@@ -199,7 +199,7 @@ namespace exaStamp
       inline int ntypes() const { return int( ptype_to_ffield.size() ); }
       inline double cutmax() const
       {
-        const double nonb = params.gp.size() > 12 ? params.nonb_cut() : 10.0;
+        const double nonb = params.general_prm.size() > 12 ? params.nonb_cut() : 10.0;
         return std::max( { nonb, control.hbond_cut, control.bond_cut } );
       }
     };
