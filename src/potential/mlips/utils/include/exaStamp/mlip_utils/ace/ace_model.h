@@ -588,7 +588,7 @@ namespace exaStamp
         // complex-conjugate symmetry: the monomial with the partner channels (m -> -m) has the conjugate value times
         // prod (s_c / s_partner)^p (channel = s X, X = A or conj A), the same real part times the ratio: one monomial of
         // each pair is kept with the summed coefficients (exact for Re rho). strict_real: the coefficients must agree and
-        // every monomial must have its partner (the real densities of ye3t-lammps models)
+        // every monomial must have its partner (the real densities of ye3t models)
         std::vector<int> partner( chan_keys.size(), -1 );
         for(size_t c=0;c<chan_keys.size();c++)
         {

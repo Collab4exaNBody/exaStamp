@@ -78,7 +78,7 @@ namespace exaStamp
 
       // radial values (and derivatives) of a bond at r: base g_k into g (dg) from their spline (or directly below the
       // table / in analytic mode), contracted R_nl = sum_k c g_k into R (dR). The cubic Hermite spline is linear in its
-      // node data: this is the spline of R_nl with the contracted nodes of PACE / ye3t-lammps, to round-off
+      // node data: this is the spline of R_nl with the contracted nodes of PACE / ye3t models, to round-off
       template<bool DER>
       ONIKA_HOST_DEVICE_FUNC inline void radials( const AceView& t, const AceBond& b, double r, double* g, double* dg, double* R, double* dR )
       {

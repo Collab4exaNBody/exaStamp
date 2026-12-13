@@ -17,7 +17,7 @@ under the License.
 
 #pragma once
 
-// Tagged-Cauchy correction of a YE3T composite model (ye3t-lammps model_family tagged_cauchy, slice v2 with a .yace
+// Tagged-Cauchy correction of a YE3T composite model (ye3t model_family tagged_cauchy, slice v2 with a .yace
 // backbone), flat tables and onika kernels, CPU and GPU, fp64. For a central atom i of element mu, over its edges
 // j (r_ij = r_j - r_i, neighbour element nu):
 //   components phi_c(r_ij) = R_n(r) Y_c(r_ij / r), n = radial channel of c (PACE ChebExpCos base g_n, analytic), Y_c a

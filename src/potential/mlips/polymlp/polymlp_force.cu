@@ -53,7 +53,7 @@ namespace exaStamp
     {
       return R"EOF(
 
-Polynomial machine-learning potential (A. Seko, pypolymlp / lammps-polymlp-package), native onika kernels: GPU if
+Polynomial machine-learning potential (A. Seko, pypolymlp), native onika kernels: GPU if
 available, else OpenMP. The model comes from polymlp_init. Central atoms and their ghost neighbours are gathered into
 flat arrays, the kernels give forces on every atom, ghosts included, so forces and energies must be zeroed in the
 ghost layer before and ghost contributions folded back afterwards:
