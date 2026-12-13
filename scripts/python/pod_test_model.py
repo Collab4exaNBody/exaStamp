@@ -35,40 +35,40 @@ PARAMS = dict(rin=1.0, rcut=5.0, number_of_environment_clusters=2, number_of_pri
               sixbody_number_radial_basis_functions=2, sixbody_angular_degree=1,
               sevenbody_number_radial_basis_functions=1, sevenbody_angular_degree=1)
 SPECIES = ["Ta", "W"]
-NB4 = [1, 2, 4, 7, 11, 16, 23]                                     # four-body angular functions up to degree P
-DABF4 = [0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6]   # their degrees
+N_ANGULAR_4B = [1, 2, 4, 7, 11, 16, 23]                                     # four-body angular functions up to degree P
+ANGULAR_DEGREE_4B = [0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6]   # their degrees
 
 
-def cross_count(dabf1, nabf1, nrbf1, nebf1, dabf2, nabf2, nrbf2, nebf2, pmax, nrbfmax):
+def cross_count(ang_degree1, n_ang1, n_rad1, n_elem_comb1, ang_degree2, n_ang2, n_rad2, n_elem_comb2, pmax, n_rad_max):
     """number of products of two descriptors kept by the cross-descriptor rule"""
     n = 0
-    for i1 in range(nebf1):
-        for j1 in range(nrbf1):
-            for k1 in range(nabf1):
-                m1 = k1 + j1 * nabf1
-                for i2 in range(nebf2):
-                    for j2 in range(nrbf2):
-                        for k2 in range(nabf2):
-                            m2 = k2 + j2 * nabf2
-                            if m2 >= m1 and i2 >= i1 and dabf1[k1] + dabf2[k2] <= pmax and j1 + j2 < nrbfmax:
+    for i1 in range(n_elem_comb1):
+        for j1 in range(n_rad1):
+            for k1 in range(n_ang1):
+                m1 = k1 + j1 * n_ang1
+                for i2 in range(n_elem_comb2):
+                    for j2 in range(n_rad2):
+                        for k2 in range(n_ang2):
+                            m2 = k2 + j2 * n_ang2
+                            if m2 >= m1 and i2 >= i1 and ang_degree1[k1] + ang_degree2[k2] <= pmax and j1 + j2 < n_rad_max:
                                 n += 1
     return n
 
 
 def sizes(p, ne):
-    nabf3 = p["threebody_angular_degree"] + 1
-    nabf4 = NB4[p["fourbody_angular_degree"]]
-    nrbf3, nrbf4 = p["threebody_number_radial_basis_functions"], p["fourbody_number_radial_basis_functions"]
+    n_ang3 = p["threebody_angular_degree"] + 1
+    n_ang4 = N_ANGULAR_4B[p["fourbody_angular_degree"]]
+    n_rad3, n_rad4 = p["threebody_number_radial_basis_functions"], p["fourbody_number_radial_basis_functions"]
     e3, e4 = ne * (ne + 1) // 2, ne * (ne + 1) * (ne + 2) // 6
-    dabf3 = list(range(13))
-    blocks = [("2", p["twobody_number_radial_basis_functions"] * ne), ("3", nabf3 * nrbf3 * e3), ("4", nabf4 * nrbf4 * e4)]
-    blocks.append(("33", cross_count(dabf3, nabf3, nrbf3, e3, dabf3, nabf3, nrbf3, e3,
+    ang_degree3 = list(range(13))
+    blocks = [("2", p["twobody_number_radial_basis_functions"] * ne), ("3", n_ang3 * n_rad3 * e3), ("4", n_ang4 * n_rad4 * e4)]
+    blocks.append(("33", cross_count(ang_degree3, n_ang3, n_rad3, e3, ang_degree3, n_ang3, n_rad3, e3,
                                      p["fivebody_angular_degree"], p["fivebody_number_radial_basis_functions"])
                    if p["fivebody_number_radial_basis_functions"] > 0 else 0))
-    blocks.append(("34", cross_count(dabf3, nabf3, nrbf3, e3, DABF4, nabf4, nrbf4, e4,
+    blocks.append(("34", cross_count(ang_degree3, n_ang3, n_rad3, e3, ANGULAR_DEGREE_4B, n_ang4, n_rad4, e4,
                                      p["sixbody_angular_degree"], p["sixbody_number_radial_basis_functions"])
                    if p["sixbody_number_radial_basis_functions"] > 0 else 0))
-    blocks.append(("44", cross_count(DABF4, nabf4, nrbf4, e4, DABF4, nabf4, nrbf4, e4,
+    blocks.append(("44", cross_count(ANGULAR_DEGREE_4B, n_ang4, n_rad4, e4, ANGULAR_DEGREE_4B, n_ang4, n_rad4, e4,
                                      p["sevenbody_angular_degree"], p["sevenbody_number_radial_basis_functions"])
                    if p["sevenbody_number_radial_basis_functions"] > 0 else 0))
     return blocks
@@ -87,24 +87,24 @@ def main():
         for k, v in PARAMS.items():
             f.write("%s %s\n" % (k, v))
     blocks = sizes(PARAMS, ne)
-    mdesc = sum(n for _, n in blocks)
-    ncl, ncomp = PARAMS["number_of_environment_clusters"], PARAMS["number_of_principal_components"]
+    n_desc = sum(n for _, n in blocks)
+    n_clusters, n_components = PARAMS["number_of_environment_clusters"], PARAMS["number_of_principal_components"]
     # descriptor magnitudes grow with the body order: smaller coefficients for the higher orders
     scale = {"2": 1e-1, "3": 1e-3, "4": 1e-5, "33": 1e-7, "34": 1e-9, "44": 1e-11}
     coef = []
     for e in range(ne):
         coef.append(-4.0 - 0.5 * e)                                  # one-body energy
-        for k in range(ncl):
+        for k in range(n_clusters):
             for name, n in blocks:
                 coef.extend(rng.normal(0.0, scale[name], n))
     sm = np.concatenate([np.full(n, scale[name]) for name, n in blocks])      # per-descriptor scale
-    proj = rng.normal(0.0, 1.0, ncomp * mdesc * ne) * np.tile(np.repeat(sm, ncomp), ne)   # [k + ncomp*m + ncomp*mdesc*e]
-    cent = rng.normal(0.0, 1.0, ncomp * ncl * ne)
+    proj = rng.normal(0.0, 1.0, n_components * n_desc * ne) * np.tile(np.repeat(sm, n_components), ne)   # [k + n_components*m + n_components*n_desc*e]
+    centroids = rng.normal(0.0, 1.0, n_components * n_clusters * ne)
     with open(prefix + "_coefficients.pod", "w") as f:
-        f.write("model_coefficients: %d %d %d\n" % (len(coef), len(proj), len(cent)))
-        for v in list(coef) + list(proj) + list(cent):
+        f.write("model_coefficients: %d %d %d\n" % (len(coef), len(proj), len(centroids)))
+        for v in list(coef) + list(proj) + list(centroids):
             f.write("%.16e\n" % v)
-    print("%s: Mdesc %d (%s), %d coefficients" % (prefix, mdesc, ", ".join("%s:%d" % b for b in blocks), len(coef)))
+    print("%s: descriptors %d (%s), %d coefficients" % (prefix, n_desc, ", ".join("%s:%d" % b for b in blocks), len(coef)))
 
 
 if __name__ == "__main__":

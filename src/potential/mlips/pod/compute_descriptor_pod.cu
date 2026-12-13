@@ -52,7 +52,7 @@ namespace exaStamp
     ADD_SLOT( onika::memory::CudaMMVector<double>, pod_descriptors, OUTPUT,
                DocString{"Flat per-particle POD descriptor buffer: pod_descriptors[ ncoeff*(cell_particle_offset[cell]+particle) + component ]"} );
     ADD_SLOT( long, ncoeff, OUTPUT,
-               DocString{"Stride of the pod_descriptors buffer = Mdesc*nClusters"} );
+               DocString{"Stride of the pod_descriptors buffer = n_desc*n_clusters"} );
     ADD_SLOT( bool , compute_derivative , INPUT , false ,
                DocString{"If true, also computes the per-atom derivative aggregate: for atom a, ncoeff*3 values per central element ((k + ncoeff*element)*3+xyz order), minus the sum over every atom i of that element that has a as a neighbor (or i==a) of d(B_k of atom i)/d(r_a): force-signed, F = +coeff . aggregate. Stored as grid fields (see deriv_agg_field_prefix)."} );
     ADD_SLOT( std::string , deriv_agg_field_prefix , INPUT , std::string("pda_") ,
@@ -64,16 +64,16 @@ namespace exaStamp
     {
       return R"EOF(
 
-Per-atom POD descriptors, Mdesc*nClusters per atom: the Mdesc descriptors B of the parameter file (2-, 3-, 4-body and
+Per-atom POD descriptors, n_desc*n_clusters per atom: the n_desc descriptors B of the parameter file (2-, 3-, 4-body and
 their products), times the weight P_k of each environment cluster k when there is more than one. Output: a flat
-per-particle buffer and its stride (ncoeff = Mdesc*nClusters),
+per-particle buffer and its stride (ncoeff = n_desc*n_clusters),
 
-  pod_descriptors[ ncoeff * ( cell_particle_offset[cell] + particle ) + m + Mdesc*k ]
+  pod_descriptors[ ncoeff * ( cell_particle_offset[cell] + particle ) + m + n_desc*k ]
 
 compute_derivative: true also computes the per-atom derivative aggregate: for atom a, minus the sum of the descriptor
 derivatives w.r.t. r_a over every atom that has a as a neighbor (and a itself), i.e. force-signed
-(F = +coeff . aggregate), one set per central element. It is stored as Mdesc*nClusters*3*nelements fields named
-'<deriv_agg_field_prefix><index>', index = (m + Mdesc*(k + nClusters*element))*3 + xyz (default prefix "pda_"), read
+(F = +coeff . aggregate), one set per central element. It is stored as n_desc*n_clusters*3*nelements fields named
+'<deriv_agg_field_prefix><index>', index = (m + n_desc*(k + n_clusters*element))*3 + xyz (default prefix "pda_"), read
 by compute_descriptor_pod_global. To use the per-atom aggregate itself on more than one MPI rank, reduce the ghost
 contributions with update_opt_from_ghost: { opt_fields: [ "pda_.*" ] }, after compute_descriptor_pod_global.
 
@@ -95,7 +95,7 @@ write_descriptor_pod_global: { filename: "pod_global.txt" }
       PodContext& ctx = *pod_ctx;
       if( ctx.tables == nullptr ) fatal_error() << "compute_descriptor_pod: no model, pod_init must run first" << std::endl;
       const mlip_pod::PodTables& T = *ctx.tables;
-      const long stride = long( T.mdesc ) * T.ncl;
+      const long stride = long( T.n_desc ) * T.n_clusters;
       *ncoeff = stride;
       if( grid->number_of_cells() == 0 ) return;
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );

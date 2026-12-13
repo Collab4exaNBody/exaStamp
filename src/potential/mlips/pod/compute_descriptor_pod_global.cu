@@ -36,7 +36,7 @@ under the License.
 // (pod_descriptors + compute_derivative pda_* aggregate fields), without recomputing them.
 //   rows             : 1 + 3*natoms + 6 (natoms = total atom count, all MPI ranks)
 //   columns          : nCoeffPerElement * nelements, one block per element
-//   row 0            : summed descriptor, including the nl1 one-body atom-count term
+//   row 0            : summed descriptor, including the n_desc_1b one-body atom-count term
 //   rows 1..3*natoms : force-signed gradient w.r.t. atom id's x/y/z (row = 1 + 3*id + xyz),
 //                      F = +coeff . row
 //   last 6 rows      : sum over slots of r . gradient, Voigt order [xx,yy,zz,yz,xz,xy]
@@ -56,7 +56,7 @@ namespace exaStamp
     ADD_SLOT( Domain   , domain , INPUT , REQUIRED );
     ADD_SLOT( PodContext , pod_ctx , INPUT , REQUIRED , DocString{"POD context built by pod_init"} );
     ADD_SLOT( onika::memory::CudaMMVector<double> , pod_descriptors , INPUT , OPTIONAL , DocString{"see compute_descriptor_pod; required"} );
-    ADD_SLOT( long     , ncoeff , INPUT , OPTIONAL , DocString{"see compute_descriptor_pod; required (= Mdesc*nClusters)"} );
+    ADD_SLOT( long     , ncoeff , INPUT , OPTIONAL , DocString{"see compute_descriptor_pod; required (= n_desc*n_clusters)"} );
     ADD_SLOT( std::string , deriv_agg_field_prefix , INPUT , std::string("pda_")
             , DocString{"Must match compute_descriptor_pod's deriv_agg_field_prefix. Must run before update_opt_from_ghost on these fields."} );
 
@@ -75,13 +75,13 @@ namespace exaStamp
       if( pod_ctx->tables == nullptr ) fatal_error() << "compute_descriptor_pod_global: no model, pod_init must run first" << std::endl;
       const mlip_pod::PodTables& T = *pod_ctx->tables;
 
-      const long Mdesc = T.mdesc;
-      const long nClusters = T.ncl;
-      const long nl1 = T.nl1;
+      const long n_desc = T.n_desc;
+      const long n_clusters = T.n_clusters;
+      const long n_desc_1b = T.n_desc_1b;
       const long nelements = T.ne;
-      const long ncols = static_cast<long>(T.ncpe) * nelements;
+      const long ncols = static_cast<long>(T.n_coeff_elem) * nelements;
       *ncoeff_all = ncols;
-      const long nc = *ncoeff;   // == Mdesc*nClusters
+      const long nc = *ncoeff;   // == n_desc*n_clusters
       const long nc3 = nc * 3 * nelements;   // widened by nelements, matches compute_descriptor_pod.cu
 
       std::vector<const double*> agg_ptr( static_cast<size_t>(nc3), nullptr );
@@ -131,13 +131,13 @@ namespace exaStamp
           {
             // row 0 (one-body + descriptor sum) only needs this atom's own species
             const long ti0 = pod_ctx->type_map[ cell[field::type][pi] ];
-            if( nl1 > 0 ) arr[ T.ncpe*ti0 ] += 1.0; // one-body atom-count term, row 0
+            if( n_desc_1b > 0 ) arr[ T.n_coeff_elem*ti0 ] += 1.0; // one-body atom-count term, row 0
             const double * const src = pod_descriptors->data() + static_cast<size_t>(nc) * p;
-            for( long m=0; m<Mdesc; m++ )
-            for( long j=0; j<nClusters; j++ )
+            for( long m=0; m<n_desc; m++ )
+            for( long j=0; j<n_clusters; j++ )
             {
-              const long col = T.ncpe*ti0 + nl1 + m + j*Mdesc;
-              arr[ col ] += src[ m + Mdesc*j ];
+              const long col = T.n_coeff_elem*ti0 + n_desc_1b + m + j*n_desc;
+              arr[ col ] += src[ m + n_desc*j ];
             }
           }
 
@@ -152,11 +152,11 @@ namespace exaStamp
           // of every boundary-crossing pair.
           const long grad_row0 = 1 + 3*static_cast<long>(id);
           for( long ti0=0; ti0<nelements; ti0++ )
-          for( long m=0; m<Mdesc; m++ )
-          for( long j=0; j<nClusters; j++ )
+          for( long m=0; m<n_desc; m++ )
+          for( long j=0; j<n_clusters; j++ )
           {
-            const long col = T.ncpe*ti0 + nl1 + m + j*Mdesc;
-            const long comp = (m + Mdesc*j + Mdesc*nClusters*ti0)*3;
+            const long col = T.n_coeff_elem*ti0 + n_desc_1b + m + j*n_desc;
+            const long comp = (m + n_desc*j + n_desc*n_clusters*ti0)*3;
             const double dx = agg_ptr[comp+0][p];
             const double dy = agg_ptr[comp+1][p];
             const double dz = agg_ptr[comp+2][p];

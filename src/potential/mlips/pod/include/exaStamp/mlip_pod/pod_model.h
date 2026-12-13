@@ -52,12 +52,12 @@ namespace exaStamp
       std::vector<std::string> species;
       double rin = 0.5, rcut = 5.0, fade_mu = 0.0, fade_delta = 0.0;
       bool scaled_lj = false;
-      int ncl = 1, ncomp = 1;
-      int nbessel = 4, ninverse = 8, onebody = 1;
-      int nrbf2 = 8, nrbf3 = 6, nrbf4 = 4, nrbf33 = 0, nrbf34 = 0, nrbf44 = 0;
-      int p3 = 4, p4 = 3, p33 = 0, p34 = 0, p44 = 0;
+      int n_clusters = 1, n_components = 1;
+      int n_bessel = 4, n_inverse = 8, onebody = 1;
+      int n_radial_2b = 8, n_radial_3b = 6, n_radial_4b = 4, n_radial_33 = 0, n_radial_34 = 0, n_radial_44 = 0;
+      int degree_3b = 4, degree_4b = 3, degree_33 = 0, degree_34 = 0, degree_44 = 0;
       std::vector<std::string> unknown;   // keywords of the parameter file this reader does not use
-      std::vector<double> coeff, proj, cent;
+      std::vector<double> coeff, pca_proj, cluster_centroids;
     };
 
     namespace pod_reader
@@ -137,19 +137,19 @@ namespace exaStamp
       // the selected products of two descriptor families (see the header comment); dabf: angular degree of each
       // angular function
       inline std::vector<int> products( const std::vector<int>& dabf1, int nabf1, int nrbf1, int nebf1,
-                                        const std::vector<int>& dabf2, int nabf2, int nrbf2, int nebf2, int pmax, int nrbf_max )
+                                        const std::vector<int>& dabf2, int nabf2, int n_radial_2b, int nebf2, int pmax, int nrbf_max )
       {
         std::vector<int> x;
         for(int i1=0;i1<nebf1;i1++) for(int j1=0;j1<nrbf1;j1++) for(int k1=0;k1<nabf1;k1++)
         {
           const int m1 = k1 + j1 * nabf1;
-          for(int i2=0;i2<nebf2;i2++) for(int j2=0;j2<nrbf2;j2++) for(int k2=0;k2<nabf2;k2++)
+          for(int i2=0;i2<nebf2;i2++) for(int j2=0;j2<n_radial_2b;j2++) for(int k2=0;k2<nabf2;k2++)
           {
             const int m2 = k2 + j2 * nabf2;
             if( m2 >= m1 && i2 >= i1 && dabf1[k1] + dabf2[k2] <= pmax && j1 + j2 < nrbf_max )
             {
               x.push_back( m1 + i1 * nabf1 * nrbf1 );
-              x.push_back( m2 + i2 * nabf2 * nrbf2 );
+              x.push_back( m2 + i2 * nabf2 * n_radial_2b );
             }
           }
         }
@@ -164,13 +164,13 @@ namespace exaStamp
       if( !in ) throw std::runtime_error( "cannot open POD parameter file '" + path + "'" );
       PodModel M;
       const std::map<std::string, int*> ints = {
-        { "number_of_environment_clusters", &M.ncl }, { "number_of_principal_components", &M.ncomp },
-        { "bessel_polynomial_degree", &M.nbessel }, { "inverse_polynomial_degree", &M.ninverse }, { "onebody", &M.onebody },
-        { "twobody_number_radial_basis_functions", &M.nrbf2 }, { "threebody_number_radial_basis_functions", &M.nrbf3 },
-        { "fourbody_number_radial_basis_functions", &M.nrbf4 }, { "fivebody_number_radial_basis_functions", &M.nrbf33 },
-        { "sixbody_number_radial_basis_functions", &M.nrbf34 }, { "sevenbody_number_radial_basis_functions", &M.nrbf44 },
-        { "threebody_angular_degree", &M.p3 }, { "fourbody_angular_degree", &M.p4 }, { "fivebody_angular_degree", &M.p33 },
-        { "sixbody_angular_degree", &M.p34 }, { "sevenbody_angular_degree", &M.p44 } };
+        { "number_of_environment_clusters", &M.n_clusters }, { "number_of_principal_components", &M.n_components },
+        { "bessel_polynomial_degree", &M.n_bessel }, { "inverse_polynomial_degree", &M.n_inverse }, { "onebody", &M.onebody },
+        { "twobody_number_radial_basis_functions", &M.n_radial_2b }, { "threebody_number_radial_basis_functions", &M.n_radial_3b },
+        { "fourbody_number_radial_basis_functions", &M.n_radial_4b }, { "fivebody_number_radial_basis_functions", &M.n_radial_33 },
+        { "sixbody_number_radial_basis_functions", &M.n_radial_34 }, { "sevenbody_number_radial_basis_functions", &M.n_radial_44 },
+        { "threebody_angular_degree", &M.degree_3b }, { "fourbody_angular_degree", &M.degree_4b }, { "fivebody_angular_degree", &M.degree_33 },
+        { "sixbody_angular_degree", &M.degree_34 }, { "sevenbody_angular_degree", &M.degree_44 } };
       const std::map<std::string, double*> reals = { { "rin", &M.rin }, { "rcut", &M.rcut }, { "fadein_mu", &M.fade_mu }, { "fadein_delta", &M.fade_delta } };
       for(std::string line; std::getline( in, line ); )
       {
@@ -203,7 +203,7 @@ namespace exaStamp
       for(std::string line; header.empty() && std::getline( in, line ); ) header = words( line );
       if( header.size() != 4 ) throw std::runtime_error( "POD coefficient file '" + path + "': the first line must be 'label ncoeff nproj ncent'" );
       const int n[3] = { to_int( "ncoeff", header[1] ), to_int( "nproj", header[2] ), to_int( "ncent", header[3] ) };
-      std::vector<double>* dst[3] = { &M.coeff, &M.proj, &M.cent };
+      std::vector<double>* dst[3] = { &M.coeff, &M.pca_proj, &M.cluster_centroids };
       const char* what[3] = { "coefficients", "projection matrix", "centroids" };
       std::string tok;
       for(int b=0;b<3;b++)
@@ -223,33 +223,33 @@ namespace exaStamp
       using namespace pod_reader;
       auto fail = []( const std::string& s ) { throw std::runtime_error( "POD: " + s ); };
       const int ne = int( M.species.size() );
-      if( M.nrbf3 < M.nrbf4 ) fail( "fourbody_number_radial_basis_functions must be <= threebody_number_radial_basis_functions" );
-      if( M.nrbf4 < M.nrbf33 || M.nrbf4 < M.nrbf34 || M.nrbf4 < M.nrbf44 ) fail( "five/six/sevenbody_number_radial_basis_functions must be <= fourbody_number_radial_basis_functions" );
-      if( M.p3 < M.p4 ) fail( "fourbody_angular_degree must be <= threebody_angular_degree" );
-      if( M.p4 < M.p33 || M.p4 < M.p34 || M.p4 < M.p44 ) fail( "five/six/sevenbody_angular_degree must be <= fourbody_angular_degree" );
-      if( M.p3 > 12 ) fail( "threebody_angular_degree must be <= 12" );
-      if( M.p4 > 6 ) fail( "fourbody_angular_degree must be <= 6" );
-      if( M.p3 < 0 || M.p4 < 0 || M.p33 < 0 || M.p34 < 0 || M.p44 < 0 ) fail( "negative angular degree" );
-      if( M.nrbf2 < 0 || M.nrbf33 < 0 || M.nrbf34 < 0 || M.nrbf44 < 0 ) fail( "negative number of radial basis functions" );
-      if( M.nbessel < 0 || M.ninverse < 0 ) fail( "negative Bessel or inverse polynomial degree" );
+      if( M.n_radial_3b < M.n_radial_4b ) fail( "fourbody_number_radial_basis_functions must be <= threebody_number_radial_basis_functions" );
+      if( M.n_radial_4b < M.n_radial_33 || M.n_radial_4b < M.n_radial_34 || M.n_radial_4b < M.n_radial_44 ) fail( "five/six/sevenbody_number_radial_basis_functions must be <= fourbody_number_radial_basis_functions" );
+      if( M.degree_3b < M.degree_4b ) fail( "fourbody_angular_degree must be <= threebody_angular_degree" );
+      if( M.degree_4b < M.degree_33 || M.degree_4b < M.degree_34 || M.degree_4b < M.degree_44 ) fail( "five/six/sevenbody_angular_degree must be <= fourbody_angular_degree" );
+      if( M.degree_3b > 12 ) fail( "threebody_angular_degree must be <= 12" );
+      if( M.degree_4b > 6 ) fail( "fourbody_angular_degree must be <= 6" );
+      if( M.degree_3b < 0 || M.degree_4b < 0 || M.degree_33 < 0 || M.degree_34 < 0 || M.degree_44 < 0 ) fail( "negative angular degree" );
+      if( M.n_radial_2b < 0 || M.n_radial_33 < 0 || M.n_radial_34 < 0 || M.n_radial_44 < 0 ) fail( "negative number of radial basis functions" );
+      if( M.n_bessel < 0 || M.n_inverse < 0 ) fail( "negative Bessel or inverse polynomial degree" );
       if( !( M.rcut > M.rin ) ) fail( "rcut must be > rin" );
-      if( M.ncl < 1 ) fail( "number_of_environment_clusters must be >= 1" );
-      if( M.ncl > kPodMaxClusters ) fail( "number_of_environment_clusters must be <= " + std::to_string( kPodMaxClusters ) );
-      if( M.ncl > 1 && ( M.ncomp < 1 || M.ncomp > kPodMaxComponents ) ) fail( "number_of_principal_components must be in [1, " + std::to_string( kPodMaxComponents ) + "]" );
-      const int ns = kPodNumBessel * M.nbessel + M.ninverse;
-      if( ns < 1 || ns > kPodMaxRaw ) fail( "Bessel and inverse polynomial degrees give " + std::to_string( ns ) + " raw radial functions, at most " + std::to_string( kPodMaxRaw ) );
-      const int nrbfmax = std::max( { M.nrbf2, M.nrbf3, M.nrbf4, M.nrbf33, M.nrbf34, M.nrbf44 } );
-      if( nrbfmax > ns ) fail( "more radial basis functions (" + std::to_string( nrbfmax ) + ") than raw radial functions (" + std::to_string( ns ) + ")" );
-      if( nrbfmax > kPodMaxRadial ) fail( "at most " + std::to_string( kPodMaxRadial ) + " radial basis functions" );
+      if( M.n_clusters < 1 ) fail( "number_of_environment_clusters must be >= 1" );
+      if( M.n_clusters > kPodMaxClusters ) fail( "number_of_environment_clusters must be <= " + std::to_string( kPodMaxClusters ) );
+      if( M.n_clusters > 1 && ( M.n_components < 1 || M.n_components > kPodMaxComponents ) ) fail( "number_of_principal_components must be in [1, " + std::to_string( kPodMaxComponents ) + "]" );
+      const int n_raw = kPodNumBessel * M.n_bessel + M.n_inverse;
+      if( n_raw < 1 || n_raw > kPodMaxRaw ) fail( "Bessel and inverse polynomial degrees give " + std::to_string( n_raw ) + " raw radial functions, at most " + std::to_string( kPodMaxRaw ) );
+      const int n_radial_max = std::max( { M.n_radial_2b, M.n_radial_3b, M.n_radial_4b, M.n_radial_33, M.n_radial_34, M.n_radial_44 } );
+      if( n_radial_max > n_raw ) fail( "more radial basis functions (" + std::to_string( n_radial_max ) + ") than raw radial functions (" + std::to_string( n_raw ) + ")" );
+      if( n_radial_max > kPodMaxRadial ) fail( "at most " + std::to_string( kPodMaxRadial ) + " radial basis functions" );
 
       T.ne = ne;
-      T.nbessel = M.nbessel;
-      T.ninverse = M.ninverse;
-      T.ns = ns;
-      T.nrbfmax = nrbfmax;
-      T.nrbf2 = M.nrbf2;
-      T.nrbf3 = M.nrbf3;
-      T.nrbf4 = M.nrbf4;
+      T.n_bessel = M.n_bessel;
+      T.n_inverse = M.n_inverse;
+      T.n_raw = n_raw;
+      T.n_radial_max = n_radial_max;
+      T.n_radial_2b = M.n_radial_2b;
+      T.n_radial_3b = M.n_radial_3b;
+      T.n_radial_4b = M.n_radial_4b;
       T.rin = M.rin;
       T.rcut = M.rcut;
       T.scale_lj = M.scaled_lj ? M.rin : 1.0;
@@ -259,72 +259,72 @@ namespace exaStamp
       // Phi
       {
         const int N = 2000;
-        std::vector<double> x( N ), S( size_t(N) * ns ), g( ns );
+        std::vector<double> x( N ), S( size_t(N) * n_raw ), g( n_raw );
         PodView v{};
-        v.nbessel = M.nbessel; v.ninverse = M.ninverse; v.rin = M.rin; v.rcut = M.rcut;
+        v.n_bessel = M.n_bessel; v.n_inverse = M.n_inverse; v.rin = M.rin; v.rcut = M.rcut;
         v.scale_lj = T.scale_lj; v.fade_mu = M.fade_mu; v.fade_delta = M.fade_delta;
         for(int j=0;j<kPodNumBessel;j++) v.alpha[j] = T.alpha[j];
         for(int i=0;i<N;i++)
         {
           x[i] = ( M.rin + 1e-6 ) + ( M.rcut - M.rin - 1e-6 ) * ( i * 1.0 / ( N - 1 ) );
           pod_onika::raw_radial<false>( v, x[i], g.data(), nullptr );
-          for(int s=0;s<ns;s++) S[ size_t(i) * ns + s ] = g[s];
+          for(int s=0;s<n_raw;s++) S[ size_t(i) * n_raw + s ] = g[s];
         }
-        std::vector<double> a( size_t(ns) * ns, 0.0 ), w, V;
-        for(int p=0;p<ns;p++) for(int q=0;q<ns;q++)
+        std::vector<double> a( size_t(n_raw) * n_raw, 0.0 ), w, V;
+        for(int p=0;p<n_raw;p++) for(int q=0;q<n_raw;q++)
         {
           double sum = 0.0;
-          for(int i=0;i<N;i++) sum += S[ size_t(i) * ns + p ] * S[ size_t(i) * ns + q ];
-          a[p*ns+q] = sum / N;
+          for(int i=0;i<N;i++) sum += S[ size_t(i) * n_raw + p ] * S[ size_t(i) * n_raw + q ];
+          a[p*n_raw+q] = sum / N;
         }
-        jacobi_eigen( ns, a, w, V );
-        std::vector<int> order( ns );
-        for(int k=0;k<ns;k++) order[k] = k;
+        jacobi_eigen( n_raw, a, w, V );
+        std::vector<int> order( n_raw );
+        for(int k=0;k<n_raw;k++) order[k] = k;
         std::stable_sort( order.begin(), order.end(), [&]( int l, int r ) { return w[l] > w[r]; } );
-        T.phi.assign( size_t(nrbfmax) * ns, 0.0 );
-        for(int m=0;m<nrbfmax;m++)
+        T.radial_eigvec.assign( size_t(n_radial_max) * n_raw, 0.0 );
+        for(int m=0;m<n_radial_max;m++)
         {
-          std::vector<double> col( ns );
-          for(int s=0;s<ns;s++) col[s] = V[ s * ns + order[m] ];
+          std::vector<double> col( n_raw );
+          for(int s=0;s<n_raw;s++) col[s] = V[ s * n_raw + order[m] ];
           double area = 0.0, qprev = 0.0;
           for(int i=0;i<N;i++)
           {
             double q = 0.0;
-            for(int s=0;s<ns;s++) q += S[ size_t(i) * ns + s ] * col[s];
+            for(int s=0;s<n_raw;s++) q += S[ size_t(i) * n_raw + s ] * col[s];
             if( i > 0 ) area += 0.5 * ( x[i] - x[i-1] ) * ( qprev * qprev + q * q );
             qprev = q;
           }
           const double sc = ( col[m] < 0.0 ? -1.0 : 1.0 ) / std::sqrt( area );
-          for(int s=0;s<ns;s++) T.phi[ size_t(m) * ns + s ] = col[s] * sc;
+          for(int s=0;s<n_raw;s++) T.radial_eigvec[ size_t(m) * n_raw + s ] = col[s] * sc;
         }
       }
 
-      // monomials of degree <= P3 (the 4-body functions use those of degree <= P4 <= P3)
-      const int nabf3 = M.p3 + 1;
-      T.nabf3 = M.nrbf3 > 0 ? nabf3 : 0;
+      // monomials of degree <= degree_3b (the 4-body functions use those of degree <= P4 <= degree_3b)
+      const int n_degree_3b = M.degree_3b + 1;
+      T.n_degree_3b = M.n_radial_3b > 0 ? n_degree_3b : 0;
       std::map<std::vector<int>, int> mono_index;
-      T.mono.clear(); T.pc3.clear(); T.pn3.clear();
-      for(int n=0;n<=M.p3;n++)
+      T.mono.clear(); T.mono_weight.clear(); T.degree_mono_first.clear();
+      for(int n=0;n<=M.degree_3b;n++)
       {
-        T.pn3.push_back( int( T.pc3.size() ) );
+        T.degree_mono_first.push_back( int( T.mono_weight.size() ) );
         for(int c=0;c<=n;c++) for(int b=0;b<=n-c;b++)
         {
           const int a = n - b - c;
-          mono_index[ { a, b, c } ] = int( T.pc3.size() );
+          mono_index[ { a, b, c } ] = int( T.mono_weight.size() );
           T.mono.push_back( a ); T.mono.push_back( b ); T.mono.push_back( c );
-          T.pc3.push_back( double( factorial( n ) / ( factorial( a ) * factorial( b ) * factorial( c ) ) ) );
+          T.mono_weight.push_back( double( factorial( n ) / ( factorial( a ) * factorial( b ) * factorial( c ) ) ) );
         }
       }
-      T.pn3.push_back( int( T.pc3.size() ) );
-      T.k3 = int( T.pc3.size() );
+      T.degree_mono_first.push_back( int( T.mono_weight.size() ) );
+      T.n_mono = int( T.mono_weight.size() );
 
       // 4-body: contractions of three symmetric tensors; ranks l1 >= l2 >= l3, k12 = (l1+l2-l3)/2 indices shared
       // by tensors 1 and 2, etc. Enumerating the shared index values gives the monomials of the three tensors.
       std::vector<int> dabf4;
-      T.pa4.clear(); T.pb4.clear(); T.pc4.clear();
-      if( M.nrbf4 > 0 )
+      T.func4_term_first.clear(); T.term4_monos.clear(); T.term4_weight.clear();
+      if( M.n_radial_4b > 0 )
       {
-        for(int D=0;D<=M.p4;D++)
+        for(int D=0;D<=M.degree_4b;D++)
         {
           std::vector<std::vector<int>> ls;
           for(int l1=2*D;l1>=0;l1--) for(int l2=l1;l2>=0;l2--)
@@ -356,51 +356,51 @@ namespace exaStamp
               for(int t=0;t<3;t++) key[t] = mono_index.at( { e[t][0], e[t][1], e[t][2] } );
               terms[key]++;
             }
-            T.pa4.push_back( int( T.pc4.size() ) );
+            T.func4_term_first.push_back( int( T.term4_weight.size() ) );
             for(const auto& [key, cnt] : terms)
             {
-              for(int t=0;t<3;t++) T.pb4.push_back( key[t] );
-              T.pc4.push_back( double( cnt ) );
+              for(int t=0;t<3;t++) T.term4_monos.push_back( key[t] );
+              T.term4_weight.push_back( double( cnt ) );
             }
             dabf4.push_back( D );
           }
         }
-        T.pa4.push_back( int( T.pc4.size() ) );
+        T.func4_term_first.push_back( int( T.term4_weight.size() ) );
       }
-      T.nabf4 = int( dabf4.size() );
-      T.q4 = int( T.pc4.size() );
+      T.n_angular_4b = int( dabf4.size() );
+      T.n_term4 = int( T.term4_weight.size() );
 
       // descriptor counts and products
       const int e3 = ne * ( ne + 1 ) / 2, e4 = ne * ( ne + 1 ) * ( ne + 2 ) / 6;
-      T.nl1 = M.onebody != 0 ? 1 : 0;
-      T.nl2 = M.nrbf2 * ne;
-      T.nl3 = T.nabf3 * M.nrbf3 * e3;
-      T.nl4 = T.nabf4 * M.nrbf4 * e4;
-      std::vector<int> dabf3( nabf3 );
-      for(int k=0;k<nabf3;k++) dabf3[k] = k;
+      T.n_desc_1b = M.onebody != 0 ? 1 : 0;
+      T.n_desc_2b = M.n_radial_2b * ne;
+      T.n_desc_3b = T.n_degree_3b * M.n_radial_3b * e3;
+      T.n_desc_4b = T.n_angular_4b * M.n_radial_4b * e4;
+      std::vector<int> dabf3( n_degree_3b );
+      for(int k=0;k<n_degree_3b;k++) dabf3[k] = k;
       auto set_products = [&]( onika::memory::CudaMMVector<int>& dst, int& nl, const std::vector<int>& x ) { dst.assign( x.begin(), x.end() ); nl = int( x.size() / 2 ); };
       std::vector<int> none;
-      set_products( T.x33, T.nl33, M.nrbf33 > 0 && T.nl3 > 0 ? products( dabf3, T.nabf3, M.nrbf3, e3, dabf3, T.nabf3, M.nrbf3, e3, M.p33, M.nrbf33 ) : none );
-      set_products( T.x34, T.nl34, M.nrbf34 > 0 && T.nl3 > 0 && T.nl4 > 0 ? products( dabf3, T.nabf3, M.nrbf3, e3, dabf4, T.nabf4, M.nrbf4, e4, M.p34, M.nrbf34 ) : none );
-      set_products( T.x44, T.nl44, M.nrbf44 > 0 && T.nl4 > 0 ? products( dabf4, T.nabf4, M.nrbf4, e4, dabf4, T.nabf4, M.nrbf4, e4, M.p44, M.nrbf44 ) : none );
-      T.mdesc = T.nl2 + T.nl3 + T.nl4 + T.nl33 + T.nl34 + T.nl44;
-      T.ncl = M.ncl;
-      T.ncomp = M.ncl > 1 ? M.ncomp : 0;
-      T.ncpe = T.nl1 + T.mdesc * M.ncl;
+      set_products( T.prod_33, T.n_desc_33, M.n_radial_33 > 0 && T.n_desc_3b > 0 ? products( dabf3, T.n_degree_3b, M.n_radial_3b, e3, dabf3, T.n_degree_3b, M.n_radial_3b, e3, M.degree_33, M.n_radial_33 ) : none );
+      set_products( T.prod_34, T.n_desc_34, M.n_radial_34 > 0 && T.n_desc_3b > 0 && T.n_desc_4b > 0 ? products( dabf3, T.n_degree_3b, M.n_radial_3b, e3, dabf4, T.n_angular_4b, M.n_radial_4b, e4, M.degree_34, M.n_radial_34 ) : none );
+      set_products( T.prod_44, T.n_desc_44, M.n_radial_44 > 0 && T.n_desc_4b > 0 ? products( dabf4, T.n_angular_4b, M.n_radial_4b, e4, dabf4, T.n_angular_4b, M.n_radial_4b, e4, M.degree_44, M.n_radial_44 ) : none );
+      T.n_desc = T.n_desc_2b + T.n_desc_3b + T.n_desc_4b + T.n_desc_33 + T.n_desc_34 + T.n_desc_44;
+      T.n_clusters = M.n_clusters;
+      T.n_components = M.n_clusters > 1 ? M.n_components : 0;
+      T.n_coeff_elem = T.n_desc_1b + T.n_desc * M.n_clusters;
 
       // coefficients
-      if( long( M.coeff.size() ) != long( T.ncpe ) * ne )
-        fail( "the coefficient file has " + std::to_string( M.coeff.size() ) + " coefficients, the parameter file gives " + std::to_string( long( T.ncpe ) * ne )
-              + " (" + std::to_string( T.ncpe ) + " per element)" );
+      if( long( M.coeff.size() ) != long( T.n_coeff_elem ) * ne )
+        fail( "the coefficient file has " + std::to_string( M.coeff.size() ) + " coefficients, the parameter file gives " + std::to_string( long( T.n_coeff_elem ) * ne )
+              + " (" + std::to_string( T.n_coeff_elem ) + " per element)" );
       T.coeff.assign( M.coeff.begin(), M.coeff.end() );
-      if( M.ncl > 1 )
+      if( M.n_clusters > 1 )
       {
-        if( long( M.proj.size() ) != long( T.ncomp ) * T.mdesc * ne ) fail( "projection matrix size " + std::to_string( M.proj.size() ) + ", expected " + std::to_string( long( T.ncomp ) * T.mdesc * ne ) );
-        if( long( M.cent.size() ) != long( T.ncomp ) * M.ncl * ne ) fail( "centroids size " + std::to_string( M.cent.size() ) + ", expected " + std::to_string( long( T.ncomp ) * M.ncl * ne ) );
-        T.proj.assign( M.proj.begin(), M.proj.end() );
-        T.cent.assign( M.cent.begin(), M.cent.end() );
+        if( long( M.pca_proj.size() ) != long( T.n_components ) * T.n_desc * ne ) fail( "projection matrix size " + std::to_string( M.pca_proj.size() ) + ", expected " + std::to_string( long( T.n_components ) * T.n_desc * ne ) );
+        if( long( M.cluster_centroids.size() ) != long( T.n_components ) * M.n_clusters * ne ) fail( "centroids size " + std::to_string( M.cluster_centroids.size() ) + ", expected " + std::to_string( long( T.n_components ) * M.n_clusters * ne ) );
+        T.pca_proj.assign( M.pca_proj.begin(), M.pca_proj.end() );
+        T.cluster_centroids.assign( M.cluster_centroids.begin(), M.cluster_centroids.end() );
       }
-      else { T.proj.clear(); T.cent.clear(); }
+      else { T.pca_proj.clear(); T.cluster_centroids.clear(); }
     }
   }
 }

@@ -39,13 +39,13 @@ namespace exaStamp
       inline int setup_chunk( const PodTables& T, PodBuffers& buf, const mlip_utils::BondsView& bv, double mem_gb, bool descriptors, PodChunk& ch )
       {
         const int inum = bv.inum;
-        const size_t per_atom = size_t( T.n_basis() ) + 2 * size_t( T.mdesc ) + ( descriptors ? 4 * size_t( T.k3 ) : size_t( T.n_s() ) ) + 1;
+        const size_t per_atom = size_t( T.n_basis() ) + 2 * size_t( T.n_desc ) + ( descriptors ? 4 * size_t( T.n_mono ) : size_t( T.n_s() ) ) + 1;
         const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
         const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
         buf.A.resize( std::max<size_t>( 1, size_t( T.n_basis() ) * chunk ) );
-        buf.B.resize( std::max<size_t>( 1, size_t( T.mdesc ) * chunk ) );
-        buf.C.resize( std::max<size_t>( 1, size_t( T.mdesc ) * chunk ) );
-        if( descriptors ) buf.W.resize( std::max<size_t>( 1, 4 * size_t( T.k3 ) * chunk ) );
+        buf.B.resize( std::max<size_t>( 1, size_t( T.n_desc ) * chunk ) );
+        buf.C.resize( std::max<size_t>( 1, size_t( T.n_desc ) * chunk ) );
+        if( descriptors ) buf.W.resize( std::max<size_t>( 1, 4 * size_t( T.n_mono ) * chunk ) );
         else buf.F.resize( std::max<size_t>( 1, size_t( T.n_s() ) * chunk ) );
         buf.nj.resize( chunk );
         ch.order = bv.ilist;
@@ -95,8 +95,8 @@ namespace exaStamp
       if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
 
-    // per-atom descriptors (desc[i*mdesc*ncl + m + mdesc*k], flat atom index i) and, if agg != nullptr, their
-    // force-signed gradient aggregates (agg[3q+c][i], q = m + mdesc*(k + ncl*ti)); both zeroed by the caller
+    // per-atom descriptors (desc[i*n_desc*n_clusters + m + n_desc*k], flat atom index i) and, if agg != nullptr, their
+    // force-signed gradient aggregates (agg[3q+c][i], q = m + n_desc*(k + n_clusters*ti)); both zeroed by the caller
     template<class LaunchT>
     inline void pod_onika_descriptors( const PodTables& T, PodBuffers& buf, const mlip_utils::BondsView& bv, double* desc, double* const* agg,
                                        bool gpu, double mem_gb, const LaunchT& pec )

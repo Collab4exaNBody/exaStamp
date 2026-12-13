@@ -93,9 +93,9 @@ Optional parameter mem_gb (default 1): memory budget of the per-chunk buffers of
       }
       pod_ctx->mem_gb = parameters->mem_gb;
       pod_ctx->tables = T;
-      lout << "POD: " << T->ne << " elements (" << map.str() << "), rin " << T->rin << ", rcut " << T->rcut << ", " << T->ns
-           << " raw radial functions -> " << T->nrbfmax << ", " << T->mdesc << " descriptors (2-body " << T->nl2 << ", 3-body " << T->nl3
-           << ", 4-body " << T->nl4 << ", products " << T->nl33 << " / " << T->nl34 << " / " << T->nl44 << "), " << T->ncl
+      lout << "POD: " << T->ne << " elements (" << map.str() << "), rin " << T->rin << ", rcut " << T->rcut << ", " << T->n_raw
+           << " raw radial functions -> " << T->n_radial_max << ", " << T->n_desc << " descriptors (2-body " << T->n_desc_2b << ", 3-body " << T->n_desc_3b
+           << ", 4-body " << T->n_desc_4b << ", products " << T->n_desc_33 << " / " << T->n_desc_34 << " / " << T->n_desc_44 << "), " << T->n_clusters
            << " environment cluster(s)" << std::endl;
     }
   };
