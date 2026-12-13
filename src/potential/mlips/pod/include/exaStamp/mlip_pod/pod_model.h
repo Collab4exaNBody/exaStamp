@@ -17,7 +17,7 @@ under the License.
 
 #pragma once
 
-// Reader of POD models (LAMMPS pair_style pod files) into the flat tables of the native kernels (pod_kernels.h).
+// Reader of POD models (parameter and coefficient files of the POD fitting code) into the flat tables of the native kernels (pod_kernels.h).
 //   parameter file  : "keyword value" lines ("species A B ...", "pbc x y z"), '#' starts a comment
 //   coefficient file: a header "label ncoeff nproj ncent", then the ncoeff coefficients, the nproj entries of the
 //                     projection matrices and the ncent centroid coordinates, whitespace separated

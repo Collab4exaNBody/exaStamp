@@ -48,7 +48,7 @@ namespace exaStamp
 Reads an n2p2 neural network potential (directory with input.nn, scaling.data and weights.ZZZ.data) and builds the
 flat tables used by n2p2_force, and raises rcut_max to the largest symmetry function cutoff. exaStamp species are
 matched to the n2p2 elements by name. cflength and cfenergy convert exaStamp units (Angstrom, eV) to the units of the
-model, as in the LAMMPS pair_style nnp: model length = cflength x Angstrom, model energy = cfenergy x eV (defaults 1).
+model (cflength and cfenergy of the n2p2 training): model length = cflength x Angstrom, model energy = cfenergy x eV (defaults 1).
 Supported: short-range HDNNP (nnp_type 2), symmetry functions 2, 3, 9, 20, 21, 22.
 
 Usage example (model trained in Bohr and Hartree):

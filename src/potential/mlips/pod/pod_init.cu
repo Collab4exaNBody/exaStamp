@@ -45,7 +45,7 @@ namespace exaStamp
     inline std::string documentation() const override final
     {
       return R"EOF(
-Reads a POD model (LAMMPS pair_style pod: parameter file and coefficient file) and builds the flat tables used by
+Reads a POD model (parameter file and coefficient file of the POD fitting code) and builds the flat tables used by
 pod_force and compute_descriptor_pod, and raises rcut_max to the POD cutoff. exaStamp species are matched to POD
 elements by name; species absent from the POD file are not allowed.
 Place it in init_parameters, after species.

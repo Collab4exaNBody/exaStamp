@@ -17,7 +17,7 @@ under the License.
 
 #pragma once
 
-// Proper orthogonal descriptor potential (LAMMPS pair_style pod parameter + coefficient files), staged onika kernels
+// Proper orthogonal descriptor potential (POD parameter file + coefficient file of the POD fitting code), staged onika kernels
 // on the flat bonds of mlip-utils. Notation (u = r_ij / |r_ij|, e = element of the neighbour):
 //   R_m(r)          radial basis: raw Bessel / inverse-power functions with the cutoff (and fade-in), times Phi
 //   A_k(u)          angular monomials u^a v^b w^c, all degrees a+b+c <= P3, by degree

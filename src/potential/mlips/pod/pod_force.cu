@@ -53,7 +53,7 @@ namespace exaStamp
     {
       return R"EOF(
 
-Proper orthogonal descriptor potential (LAMMPS pair_style pod models) forces, energies and virial, native onika
+Proper orthogonal descriptor potential (models of the POD fitting code) forces, energies and virial, native onika
 kernels: GPU if available, else OpenMP. The model comes from pod_init. Central atoms and their ghost neighbours are
 gathered into flat arrays, the kernels give forces on every atom, ghosts included, so forces and energies must be
 zeroed in the ghost layer before and ghost contributions folded back afterwards:
