@@ -19,6 +19,17 @@ add_executable(snap-compute-cg-cpp snap-compute-cg.cpp ${CMAKE_CURRENT_SOURCE_DI
 target_include_directories(snap-compute-cg-cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 target_compile_options(snap-compute-cg-cpp PRIVATE -DDEBUG_SNAP_CG)
 
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/snap-compute-cg.sh" "${CMAKE_CURRENT_BINARY_DIR}/snap-compute-cg.sh")
-onika_add_test(unit-snap-compute-cg ${CMAKE_CURRENT_BINARY_DIR}/snap-compute-cg.sh)
+# the test compares with cg.ref, written by the Fortran reference code: run only with a Fortran compiler
+include(CheckLanguage)
+check_language(Fortran)
+if(CMAKE_Fortran_COMPILER)
+  enable_language(Fortran)
+  add_executable(snap-compute-cg-f90 snap-compute-cg.F90)
+  set_source_files_properties(snap-compute-cg.F90 PROPERTIES Fortran_PREPROCESS ON)
+  target_compile_definitions(snap-compute-cg-f90 PRIVATE DEBUG_SNAP_CG_PRG DEBUG_SNAP_CG)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/snap-compute-cg.sh" "${CMAKE_CURRENT_BINARY_DIR}/snap-compute-cg.sh")
+  onika_add_test(unit-snap-compute-cg ${CMAKE_CURRENT_BINARY_DIR}/snap-compute-cg.sh)
+else()
+  message(STATUS "snaplegacy: no Fortran compiler, test unit-snap-compute-cg disabled")
+endif()
 

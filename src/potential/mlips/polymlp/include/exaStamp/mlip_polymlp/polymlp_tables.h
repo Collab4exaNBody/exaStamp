@@ -17,7 +17,7 @@ under the License.
 
 #pragma once
 
-// Flat tables of a polynomial machine-learning potential (A. Seko, pypolymlp / lammps-polymlp-package), built by
+// Flat tables of a polynomial machine-learning potential (A. Seko, pypolymlp), built by
 // polymlp_init from the file written by scripts/polymlp_export, read by the kernels of polymlp_kernels.h.
 //
 // Model, for a central atom i of type t (pair type tp = tp(t, t_j) of its neighbours j):

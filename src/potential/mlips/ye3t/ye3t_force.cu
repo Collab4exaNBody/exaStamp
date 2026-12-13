@@ -56,7 +56,7 @@ namespace exaStamp
     {
       return R"EOF(
 
-Linear atomic cluster expansion (.yace family of ye3t-lammps pair_style ye3t), native onika kernels: GPU if
+Linear atomic cluster expansion (.yace models of the ye3t fitting code), native onika kernels: GPU if
 available, else OpenMP. The model comes from ye3t_init. Central atoms and their ghost neighbours are gathered into
 flat arrays, the kernels give forces on every atom, ghosts included, so forces and energies must be zeroed in the
 ghost layer before and ghost contributions folded back afterwards:

@@ -31,10 +31,12 @@ under the License.
 #include <onika/cpp_utils.h>
 #include <onika/file_utils.h>
 
-#include <omp.h>
 
 #include "include/mtp_params.h"
 #include "include/mtp_config.h"
+#include <exaStamp/mlip_mtp/mtp_model.h>
+
+#include <sstream>
 
 namespace exaStamp
 {
@@ -54,9 +56,10 @@ namespace exaStamp
     {
       return R"EOF(
 
-Reads an MTP potential file and builds the MTP context used by mtp_force and compute_descriptor_mtp
-(one engine per OpenMP thread), and raises rcut_max to the MTP cutoff. The file has no species
-names: exaStamp species are mapped to MTP species by position (order of the species block).
+Reads a moment tensor potential file (MLIP-2/3 text format, .mtp / .almtp, RBChebyshev radial basis) and builds the
+flat tables used by mtp_force and compute_descriptor_mtp, and raises rcut_max to the MTP cutoff. The file has no
+species names: exaStamp species are mapped to MTP species by position (order of the species block), and the numbers of
+species must match.
 Place it in init_parameters, after species.
 
 Usage example:
@@ -66,49 +69,40 @@ init_parameters:
   - mtp_init:
       parameters: { mtp_file: "pot.almtp" }
 
+Optional parameter mem_gb (default 1): memory budget of the per-chunk buffers of mtp_force (2 x alpha_moments_count
+doubles per central atom).
+
 )EOF";
     }
 
     inline void execute() override final
     {
-      ldbg << "Initializing MTP potential" << std::endl;
-
       const std::string mtp_file = onika::data_file_path( parameters->mtp_file );
-      if( ! std::ifstream(mtp_file).good() ) { onika::fatal_error() << "MTP: cannot open potential file '" << mtp_file << "'" << std::endl; }
+      mlip_mtp::MtpModel M;
+      auto T = std::make_shared<mlip_mtp::MtpTables>();
+      try { M = mlip_mtp::read_mtp( mtp_file ); mlip_mtp::build_mtp_tables( M, *T ); }
+      catch( const std::exception& e ) { fatal_error() << "mtp_init: " << e.what() << std::endl; }
 
-      // Eagerly construct one EMTP per OpenMP thread, scratch fixed to MAX_PARTICLE_NEIGHBORS
-      // (not grown on demand) -- see emtp.h.
-      const int nt = omp_get_max_threads();
-      ldbg << "Initializing " << nt << " MTP thread context(s)" << std::endl;
-      mtp_ctx->m_emtp.resize(nt);
-      for (int t = 0; t < nt; t++) {
-        mtp_ctx->m_emtp[t] = std::make_shared<EMTP>(mtp_file, static_cast<int>(exanb::MAX_PARTICLE_NEIGHBORS));
-      }
+      *rcut_max = std::max( *rcut_max , T->rmax );
 
-      auto& emtp = *mtp_ctx->m_emtp[0];
-
-      *rcut_max = std::max(*rcut_max, emtp.rcut);
-      ldbg << "MTP cutoff radius: " << emtp.rcut << std::endl;
-
-      // Build exaStamp-type -> MTP-species mapping. PURELY POSITIONAL (see mtp_config.h): the
-      // .mtp file carries no species names, so type i (in the declared species: block order)
-      // maps to MTP species index i. Only the count can be validated -- log the resulting
-      // mapping so a misordered species: block is at least visible.
+      // exaStamp species -> MTP species, by position (the file has no species names)
       const auto& sp = *species;
       const int nspecies = sp.size();
-      if (nspecies != emtp.species_count) {
-        fatal_error() << "mtp_init: declared species count (" << nspecies << ") does not match "
-                      << "species_count in MTP file " << mtp_file << " (" << emtp.species_count << ")" << std::endl;
+      if( nspecies != T->nsp )
+      {
+        fatal_error() << "mtp_init: " << nspecies << " species declared, " << T->nsp << " in the MTP file " << mtp_file << std::endl;
       }
       mtp_ctx->nspecies = nspecies;
-      mtp_ctx->type_map.resize(nspecies);
-      for (int i = 0; i < nspecies; i++) {
-        mtp_ctx->type_map[i] = i;
-        ldbg << "Mapping atom type #" << i << " (" << sp[i].m_name
-             << ") -> MTP species index #" << i
-             << " (positional -- MTP files carry no species names; verify this order matches training)"
-             << std::endl;
-      }
+      mtp_ctx->type_map.resize( nspecies );
+      for(int i=0;i<nspecies;i++) mtp_ctx->type_map[i] = i;
+      mtp_ctx->mem_gb = parameters->mem_gb;
+      mtp_ctx->tables = T;
+
+      std::ostringstream map;
+      for(int i=0;i<nspecies;i++) map << ( i ? ", " : "" ) << sp[i].m_name << " -> " << i;
+      lout << "MTP: " << T->nsp << " species (" << map.str() << ", by position), rcut " << T->rmax << ", " << T->nrf << " radial functions x "
+           << T->nrb << " Chebyshev, " << T->nbasic << " basic moments (rank <= " << T->max_rank << "), " << T->nmom << " moments, "
+           << T->nscal << " scalar" << std::endl;
     }
 
   };

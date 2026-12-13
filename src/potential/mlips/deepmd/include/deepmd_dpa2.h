@@ -708,7 +708,7 @@ namespace exaStamp
   {
     DPA3Buffers c;                                   // CSR bonds, N / G per layer, forces, energies, locks
     std::vector<double> D0, dD0, z0;                 // [n_nodes][dim0], [n_nodes][dim0], [n_nodes][g1d] (pre-activation of g1_0)
-    std::vector<int64_t> goff;                       // [inum + 1] g2 values per central atom
+    std::vector<int64_t> goff;                       // [n_central + 1] g2 values per central atom
     std::vector< std::vector<double> > SG2;          // [layer][..] g2 inputs
     std::vector<double> dSG2;
   };
@@ -737,9 +737,9 @@ namespace exaStamp
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds( grid, chunk_neighbors, domain, mlip_utils::SpeciesMapView{ fit.species_type, fit.nspecies }, M.rc, false, B.flat, bv, out, omp_get_max_threads() );
     }
-    const size_t ncentral = B.flat.ilist.size();
+    const size_t ncentral = B.flat.central_atoms.size();
     const size_t nbonds = B.flat.offset[n_nodes];
-    const int inum = ncentral;
+    const int n_central = ncentral;
     const int64_t* offset = B.flat.offset.data();
     const int* nbh = B.flat.nbh.data();
     const double* rij = B.flat.rij.data();
@@ -757,9 +757,9 @@ namespace exaStamp
     for(auto& v : B.N) v.assign( n_nodes * g1d , 0.0 );
     BB.z0.assign( n_nodes * g1d, 0.0 );
 #   pragma omp parallel for schedule(static)
-    for(int q = 0; q < inum; q++)
+    for(int q = 0; q < n_central; q++)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       double* z = BB.z0.data() + size_t(i) * g1d;
       const double* D0 = BB.D0.data() + size_t(i) * M.dim0;
       if( M.shape.valid() ) dpa3_lin( m, M.shape, D0, z, false, false ); else for(int c = 0; c < g1d; c++) z[c] = D0[c];
@@ -769,21 +769,21 @@ namespace exaStamp
     exchange( B.N[0], true );
 
     // per-atom g2 store
-    std::vector<int> cn( inum );
+    std::vector<int> cn( n_central );
 #   pragma omp parallel
     {
       static thread_local DPA2Scratch S;
 #     pragma omp for schedule(dynamic, 16)
-      for(int q = 0; q < inum; q++) { dpa2_geometry( M, B.flat.ilist[q], B.flat.type[B.flat.ilist[q]], offset, nbh, rij, S ); cn[q] = S.g.n; }
+      for(int q = 0; q < n_central; q++) { dpa2_geometry( M, B.flat.central_atoms[q], B.flat.type[B.flat.central_atoms[q]], offset, nbh, rij, S ); cn[q] = S.g.n; }
     }
-    BB.goff.assign( inum + 1, 0 );
-    for(int q = 0; q < inum; q++) BB.goff[q+1] = BB.goff[q] + int64_t(cn[q]) * g2d;
+    BB.goff.assign( n_central + 1, 0 );
+    for(int q = 0; q < n_central; q++) BB.goff[q+1] = BB.goff[q] + int64_t(cn[q]) * g2d;
     BB.SG2.resize( NL );
-    for(auto& v : BB.SG2) v.resize( BB.goff[inum] );
-    BB.dSG2.assign( BB.goff[inum], 0.0 );
+    for(auto& v : BB.SG2) v.resize( BB.goff[n_central] );
+    BB.dSG2.assign( BB.goff[n_central], 0.0 );
     auto inputs = [&](int q, int l, DPA2Scratch& S)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       if( int(S.L.size()) < NL + 1 ) S.L.resize( NL + 1 );
       dpa2_geometry( M, i, B.flat.type[i], offset, nbh, rij, S );
       DPA2Work& w = S.L[l];
@@ -804,9 +804,9 @@ namespace exaStamp
       {
         static thread_local DPA2Scratch S;
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
+          const int i = B.flat.central_atoms[q];
           DPA2Timer T;
           inputs( q, l, S );
           T.mark(8);
@@ -820,7 +820,7 @@ namespace exaStamp
 
     TW.mark(2);
     // fitting
-    B.eatom.assign( n_nodes, 0.0 );
+    B.energy_atom.assign( n_nodes, 0.0 );
     B.G[NL].assign( n_nodes * g1d, 0.0 );
     const int din = g1d + ( M.concat_tebd ? M.tdim : 0 );
 #   pragma omp parallel
@@ -828,13 +828,13 @@ namespace exaStamp
       std::vector<double> x( din ), dx( din ), w0( std::max( din, DP_MAX_FIT_WIDTH ) ), w1( std::max( din, DP_MAX_FIT_WIDTH ) );
       auto wk = std::make_unique< DPMlpWork<DP_MAX_FIT_LAYERS, DP_MAX_FIT_WIDTH> >();
 #     pragma omp for schedule(static)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q], ti = B.flat.type[i];
+        const int i = B.flat.central_atoms[q], ti = B.flat.type[i];
         for(int c = 0; c < g1d; c++) x[c] = B.N[NL][size_t(i)*g1d + c];
         if( M.concat_tebd ) for(int c = 0; c < M.tdim; c++) x[g1d + c] = M.tebd[ size_t(ti) * M.tdim + c ];
         const DPNet& net = fit.fitting[ fit.fitting_mixed_types ? 0 : ti ];
-        B.eatom[i] = dp_mlp_forward( net, fit.layers, fit.weights, x.data(), *wk )[0] + fit.energy_bias[ti];
+        B.energy_atom[i] = dp_mlp_forward( net, fit.layers, fit.weights, x.data(), *wk )[0] + fit.energy_bias[ti];
         const double one = 1.0;
         dp_mlp_backward( net, fit.layers, fit.weights, x.data(), *wk, &one, dx.data(), w0.data(), w1.data() );
         for(int c = 0; c < g1d; c++) B.G[NL][size_t(i)*g1d + c] = dx[c];
@@ -852,9 +852,9 @@ namespace exaStamp
       {
         static thread_local DPA2Scratch S;
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
+          const int i = B.flat.central_atoms[q];
           DPA2Timer T;
           inputs( q, L, S );
           T.mark(8);
@@ -893,9 +893,9 @@ namespace exaStamp
     // dE/dD0 = T^T ( dE/dg1_0 act'(z0) ) of the central atoms
     BB.dD0.assign( n_nodes * M.dim0, 0.0 );
 #   pragma omp parallel for schedule(static)
-    for(int q = 0; q < inum; q++)
+    for(int q = 0; q < n_central; q++)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       std::vector<double> dz( g1d );
       for(int c = 0; c < g1d; c++) dz[c] = B.G[0][size_t(i)*g1d + c] * dpa3_dact( m, BB.z0[size_t(i)*g1d + c] );
       double* dD = BB.dD0.data() + size_t(i) * M.dim0;
@@ -904,11 +904,11 @@ namespace exaStamp
 
     // repformer forces, per-atom virials, energies into the grid
     B.f.assign( 3 * n_nodes, 0.0 );
-    B.vatom.assign( 9 * n_nodes, 0.0 );
+    B.virial_atom.assign( 9 * n_nodes, 0.0 );
 #   pragma omp parallel for schedule(dynamic, 16)
-    for(int q = 0; q < inum; q++)
+    for(int q = 0; q < n_central; q++)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
       for(int64_t b = offset[i]; b < offset[i+1]; b++)
       {
@@ -922,7 +922,7 @@ namespace exaStamp
       }
       DPA3RowLock l( &B.locks[i] );
       for(int x = 0; x < 3; x++) B.f[3*size_t(i) + x] += fi[x];
-      for(int x = 0; x < 9; x++) B.vatom[9*size_t(i) + x] += vi[x];
+      for(int x = 0; x < 9; x++) B.virial_atom[9*size_t(i) + x] += vi[x];
     }
 #   pragma omp parallel for schedule(static)
     for(size_t c = 0; c < ncells; c++)
@@ -934,10 +934,10 @@ namespace exaStamp
         cells[c][field::fx][p] += B.f[3*i] * conv_energy;
         cells[c][field::fy][p] += B.f[3*i+1] * conv_energy;
         cells[c][field::fz][p] += B.f[3*i+2] * conv_energy;
-        cells[c][field::ep][p] += B.eatom[i] * conv_energy;
+        cells[c][field::ep][p] += B.energy_atom[i] * conv_energy;
         if constexpr ( has_virial_field )
         {
-          const double* v = B.vatom.data() + 9*i;
+          const double* v = B.virial_atom.data() + 9*i;
           cells[c][field::virial][p] += Mat3d{ v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8] } * conv_energy;
         }
       }

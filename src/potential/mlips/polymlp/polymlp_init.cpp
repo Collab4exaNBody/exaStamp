@@ -70,12 +70,12 @@ namespace exaStamp
     {
       return R"EOF(
 
-Polynomial machine-learning potential (A. Seko; models of pypolymlp and of the polynomial MLP repository, used by
-lammps-polymlp-package as pair_style polymlp), for polymlp_force. Native onika kernels (GPU if available, else OpenMP).
-The polymlp file (polymlp.lammps or polymlp.yaml) is first converted by the exaStamp tool scripts/polymlp_export,
+Polynomial machine-learning potential (A. Seko; models of pypolymlp and of the polynomial MLP
+repository), for polymlp_force. Native onika kernels (GPU if available, else OpenMP).
+The potential file written by pypolymlp (text or yaml) is first converted by the exaStamp tool scripts/polymlp_export,
 which enumerates the invariant features with the polymlp library:
 
-  polymlp_export polymlp.lammps polymlp.exastamp.yaml
+  polymlp_export <pypolymlp potential file> polymlp.exastamp.yaml
 
 polymlp_init:
   parameters:

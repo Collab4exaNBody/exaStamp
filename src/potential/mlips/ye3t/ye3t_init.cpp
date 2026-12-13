@@ -44,7 +44,7 @@ namespace exaStamp
 
   class Ye3tInit : public OperatorNode
   {
-    ADD_SLOT( Ye3tParams      , parameters , INPUT        , REQUIRED , DocString{"file: .yace model (linear ACE, ye3t-lammps pair_style ye3t), or .json tagged-Cauchy composite / slice v2; analytic, mem_gb: see documentation"} );
+    ADD_SLOT( Ye3tParams      , parameters , INPUT        , REQUIRED , DocString{"file: .yace model (linear ACE of the ye3t fitting code), or .json tagged-Cauchy composite / slice v2; analytic, mem_gb: see documentation"} );
     ADD_SLOT( double          , rcut_max   , INPUT_OUTPUT , 0.0 );
     ADD_SLOT( ParticleSpecies , species    , INPUT        , REQUIRED );
     ADD_SLOT( Ye3tContext     , ye3t_ctx   , OUTPUT );
@@ -72,7 +72,7 @@ namespace exaStamp
     {
       return R"EOF(
 
-Atomic cluster expansion from a PACE-compatible .yace file (the .yace family of ye3t-lammps pair_style ye3t), for
+Atomic cluster expansion from a PACE-compatible .yace file (the .yace models of the ye3t fitting code), for
 ye3t_force, on the shared ACE engine of exaStamp (also used by pace_init / pace_force): native onika kernels (GPU if
 available, else OpenMP). With one linear density, ye3t_force stops if an atom has a density beyond
 rho_core_cutoff - drho_core_cutoff (outside the validity of the linear model).
@@ -83,12 +83,12 @@ ye3t_init:
     analytic: false   # true: radial functions evaluated directly instead of the cubic splines of the model (debug)
     mem_gb: 1.0       # budget of the per-chunk buffers
 
-Tagged-Cauchy models (ye3t-lammps model_family tagged_cauchy, slice v2): file is a .json, either a composite
+Tagged-Cauchy models (ye3t model_family tagged_cauchy, slice v2): file is a .json, either a composite
 manifest (schema ye3t_tagged_cauchy_composite_v1: a .yace backbone plus a tagged correction, paths relative to the
-manifest, e.g. model.ye3t.json of the ye3t-lammps cost_comparison models) or a tagged slice alone (schema
+manifest, e.g. model.ye3t.json of the ye3t cost_comparison models) or a tagged slice alone (schema
 ye3t_tagged_cauchy_slice_v2). The correction adds to E_i densities and same-edge moments of real tesseral components
 times a falling factorial of the edge count; its radial functions are always evaluated directly. Models fitted as a
-residual to ZBL need the ZBL pair term of the fit (pair_style hybrid/overlay ye3t ... zbl inner outer in LAMMPS):
+residual to ZBL need the ZBL pair term of the fit (ZBL with the inner and outer switching radii of the fit):
 
 compute_force:
   - ye3t_force
@@ -147,7 +147,7 @@ The exaStamp species are mapped to the model elements by name.
       return inv;
     }
 
-    // tagged-Cauchy slice v2 (ye3t-lammps model_family tagged_cauchy): flat tables of ye3t_tagged.h. B: the .yace
+    // tagged-Cauchy slice v2 (ye3t model_family tagged_cauchy): flat tables of ye3t_tagged.h. B: the .yace
     // backbone of a composite (same elements, cutoffs of the edge count), or null
     std::shared_ptr<Ye3tTaggedTables> load_tagged( const YAML::Node& root, const Ye3tTables* B )
     {

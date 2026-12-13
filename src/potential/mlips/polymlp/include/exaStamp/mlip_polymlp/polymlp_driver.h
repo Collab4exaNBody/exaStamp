@@ -23,6 +23,7 @@ under the License.
 #include <exaStamp/mlip_polymlp/polymlp_kernels.h>
 
 #include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
 #include <onika/cuda/cuda_context.h>
 #include <omp.h>
 #include <algorithm>
@@ -42,31 +43,31 @@ namespace exaStamp
                                        bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace polymlp_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
 
       // central atoms ordered by element (stable)
-      // central atoms ordered by type: done by the device gather (bv.ilist), stable sort on the host
+      // central atoms ordered by type: done by the device gather (bv.central_atoms), stable sort on the host
       if( !gpu )
       {
-        buf.order.resize( inum );
+        buf.order.resize( n_central );
         std::vector<int> cnt( T.nel + 1 , 0 );
-        for(int q=0;q<inum;q++) cnt[ bv.type[ bv.ilist[q] ] + 1 ] ++;
+        for(int q=0;q<n_central;q++) cnt[ bv.type[ bv.central_atoms[q] ] + 1 ] ++;
         for(int e=0;e<T.nel;e++) cnt[e+1] += cnt[e];
-        for(int q=0;q<inum;q++) { const int i = bv.ilist[q]; buf.order[ cnt[ bv.type[i] ] ++ ] = i; }
+        for(int q=0;q<n_central;q++) { const int i = bv.central_atoms[q]; buf.order[ cnt[ bv.type[i] ] ++ ] = i; }
       }
 
       const PolymlpView tv = make_view( T );
       const int Bmax = gpu ? ONIKA_CU_MAX_THREADS_PER_BLOCK : 1;
       size_t jmax = 0;
-      if( !gpu ) for(int q=0;q<inum;q++) { const int i = bv.ilist[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
+      if( !gpu ) for(int q=0;q<n_central;q++) { const int i = bv.central_atoms[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
       const size_t nscr = gpu ? size_t(Bmax) * std::max( basis_record( tv ) , forces_record( tv ) ) : host_lane_scratch( tv, jmax );
       const size_t ns = std::max( 1 , T.nsrc_max );
       const size_t nf = std::max( 1 , T.nfeat_max );
       const size_t nchn = std::max( 1 , T.nch_max );
       const size_t per_atom = 4 * ns + 2 * nf + 4 * nchn + ( gpu ? nscr : 0 ) + 1;
       const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-      const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+      const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
       const size_t cap = gpu ? size_t(chunk) : ( size_t(chunk) + kPolymlpLanes - 1 ) / kPolymlpLanes * kPolymlpLanes;
       buf.A.resize( 2 * ns * cap );
       buf.W.resize( 2 * ns * cap );
@@ -81,7 +82,7 @@ namespace exaStamp
       static_assert( kPolymlpLanes == 8 , "host lanes: vs = log2" );
       if( gpu ) { ch.vs = 62; ch.vm = ~size_t(0); ch.V = cap; ch.sg = 0; ch.fg = 0; ch.cg = 0; }
       else { ch.vs = 3; ch.vm = kPolymlpLanes - 1; ch.V = kPolymlpLanes; ch.sg = ns * kPolymlpLanes; ch.fg = nf * kPolymlpLanes; ch.cg = nchn * kPolymlpLanes; }
-      ch.order = gpu ? bv.ilist : buf.order.data();
+      ch.order = gpu ? bv.central_atoms : buf.order.data();
       ch.Are = buf.A.data();
       ch.Aim = ch.Are + ns * cap;
       ch.Wre = buf.W.data();
@@ -101,9 +102,9 @@ namespace exaStamp
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
       auto lap = [&](int k) { if( !prof ) return; const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         if( gpu ) pec.block( nc , BasisFunctor{ tv, bv, ch, c0 } , "polymlp_basis" );
         else pec.flat( nc , BasisHostFunctor{ tv, bv, ch, c0, jmax } , "polymlp_basis" );
         lap(0);
@@ -115,7 +116,7 @@ namespace exaStamp
         lap(2);
       }
       if( prof ) std::fprintf( stderr, "POLYMLP_PROF basis %.3f s readout %.3f s forces %.3f s\n", tprof[0], tprof[1], tprof[2] );
-      if( gpu ) ONIKA_CU_DEVICE_SYNCHRONIZE();
+      if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
     }
 
   }
