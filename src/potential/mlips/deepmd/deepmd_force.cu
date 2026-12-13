@@ -58,13 +58,13 @@ namespace exaStamp
     ADD_SLOT( double                    , dpa3_store_gb   , INPUT        , 4.0 , DocString{"DPA3: keep the edge / angle features of every layer (about 2 MB per atom for the 128/64/32 example model) instead of recomputing them, up to this size in GB per process (0: always recompute). On GPU (DPA3, and the DPA2 g2 features) the store is required: past this size the model runs on the host"} );
     ADD_SLOT( double                    , dpa3_scratch_gb , INPUT        , 1.0 , DocString{"DPA3 / DPA2 / se_atten on GPU: per-atom intermediates of one layer, computed by chunks of atoms of at most this size in GB"} );
 
-    std::unique_ptr<dpa3_gpu::D3Buffers> m_dpa3_gpu;
-    std::unique_ptr<dpa2_gpu::D2Buffers> m_dpa2_gpu;
+    std::unique_ptr<dpa3_gpu::Dpa3Buffers> m_dpa3_gpu;
+    std::unique_ptr<dpa2_gpu::Dpa2Buffers> m_dpa2_gpu;
     bool m_dpa2_host_warned = false;
-    std::unique_ptr<atten_gpu::ABuffers> m_atten_gpu;
-    std::unique_ptr<dpa4_gpu::D4Buffers> m_dpa4_gpu;
+    std::unique_ptr<atten_gpu::AttenBuffers> m_atten_gpu;
+    std::unique_ptr<dpa4_gpu::Dpa4Buffers> m_dpa4_gpu;
     bool m_dpa4_host_warned = false;
-    std::unique_ptr<desc_gpu::HBuffers> m_hybrid_gpu;
+    std::unique_ptr<desc_gpu::HybridBuffers> m_hybrid_gpu;
     std::unique_ptr<desc_gpu::AttenPart> m_dpa2_rep;      // DPA2 repinit on the GPU (passes A / C)
     const DPA2Model* m_dpa2_rep_for = nullptr;
     bool m_dpa2_rep_ok = false;
@@ -132,11 +132,11 @@ Per-atom energy : the atomic energy of the model.
         // the blocks on the GPU (deepmd_dpa4_gpu.h), the rest of the driver on the host
         using Launch = mlip_utils::OnikaLauncher<DeepmdForce>;
         const Launch pec{ this };
-        std::unique_ptr< dpa4_gpu::D4Accel<Launch> > acc;
+        std::unique_ptr< dpa4_gpu::Dpa4DeviceAccel<Launch> > acc;
         if( onika::parallel::functor_gpu_support_v< dpa4_gpu::ReverseFunctor > && pec.gpu() )
         {
-          if( m_dpa4_gpu == nullptr ) m_dpa4_gpu = std::make_unique<dpa4_gpu::D4Buffers>();
-          acc = std::make_unique< dpa4_gpu::D4Accel<Launch> >( *m_dpa4_gpu, pec, *c.dpa4, *dpa3_scratch_gb );
+          if( m_dpa4_gpu == nullptr ) m_dpa4_gpu = std::make_unique<dpa4_gpu::Dpa4Buffers>();
+          acc = std::make_unique< dpa4_gpu::Dpa4DeviceAccel<Launch> >( *m_dpa4_gpu, pec, *c.dpa4, *dpa3_scratch_gb );
           if( !acc->ok() )
           {
             if( !m_dpa4_host_warned ) { lout << "deepmd_force: DPA4 with more than " << dpa4_gpu::MAXL << " SO(2) layers, the blocks run on the host" << std::endl; m_dpa4_host_warned = true; }
@@ -152,7 +152,7 @@ Per-atom energy : the atomic energy of the model.
         const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
         if( onika::parallel::functor_gpu_support_v< dpa3_gpu::ForwardFunctor > && pec.gpu() )
         {
-          if( m_dpa3_gpu == nullptr ) m_dpa3_gpu = std::make_unique<dpa3_gpu::D3Buffers>();
+          if( m_dpa3_gpu == nullptr ) m_dpa3_gpu = std::make_unique<dpa3_gpu::Dpa3Buffers>();
           const std::vector<int> sp( c.species_type.begin(), c.species_type.end() );
           if( dpa3_gpu::dpa3_gpu_compute( *grid, *chunk_neighbors, *domain, *c.dpa3, DeepmdModelView( c, conv_energy ), sp,
                                           ghost_comm_scheme.has_value() ? ghost_comm_scheme.get_pointer() : nullptr, *mpi, *m_dpa3_gpu,
@@ -195,7 +195,7 @@ Per-atom energy : the atomic energy of the model.
         // GPU: repformers on the device, D0 / dE/dD0 in unified memory; passes A and C on the host
         const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
         const bool gpu = onika::parallel::functor_gpu_support_v< dpa2_gpu::ForwardFunctor > && pec.gpu();
-        if( gpu && m_dpa2_gpu == nullptr ) m_dpa2_gpu = std::make_unique<dpa2_gpu::D2Buffers>();
+        if( gpu && m_dpa2_gpu == nullptr ) m_dpa2_gpu = std::make_unique<dpa2_gpu::Dpa2Buffers>();
         double* D0 = nullptr;
         if( gpu ) { dpa2_gpu::grow( m_dpa2_gpu->D0, n_nodes * M.dim0 ); D0 = m_dpa2_gpu->D0.data(); std::fill( D0, D0 + n_nodes * M.dim0, 0.0 ); }
         else { BB.D0.assign( n_nodes * M.dim0, 0.0 ); D0 = BB.D0.data(); }
@@ -247,7 +247,7 @@ Per-atom energy : the atomic energy of the model.
         {
           static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
           const double* dD0 = m_dpa2_gpu->dD0.data();
-          atten_gpu::ABuffers& RB = m_dpa2_rep->B;     // f, virial_atom, energy_atom zeroed by prepare; energy_atom stays zero
+          atten_gpu::AttenBuffers& RB = m_dpa2_rep->B;     // f, virial_atom, energy_atom zeroed by prepare; energy_atom stays zero
           m_dpa2_rep->backward_rows( dD0, M.dim0, 0, RB.f.data(), RB.virial_atom.data(), pec );
           pec.flat( grid->number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid->cells(), cpoff,
                     RB.f.data(), RB.energy_atom.data(), RB.virial_atom.data(), conv_energy }, "dpa2_rep_scatter" );
@@ -266,7 +266,7 @@ Per-atom energy : the atomic energy of the model.
         const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
         if( onika::parallel::functor_gpu_support_v< atten_gpu::ForwardFunctor > && pec.gpu() )
         {
-          if( m_hybrid_gpu == nullptr ) m_hybrid_gpu = std::make_unique<desc_gpu::HBuffers>();
+          if( m_hybrid_gpu == nullptr ) m_hybrid_gpu = std::make_unique<desc_gpu::HybridBuffers>();
           auto pair_pass = [&]( const desc_gpu::RowsOp& rop )
           {
             compute_cell_particle_pairs2( *grid, deepmd_ctx->rcut, *ghost, optional, force_buf, rop, cp_fields, DefaultPositionFields{}, parallel_execution_context() );
@@ -292,11 +292,11 @@ Per-atom energy : the atomic energy of the model.
       if( c.descriptor == DP_SE_ATTEN )
       {
         const mlip_utils::OnikaLauncher<DeepmdForce> pec{ this };
-        atten_gpu::AView av;
+        atten_gpu::AttenView av;
         if( onika::parallel::functor_gpu_support_v< atten_gpu::ForwardFunctor > && pec.gpu()
             && atten_gpu::make_view( c, DeepmdModelView( c, conv_energy ), atten_view( c ), av ) )
         {
-          if( m_atten_gpu == nullptr ) m_atten_gpu = std::make_unique<atten_gpu::ABuffers>();
+          if( m_atten_gpu == nullptr ) m_atten_gpu = std::make_unique<atten_gpu::AttenBuffers>();
           const std::vector<int> sp( c.species_type.begin(), c.species_type.end() );
           atten_gpu::atten_gpu_compute( *grid, *chunk_neighbors, *domain, c, av, sp, *m_atten_gpu, *dpa3_scratch_gb, pec );
           return;

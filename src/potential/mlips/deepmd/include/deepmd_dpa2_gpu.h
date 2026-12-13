@@ -36,14 +36,14 @@ namespace exaStamp
   namespace dpa2_gpu
   {
     using onika::memory::CudaMMVector;
-    using dpa3_gpu::D3View;
+    using dpa3_gpu::Dpa3View;
     using dpa3_gpu::act_fdf;
     using dpa3_gpu::bias;
     using dpa3_gpu::wt;
 
     // ------------------------------------------------------------------ device view of the model
 
-    struct D2Lay
+    struct Dpa2LayerWeights
     {
       DPA3Lin linear1, linear2, self_mlp, proj, mapqk, mapv, head_map;
       size_t lnw = 0, lnb = 0;
@@ -52,10 +52,10 @@ namespace exaStamp
       size_t g1_res[4] = { 0, 0, 0, 0 }, g2_res[2] = { 0, 0 };
     };
 
-    struct D2View
+    struct Dpa2View
     {
-      D3View b;                         // weights W, activation, geometry parameters (rc, rs, nnei, davg, dstd, switch)
-      const D2Lay* L = nullptr;
+      Dpa3View b;                         // weights W, activation, geometry parameters (rc, rs, nnei, davg, dstd, switch)
+      const Dpa2LayerWeights* L = nullptr;
       DPA3Lin g2_embd, shape, tebd_tr;
       const double* tebd = nullptr;
       int tdim = 0, g1d = 0, g2d = 0, ax = 0, nnei = 0, nh = 0, hid = 0, dim0 = 0, NL = 0, dm = 0, pw = 0;
@@ -63,11 +63,11 @@ namespace exaStamp
       double s_sym = 1.0, shift = 20.0;
     };
 
-    struct D2Model
+    struct Dpa2DeviceModel
     {
       CudaMMVector<double> W, tebd, davg, dstd;
-      CudaMMVector<D2Lay> layers;
-      D2View v;
+      CudaMMVector<Dpa2LayerWeights> layers;
+      Dpa2View v;
       void build( const DPA2Model& M )
       {
         const DPA3Model& m = M.base;
@@ -75,10 +75,10 @@ namespace exaStamp
         tebd.assign( M.tebd.begin(), M.tebd.end() );
         davg.assign( M.davg.begin(), M.davg.end() );
         dstd.assign( M.dstd.begin(), M.dstd.end() );
-        std::vector<D2Lay> ls;
+        std::vector<Dpa2LayerWeights> ls;
         for(const auto& P : M.layers)
         {
-          D2Lay d;
+          Dpa2LayerWeights d;
           d.linear1 = P.linear1; d.linear2 = P.linear2; d.self_mlp = P.self_mlp; d.proj = P.proj; d.mapqk = P.mapqk; d.mapv = P.mapv;
           d.head_map = P.head_map; d.lnw = P.lnw; d.lnb = P.lnb; d.lneps = P.lneps; d.chnnl2 = P.chnnl2; d.attn = P.attn;
           if( P.g1_res.size() > 4 || P.g2_res.size() > 2 ) fatal_error() << "DPA2 GPU: unexpected number of residual weights" << std::endl;
@@ -89,7 +89,7 @@ namespace exaStamp
           if( P.attn ) v.any_attn = 1;
         }
         layers.assign( ls.begin(), ls.end() );
-        D3View& b = v.b;
+        Dpa3View& b = v.b;
         b.W = W.data(); b.davg = davg.data(); b.dstd = dstd.data(); b.tebd = tebd.data();
         b.nnei = M.nnei; b.asel = 0; b.arc = 0.0; b.ars = 0.0;
         b.rc = M.rc; b.rs = M.rs; b.prot = M.prot;
@@ -108,7 +108,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ per-atom data and scratch
 
-    struct D2Atoms
+    struct Dpa2Atoms
     {
       const int* central_atoms;
       const int* type;
@@ -119,14 +119,14 @@ namespace exaStamp
       int64_t E, P;
     };
 
-    struct D2Scratch
+    struct Dpa2ScratchSizes
     {
       double* XE = nullptr; double* XP = nullptr; double* XA = nullptr;
       int64_t e0 = 0, p0 = 0; int q0 = 0;
       int ke = 0, kp = 0, ka = 0;
     };
 
-    inline void scratch_sizes( const D2View& v, int& ke, int& kp, int& ka )
+    inline void scratch_sizes( const Dpa2View& v, int& ke, int& kp, int& ka )
     {
       const int g1d = v.g1d, g2d = v.g2d, pw = v.pw, nq = v.hid * 2 * v.nh, nv = g2d * v.nh, dm = v.dm;
       ke = 2*pw + 6*g2d + 2*nq + 4*nv + 2 + g1d;
@@ -134,7 +134,7 @@ namespace exaStamp
       ka = 13*g1d + 2*pw + 6*g2d + 2*dm;
     }
 
-    struct D2Ptr
+    struct Dpa2ScratchPtrs
     {
       // edges
       double *P, *a2, *d2, *qk, *vv, *out, *zh, *xh, *sig, *dP, *dzt, *dout, *dv, *dqk, *t, *dgg1;
@@ -144,10 +144,10 @@ namespace exaStamp
       double *a_self, *d_self, *c, *hg2, *hg1, *mlp, *a1, *d1, *dg1_in, *du, *dc, *dz1, *dmlp, *dM2, *dM1;
     };
 
-    ONIKA_HOST_DEVICE_FUNC inline D2Ptr atom_ptr( const D2View& v, const D2Scratch& sc, int q, int64_t e0, int n, int64_t p0, int64_t np )
+    ONIKA_HOST_DEVICE_FUNC inline Dpa2ScratchPtrs atom_ptr( const Dpa2View& v, const Dpa2ScratchSizes& sc, int q, int64_t e0, int n, int64_t p0, int64_t np )
     {
       const int g1d = v.g1d, g2d = v.g2d, pw = v.pw, nq = v.hid * 2 * v.nh, nv = g2d * v.nh, dm = v.dm, nh = v.nh;
-      D2Ptr p;
+      Dpa2ScratchPtrs p;
       double* x = sc.XE + ( e0 - sc.e0 ) * sc.ke;
       auto take = [&]( double*& dst, int64_t cnt ) { dst = x; x += cnt; };
       take( p.P, n*pw ); take( p.a2, n*g2d ); take( p.d2, n*g2d ); take( p.qk, n*nq ); take( p.vv, n*nv ); take( p.out, n*nv );
@@ -170,7 +170,7 @@ namespace exaStamp
     // g1 of layer 0 of the central atoms (thread per value): z0 = T D0 (+ Tt tebd), N0 = act(z0)
     struct InitG1Functor
     {
-      D2View v;
+      Dpa2View v;
       const int* central_atoms;
       const int* type;
       const double* D0;
@@ -195,7 +195,7 @@ namespace exaStamp
     // g2 of layer 0 (thread per edge value)
     struct InitG2Functor
     {
-      D2View v;
+      Dpa2View v;
       const double* s;
       double* G20;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
@@ -209,9 +209,9 @@ namespace exaStamp
     };
 
     // dE/dD0 = T^T ( dE/dg1_0 act'(z0) ) of the central atoms (thread per value)
-    struct DD0Functor
+    struct DescriptorGradFunctor
     {
-      D2View v;
+      Dpa2View v;
       const int* central_atoms;
       const double* G0;
       const double* z0;
@@ -234,19 +234,19 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ one layer of one atom (block)
 
-    ONIKA_HOST_DEVICE_FUNC inline double hh_of( const D2Atoms& A, int64_t e0, int a, int b )
+    ONIKA_HOST_DEVICE_FUNC inline double hh_of( const Dpa2Atoms& A, int64_t e0, int a, int b )
     {
       const double* x = A.h2 + 3*(e0+a); const double* y = A.h2 + 3*(e0+b);
       return x[0]*y[0] + x[1]*y[1] + x[2]*y[2];
     }
 
     // forward of layer l; out_g1 / out_g2: outputs (nullptr: not written)
-    ONIKA_HOST_DEVICE_FUNC inline void layer_forward( const D2View& v, int l, const D2Atoms& A, int64_t e0, int n,
+    ONIKA_HOST_DEVICE_FUNC inline void layer_forward( const Dpa2View& v, int l, const Dpa2Atoms& A, int64_t e0, int n,
                                                       const double* g1, const double* Nl, const double* g2,
-                                                      const D2Ptr& P, double* out_g1, double* out_g2, int Bs, int tid )
+                                                      const Dpa2ScratchPtrs& P, double* out_g1, double* out_g2, int Bs, int tid )
     {
-      const D3View& b = v.b;
-      const D2Lay& L = v.L[l];
+      const Dpa3View& b = v.b;
+      const Dpa2LayerWeights& L = v.L[l];
       const int g1d = v.g1d, g2d = v.g2d, ax = v.ax, nh = v.nh, hid = v.hid, pw = v.pw;
       const int nq = hid * 2 * nh, nv = g2d * nh;
       const double* W = b.W;
@@ -431,7 +431,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ kernels
 
-    struct D2Store
+    struct Dpa2LayerStore
     {
       double* N;      // [NL+1][n_nodes][g1d]
       double* G;      // [NL+1][n_nodes][g1d]
@@ -441,10 +441,10 @@ namespace exaStamp
 
     struct ForwardFunctor
     {
-      D2View v;
-      D2Atoms A;
-      D2Store S;
-      D2Scratch sc;
+      Dpa2View v;
+      Dpa2Atoms A;
+      Dpa2LayerStore S;
+      Dpa2ScratchSizes sc;
       int l;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
@@ -454,7 +454,7 @@ namespace exaStamp
         const int64_t e0 = A.eoff[q], p0 = A.poff[q];
         const int n = int( A.eoff[q+1] - e0 );
         const int g1d = v.g1d, g2d = v.g2d;
-        const D2Ptr P = atom_ptr( v, sc, q, e0, n, p0, A.poff[q+1] - p0 );
+        const Dpa2ScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0, A.poff[q+1] - p0 );
         const double* Nl = S.N + size_t(l) * S.n_nodes * g1d;
         const double* g2 = S.SG2 + ( size_t(l) * A.E + e0 ) * g2d;
         double* out_g1 = S.N + ( size_t(l+1) * S.n_nodes + i ) * g1d;
@@ -465,10 +465,10 @@ namespace exaStamp
 
     struct ReverseFunctor
     {
-      D2View v;
-      D2Atoms A;
-      D2Store S;
-      D2Scratch sc;
+      Dpa2View v;
+      Dpa2Atoms A;
+      Dpa2LayerStore S;
+      Dpa2ScratchSizes sc;
       int l;
       const double* dg2_up;    // dE/dg2 of the layer outputs, nullptr: zero
       double* dg2_down;        // dE/dg2 of the layer inputs
@@ -481,12 +481,12 @@ namespace exaStamp
         const int64_t e0 = A.eoff[q], p0 = A.poff[q];
         const int n = int( A.eoff[q+1] - e0 );
         const int64_t nn2 = int64_t(n) * n;
-        const D3View& b = v.b;
-        const D2Lay& L = v.L[l];
+        const Dpa3View& b = v.b;
+        const Dpa2LayerWeights& L = v.L[l];
         const int g1d = v.g1d, g2d = v.g2d, ax = v.ax, nh = v.nh, hid = v.hid, pw = v.pw, dm = v.dm;
         const int nq = hid * 2 * nh, nv = g2d * nh;
         const double* W = b.W;
-        const D2Ptr P = atom_ptr( v, sc, q, e0, n, p0, A.poff[q+1] - p0 );
+        const Dpa2ScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0, A.poff[q+1] - p0 );
         const double* Nl = S.N + size_t(l) * S.n_nodes * g1d;
         const double* g1 = Nl + size_t(i) * g1d;
         const double* g2 = S.SG2 + ( size_t(l) * A.E + e0 ) * g2d;
@@ -769,9 +769,9 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ buffers and driver
 
-    struct D2Buffers
+    struct Dpa2Buffers
     {
-      D2Model model;
+      Dpa2DeviceModel model;
       const DPA2Model* built_for = nullptr;
       mlip_utils::FlatBonds flat;
       CudaMMVector<int> nsel, na;
@@ -790,15 +790,15 @@ namespace exaStamp
     template<class GridT, class LaunchT>
     inline bool dpa2_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
                                   const DPA2Model& M, const DeepmdModelView& fit, const std::vector<int>& species_type,
-                                  const exanb::GhostCommunicationScheme* scheme, MPI_Comm comm, D2Buffers& B, double store_gb,
+                                  const exanb::GhostCommunicationScheme* scheme, MPI_Comm comm, Dpa2Buffers& B, double store_gb,
                                   double scratch_gb, const LaunchT& pec )
     {
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
       static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
       if( B.built_for != &M ) { B.model.build( M ); B.built_for = &M; }
-      const D2View& v = B.model.v;
-      const D3View& b = v.b;
+      const Dpa2View& v = B.model.v;
+      const Dpa3View& b = v.b;
       const int g1d = v.g1d, g2d = v.g2d, NL = v.NL;
 
       mlip_utils::BondsView bv;
@@ -830,8 +830,8 @@ namespace exaStamp
       dpa3_gpu::GeomEdges ge{ B.ej.data(), B.eb.data(), B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(),
                               B.u.data(), B.aw.data(), B.adw.data(), B.cosv.data() };
       pec.block( n_central, dpa3_gpu::GeometryFunctor{ b, bv, B.eoff.data(), B.aoff.data(), B.na.data(), ge }, "dpa2_geometry" );
-      const D2Atoms A{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.w.data(), B.h2.data(), B.s.data(), E, P };
-      const dpa3_gpu::D3Atoms A3{ bv.central_atoms, bv.type, B.eoff.data(), B.aoff.data(), B.na.data(), B.ej.data(), B.eb.data(),
+      const Dpa2Atoms A{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.w.data(), B.h2.data(), B.s.data(), E, P };
+      const dpa3_gpu::Dpa3Atoms A3{ bv.central_atoms, bv.type, B.eoff.data(), B.aoff.data(), B.na.data(), B.ej.data(), B.eb.data(),
                                   B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(), B.u.data(),
                                   B.aw.data(), B.adw.data(), B.cosv.data(), E, 0 };
 
@@ -853,10 +853,10 @@ namespace exaStamp
       pec.flat( size_t(n_central) * g1d, InitG1Functor{ v, bv.central_atoms, bv.type, B.D0.data(), B.z0.data(), B.N.data() }, "dpa2_init_g1" );
       pec.flat( size_t(E) * g2d, InitG2Functor{ v, B.s.data(), B.SG2.data() }, "dpa2_init_g2" );
       exchange( B.N.data(), true );
-      const D2Store S{ B.N.data(), B.G.data(), B.SG2.data(), n_nodes };
+      const Dpa2LayerStore S{ B.N.data(), B.G.data(), B.SG2.data(), n_nodes };
 
       // ---- per-atom scratch, by chunks of atoms
-      D2Scratch sc;
+      Dpa2ScratchSizes sc;
       scratch_sizes( v, sc.ke, sc.kp, sc.ka );
       std::vector<int> cuts;
       dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), n_central, sc.ke, sc.kp, sc.ka, scratch_gb * 1e9 / 8.0, cuts );
@@ -913,7 +913,7 @@ namespace exaStamp
       // ---- dE/dD0 for pass C, forces, energies, virials
       grow( B.dD0, n_nodes * v.dim0 );
       pec.flat( n_nodes * v.dim0, dpa3_gpu::ZeroFunctor{ B.dD0.data() }, "dpa2_zero" );
-      pec.flat( size_t(n_central) * v.dim0, DD0Functor{ v, bv.central_atoms, B.G.data(), B.z0.data(), B.dD0.data() }, "dpa2_dD0" );
+      pec.flat( size_t(n_central) * v.dim0, DescriptorGradFunctor{ v, bv.central_atoms, B.G.data(), B.z0.data(), B.dD0.data() }, "dpa2_dD0" );
       pec.flat( 3 * n_nodes, dpa3_gpu::ZeroFunctor{ B.f.data() }, "dpa2_zero" );
       pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.virial_atom.data() }, "dpa2_zero" );
       pec.block( n_central, dpa3_gpu::ForcesFunctor{ b, A3, B.GG.data(), B.f.data(), B.virial_atom.data() }, "dpa2_forces" );
@@ -930,7 +930,7 @@ namespace onika
   {
     template<> struct ParallelForFunctorTraits< exaStamp::dpa2_gpu::InitG1Functor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::dpa2_gpu::InitG2Functor > { static inline constexpr bool CudaCompatible = true; };
-    template<> struct ParallelForFunctorTraits< exaStamp::dpa2_gpu::DD0Functor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct ParallelForFunctorTraits< exaStamp::dpa2_gpu::DescriptorGradFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct BlockParallelForFunctorTraits< exaStamp::dpa2_gpu::ForwardFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct BlockParallelForFunctorTraits< exaStamp::dpa2_gpu::ReverseFunctor > { static inline constexpr bool CudaCompatible = true; };
   }

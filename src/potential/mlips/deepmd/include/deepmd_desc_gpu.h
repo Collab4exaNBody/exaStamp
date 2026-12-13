@@ -141,9 +141,9 @@ namespace exaStamp
 
     struct AttenPart
     {
-      atten_gpu::AView v;
-      atten_gpu::ABuffers B;
-      atten_gpu::APrep P;
+      atten_gpu::AttenView v;
+      atten_gpu::AttenBuffers B;
+      atten_gpu::AttenPrepared P;
       int dim = 0;                       // ng m2, + the type embedding when concatenated to the output
 
       // false: a shape the kernels do not take (host path)
@@ -191,7 +191,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ hybrid descriptor
 
-    struct HBuffers
+    struct HybridBuffers
     {
       std::vector< std::unique_ptr<AttenPart> > atten;   // per sub-descriptor, null for the DeepmdForceOp ones
       const DeepmdContext* built_for = nullptr;
@@ -204,7 +204,7 @@ namespace exaStamp
     // neighbours of the hybrid cutoff
     template<class GridT, class PairPassT, class LaunchT>
     inline bool hybrid_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                    const DeepmdContext& c, HBuffers& B, double scratch_gb, const PairPassT& pair_pass, const LaunchT& pec )
+                                    const DeepmdContext& c, HybridBuffers& B, double scratch_gb, const PairPassT& pair_pass, const LaunchT& pec )
     {
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;

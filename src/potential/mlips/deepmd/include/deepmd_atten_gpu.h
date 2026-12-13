@@ -34,7 +34,7 @@ namespace exaStamp
   {
     using onika::memory::CudaMMVector;
 
-    struct AView
+    struct AttenView
     {
       DeepmdForceOp base;     // model view, environment rows, embedding networks
       DeepmdAttenView a;
@@ -44,7 +44,7 @@ namespace exaStamp
       int maxw = 0;           // widest embedding layer input or output
     };
 
-    struct AEdges
+    struct AttenEdges
     {
       const int* central_atoms;
       const int* type;
@@ -54,14 +54,14 @@ namespace exaStamp
       double *d, *rh, *u, *vn, *r, *w, *dw, *q;   // [E][3], [E][4], [E][3], [E], ...
     };
 
-    struct AScratch
+    struct AttenScratchSizes
     {
       double* XE = nullptr; double* XP = nullptr; double* XA = nullptr;
       int64_t e0 = 0, p0 = 0; int q0 = 0;
       int ke = 0, kp = 0, ka = 0;
     };
 
-    inline void scratch_sizes( const AView& v, int& ke, int& kp, int& ka )
+    inline void scratch_sizes( const AttenView& v, int& ke, int& kp, int& ka )
     {
       const int NL = v.NL, hd = v.hd, ng = v.ng;
       ke = 2*v.ew + ng + (NL+1)*ng + 3*NL*hd + 3*NL + NL*ng + NL + hd + ng + ng + hd + 3*hd + 4 + 3 + 1 + 2*v.maxw + 2;
@@ -69,7 +69,7 @@ namespace exaStamp
       ka = 8*ng;
     }
 
-    struct APtr
+    struct AttenScratchPtrs
     {
       double *emb, *gs, *X, *Q, *N, *XH, *SG, *O, *dX, *dY, *dO, *dP, *drh, *du, *dsw, *eg0, *eg1, *t, *eds;   // edges
       double *LG, *AB, *dA, *dS, *dW;                                                                       // pairs
@@ -77,11 +77,11 @@ namespace exaStamp
     };
 
     // per-edge arrays are [n][width] blocks; X: [NL+1][n][ng], Q: [NL][n][3 hd] (q k v), N: [NL][n][3] norms
-    ONIKA_HOST_DEVICE_FUNC inline APtr atom_ptr( const AView& v, const AScratch& sc, int q, int64_t e0, int n, int64_t p0 )
+    ONIKA_HOST_DEVICE_FUNC inline AttenScratchPtrs atom_ptr( const AttenView& v, const AttenScratchSizes& sc, int q, int64_t e0, int n, int64_t p0 )
     {
       const int NL = v.NL, hd = v.hd, ng = v.ng;
       const int64_t np = int64_t(n) * n;
-      APtr p;
+      AttenScratchPtrs p;
       double* x = sc.XE + ( e0 - sc.e0 ) * sc.ke;
       auto take = [&]( double*& dst, int64_t cnt ) { dst = x; x += cnt; };
       take( p.emb, int64_t(n) * 2 * v.ew ); take( p.gs, int64_t(n) * ng ); take( p.X, int64_t(NL+1) * n * ng );
@@ -109,9 +109,9 @@ namespace exaStamp
 
     struct GeometryFunctor
     {
-      AView v;
+      AttenView v;
       mlip_utils::BondsView bv;
-      AEdges g;
+      AttenEdges g;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
@@ -154,9 +154,9 @@ namespace exaStamp
 
     struct ForwardFunctor
     {
-      AView v;
-      AEdges g;
-      AScratch sc;
+      AttenView v;
+      AttenEdges g;
+      AttenScratchSizes sc;
       double* DESC;     // [n_nodes][ng m2]
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
@@ -170,7 +170,7 @@ namespace exaStamp
         const int NL = v.NL, hd = v.hd, ng = v.ng, nt = v.nt;
         const int64_t np = int64_t(n) * n;
         const int npad = v.nnei - n;
-        const APtr P = atom_ptr( v, sc, q, e0, n, p0 );
+        const AttenScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0 );
         // ---- embedding networks, layer by layer: Y_l [n][nout] then D_l [n][nout] in P.emb
         {
           int64_t off = 0;
@@ -338,9 +338,9 @@ namespace exaStamp
 
     struct BackwardFunctor
     {
-      AView v;
-      AEdges g;
-      AScratch sc;
+      AttenView v;
+      AttenEdges g;
+      AttenScratchSizes sc;
       const double* DDESC;   // [n_nodes][nd] dE/ddescriptor (eV)
       double* f;             // [n_nodes][3]
       double* virial_atom;         // [n_nodes][9]
@@ -355,7 +355,7 @@ namespace exaStamp
         const int n = int( g.eoff[q+1] - e0 );
         const int NL = v.NL, hd = v.hd, ng = v.ng, nt = v.nt, m2 = v.m2;
         const int64_t np = int64_t(n) * n;
-        const APtr P = atom_ptr( v, sc, q, e0, n, p0 );
+        const AttenScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0 );
         const double* dd = DDESC + size_t(i) * v.nd;
         const double* Xf = P.X + int64_t(NL) * n * ng;
         A_FOR( k, ng * 4 )
@@ -619,7 +619,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ driver
 
-    struct ABuffers
+    struct AttenBuffers
     {
       mlip_utils::FlatBonds flat;
       CudaMMVector<int> nsel, na, ej, tj;
@@ -630,7 +630,7 @@ namespace exaStamp
     template<class T> inline void grow( CudaMMVector<T>& v, size_t n ) { if( v.size() < n ) v.resize( n ); }
 
     // the view of a se_atten model, or false when its embedding networks differ in widths (host path)
-    inline bool make_view( const DeepmdContext& c, const DeepmdModelView& mv, const DeepmdAttenView& av, AView& v )
+    inline bool make_view( const DeepmdContext& c, const DeepmdModelView& mv, const DeepmdAttenView& av, AttenView& v )
     {
       v.base = DeepmdForceOp{ mv };
       v.a = av;
@@ -662,11 +662,11 @@ namespace exaStamp
     }
 
     // gathered bonds, edges and chunks of one se_atten evaluation
-    struct APrep
+    struct AttenPrepared
     {
       mlip_utils::BondsView bv;
-      AEdges g;
-      AScratch sc;
+      AttenEdges g;
+      AttenScratchSizes sc;
       std::vector<int> cuts;
       int n_central = 0, mQ = 0;
       size_t n_nodes = 0;
@@ -676,8 +676,8 @@ namespace exaStamp
     // values per atom) fits scratch_gb
     template<class GridT, class LaunchT>
     inline void atten_gpu_prepare( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                   const DeepmdContext& c, const AView& v, const std::vector<int>& species_type,
-                                   ABuffers& B, double scratch_gb, int extra_ka, const LaunchT& pec, APrep& P )
+                                   const DeepmdContext& c, const AttenView& v, const std::vector<int>& species_type,
+                                   AttenBuffers& B, double scratch_gb, int extra_ka, const LaunchT& pec, AttenPrepared& P )
     {
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, species_type, c.ntypes, c.rcut, false, B.flat, P.bv, out, pec );
@@ -687,7 +687,7 @@ namespace exaStamp
       P.n_central = n_central; P.n_nodes = n_nodes;
 
       // ---- edges (DPA3's count kernel: nnei nearest within rcut, no angle edges), pairs
-      dpa3_gpu::D3View cv;
+      dpa3_gpu::Dpa3View cv;
       cv.rc = c.rcut; cv.nnei = c.nnei; cv.asel = 0; cv.arc = 0.0;
       grow( B.nsel, n_central ); grow( B.na, n_central );
       pec.flat( n_central, dpa3_gpu::CountFunctor{ cv, bv, B.nsel.data(), B.na.data() }, "atten_count" );
@@ -698,7 +698,7 @@ namespace exaStamp
       grow( B.ej, E + 1 ); grow( B.tj, E + 1 );
       grow( B.d, 3*size_t(E) + 1 ); grow( B.rh, 4*size_t(E) + 1 ); grow( B.u, 3*size_t(E) + 1 );
       for(auto* x : { &B.vn, &B.r, &B.w, &B.dw, &B.q }) grow( *x, size_t(E) + 1 );
-      P.g = AEdges{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
+      P.g = AttenEdges{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
                     B.vn.data(), B.r.data(), B.w.data(), B.dw.data(), B.q.data() };
       pec.block( n_central, GeometryFunctor{ v, bv, P.g }, "atten_geometry" );
 
@@ -725,7 +725,7 @@ namespace exaStamp
     }
 
     // chunk k of the atoms: sets the scratch origin, returns its number of atoms
-    inline size_t set_chunk( APrep& P, const ABuffers& B, size_t k )
+    inline size_t set_chunk( AttenPrepared& P, const AttenBuffers& B, size_t k )
     {
       P.sc.q0 = P.cuts[k]; P.sc.e0 = B.eoff[P.cuts[k]]; P.sc.p0 = B.poff[P.cuts[k]];
       return size_t( P.cuts[k+1] - P.cuts[k] );
@@ -733,8 +733,8 @@ namespace exaStamp
 
     template<class GridT, class LaunchT>
     inline void atten_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                   const DeepmdContext& c, const AView& v, const std::vector<int>& species_type,
-                                   ABuffers& B, double scratch_gb, const LaunchT& pec )
+                                   const DeepmdContext& c, const AttenView& v, const std::vector<int>& species_type,
+                                   AttenBuffers& B, double scratch_gb, const LaunchT& pec )
     {
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
@@ -756,7 +756,7 @@ namespace exaStamp
       const int gw = std::max( wmax, din );
       const int kx = gw + 2 * nlmax * wmax + 3 * gw;
 
-      APrep P;
+      AttenPrepared P;
       atten_gpu_prepare( grid, chunk_neighbors, domain, c, v, species_type, B, scratch_gb, kx, pec, P );
       grow( B.FX, size_t( P.mQ ) * kx + 1 );
 

@@ -51,30 +51,30 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ device view of the model (offsets in one weight array)
 
-    struct NRms { size_t s = 0; double eps = 0.0; int on = 0; };
-    struct NEq { size_t s = 0, b = 0, bw = 0; double eps = 0.0; int on = 0; };
+    struct RmsNormParams { size_t s = 0; double eps = 0.0; int on = 0; };
+    struct EquivariantRmsNormParams { size_t s = 0, b = 0, bw = 0; double eps = 0.0; int on = 0; };
 
-    struct FocV
+    struct FocusStreamView
     {
       size_t lin0[MAXL] = {}, linm[MAXL] = {}, gate[MAXL] = {};
-      NRms qk, gn, cn;
+      RmsNormParams qk, gn, cn;
       size_t q = 0, k = 0, lw = 0, gw = 0, cw = 0, ggate = 0, gres = 0;
       double log_null = 0.0;
     };
 
-    struct BlkV
+    struct BlockView
     {
       size_t pre_mix = 0, post_mix = 0, rproj = 0, mixw = 0, mixb = 0, gexp = 0, gcon = 0, flin1 = 0, flin2 = 0, fl = 0, fr = 0, fo = 0, fgate = 0;
-      NEq pre, post, ffn;
+      EquivariantRmsNormParams pre, post, ffn;
       int compete = 0, nl = 0;
     };
 
-    struct D4View
+    struct Dpa4View
     {
       const double* W = nullptr;
       const int* I = nullptr;
-      const BlkV* blk = nullptr;
-      const FocV* foc = nullptr;
+      const BlockView* blk = nullptr;
+      const FocusStreamView* foc = nullptr;
       int C = 0, D = 0, Dm = 0, L = 0, K = 0, Ch = 0, Ce = 0, F = 1, Wd = 0, Ng = 0, nk = 0, lmax = 0, nrot = 0, nmix = 0, nDq = 0;
       double tau = 1.0, ls = 0.0;
       size_t T = 0, Fg = 0, rescale = 0, te = 0;                                  // in W
@@ -82,26 +82,26 @@ namespace exaStamp
       int rot_dp = 0, rot_dt = 0;                                                 // in I: rotation entries of each D column, [D + 1] offsets, entries in order
     };
 
-    // model values of the geometry, initial embedding, read-out and fitting (offsets in D4View W / I)
-    struct D4Geo
+    // model values of the geometry, initial embedding, read-out and fitting (offsets in Dpa4View W / I)
+    struct Dpa4GeometryWeights
     {
       size_t env_c = 0, rbf_c = 0, freq = 0, rf1 = 0, rf2 = 0, s_r1 = 0, s_r2 = 0, s_g1 = 0, s_g2 = 0, s_out = 0, tt = 0, C_l2 = 0, C_l3 = 0;
       size_t rlin1 = 0, rl = 0, rrw = 0, ro = 0, rgate = 0, rlin2 = 0, fw = 0, fb = 0, fout = 0, ebias = 0, sweight = 0;
-      NRms rf_norm, film_s, film_f;
+      RmsNormParams rf_norm, film_s, film_f;
       int mono = 0, exp_l3 = 0, z_col = 0, z_slot = 0;
       int nenv = 0, nrbf = 0, nrad = 0, hr = 0, s_r = 0, s_gh = 0, Em = 0, Ax = 0, tdim = 0, rhid = 0, H = 0;
       int sa[5] = { 0, 0, 0, 0, 0 };
       double gauss = 0, rc = 0, eps = 0, weps = 0, deg_floor = 0, film_scale = 0, film_shift = 0, seed_eps = 0, fout_b = 0;
     };
 
-    struct D4Model
+    struct Dpa4DeviceModel
     {
       CudaMMVector<double> W;
       CudaMMVector<int> I;
-      CudaMMVector<BlkV> blk;
-      CudaMMVector<FocV> foc;
-      D4View v;
-      D4Geo g;
+      CudaMMVector<BlockView> blk;
+      CudaMMVector<FocusStreamView> foc;
+      Dpa4View v;
+      Dpa4GeometryWeights g;
       bool ok = true;     // false: a shape the kernels do not take (more than MAXL SO(2) layers)
 
       void build( const DPA4Model& M )
@@ -110,9 +110,9 @@ namespace exaStamp
         std::vector<int> ii;
         auto put = [&]( const std::vector<double>& a ) { const size_t o = w.size(); w.insert( w.end(), a.begin(), a.end() ); return o; };
         auto puti = [&]( const std::vector<int>& a ) { const int o = int( ii.size() ); ii.insert( ii.end(), a.begin(), a.end() ); return o; };
-        auto rms = [&]( const DPA4Rms& N ) { NRms r; r.on = N.scale.empty() ? 0 : 1; r.s = put( N.scale ); r.eps = N.eps; return r; };
-        auto eq = [&]( const DPA4EqRms& N ) { NEq r; r.on = N.scale.empty() ? 0 : 1; r.s = put( N.scale ); r.b = put( N.bias ); r.bw = put( N.bw ); r.eps = N.eps; return r; };
-        v = D4View{};
+        auto rms = [&]( const DPA4Rms& N ) { RmsNormParams r; r.on = N.scale.empty() ? 0 : 1; r.s = put( N.scale ); r.eps = N.eps; return r; };
+        auto eq = [&]( const DPA4EqRms& N ) { EquivariantRmsNormParams r; r.on = N.scale.empty() ? 0 : 1; r.s = put( N.scale ); r.b = put( N.bias ); r.bw = put( N.bw ); r.eps = N.eps; return r; };
+        v = Dpa4View{};
         v.C = M.C; v.D = M.D; v.Dm = M.Dm; v.L = M.L; v.K = M.K; v.Ch = M.Ch; v.Ce = M.Ce; v.F = M.F_n; v.Wd = M.W; v.Ng = M.Ng; v.nk = M.nk;
         v.lmax = M.lmax; v.nrot = int( M.rot_r.size() ); v.nmix = int( M.mix_r.size() ); v.nDq = M.nDq; v.tau = M.focus_tau; v.ls = M.focus_ls;
         v.T = put( M.T ); v.Fg = put( M.F ); v.rescale = put( M.rescale ); v.te = put( M.te );
@@ -128,12 +128,12 @@ namespace exaStamp
           }
           v.rot_dp = puti( dp ); v.rot_dt = puti( dt );
         }
-        std::vector<BlkV> bl;
-        std::vector<FocV> fo;
+        std::vector<BlockView> bl;
+        std::vector<FocusStreamView> fo;
         ok = true;
         for(const auto& P : M.blocks)
         {
-          BlkV b;
+          BlockView b;
           b.pre_mix = put( P.pre_mix ); b.post_mix = put( P.post_mix ); b.rproj = put( P.rproj ); b.mixw = put( P.mixw ); b.mixb = put( P.mixb );
           b.gexp = put( P.gexp ); b.gcon = put( P.gcon ); b.flin1 = put( P.flin1 ); b.flin2 = put( P.flin2 );
           b.fl = put( P.fl ); b.fr = put( P.fr ); b.fo = put( P.fo ); b.fgate = put( P.fgate );
@@ -144,7 +144,7 @@ namespace exaStamp
           bl.push_back( b );
           for(const auto& Pf : P.foc)
           {
-            FocV f;
+            FocusStreamView f;
             for(int k = 0; k < b.nl && k < MAXL; k++)
             {
               f.lin0[k] = put( Pf.lin0[k] );
@@ -158,7 +158,7 @@ namespace exaStamp
           }
         }
         // geometry, initial embedding, read-out, fitting
-        g = D4Geo{};
+        g = Dpa4GeometryWeights{};
         g.env_c = put( M.env_c ); g.rbf_c = put( M.rbf_c ); g.freq = put( M.freq ); g.rf1 = put( M.rf1 ); g.rf2 = put( M.rf2 );
         g.s_r1 = put( M.s_r1 ); g.s_r2 = put( M.s_r2 ); g.s_g1 = put( M.s_g1 ); g.s_g2 = put( M.s_g2 ); g.s_out = put( M.s_out ); g.tt = put( M.tt );
         g.C_l2 = put( M.C_l2 ); g.C_l3 = put( M.C_l3 );
@@ -180,7 +180,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ per-atom scratch layout (doubles, n = most kept neighbors)
 
-    struct Lay
+    struct Dpa4ScratchLayout
     {
       // forward, edges
       size_t rad0 = 0, Rd = 0, X0 = 0, XW = 0, kern = 0, af = 0, alf = 0, XW0 = 0, XLa = 0, XLb = 0, Ylast = 0, ex = 0;
@@ -196,9 +196,9 @@ namespace exaStamp
       size_t stride = 0;
     };
 
-    inline Lay make_layout( const D4View& v, int nl_max, int n )
+    inline Dpa4ScratchLayout make_layout( const Dpa4View& v, int nl_max, int n )
     {
-      Lay y;
+      Dpa4ScratchLayout y;
       size_t cur = 0;
       auto take = [&]( size_t& o, size_t sz ) { o = cur; cur += sz + 1; };
       const size_t C = v.C, D = v.D, Dm = v.Dm, L = v.L, K = v.K, Ch = v.Ch, Ce = v.Ce, F = v.F, Wd = v.Wd, Ng = v.Ng, nk = v.nk;
@@ -253,7 +253,7 @@ namespace exaStamp
     }
 
     // x[D][Cin] -> y[D][Cout], weights [L][Cin][Cout] (dpa4_so3)
-    ONIKA_HOST_DEVICE_FUNC inline double so3_at( const D4View& v, const double* Wm, int Cin, int Cout, const double* x, int d, int o )
+    ONIKA_HOST_DEVICE_FUNC inline double so3_at( const Dpa4View& v, const double* Wm, int Cin, int Cout, const double* x, int d, int o )
     {
       const double* w = Wm + size_t( v.I[ v.deg + d ] ) * Cin * Cout + o;
       const double* xd = x + size_t(d) * Cin;
@@ -262,7 +262,7 @@ namespace exaStamp
       return s;
     }
     // dx[D][Cin] from dy[D][Cout] (dpa4_so3_t)
-    ONIKA_HOST_DEVICE_FUNC inline double so3t_at( const D4View& v, const double* Wm, int Cin, int Cout, const double* dy, int d, int c )
+    ONIKA_HOST_DEVICE_FUNC inline double so3t_at( const Dpa4View& v, const double* Wm, int Cin, int Cout, const double* dy, int d, int c )
     {
       const double* w = Wm + ( size_t( v.I[ v.deg + d ] ) * Cin + c ) * Cout;
       const double* dd = dy + size_t(d) * Cout;
@@ -270,26 +270,26 @@ namespace exaStamp
       for(int o = 0; o < Cout; o++) s += dd[o] * w[o];
       return s;
     }
-    ONIKA_HOST_DEVICE_FUNC inline void so3( const D4View& v, const double* Wm, int Cin, int Cout, const double* x, double* y, int t0, int ts )
+    ONIKA_HOST_DEVICE_FUNC inline void so3( const Dpa4View& v, const double* Wm, int Cin, int Cout, const double* x, double* y, int t0, int ts )
     {
       for(int t = t0; t < v.D * Cout; t += ts) y[t] = so3_at( v, Wm, Cin, Cout, x, t / Cout, t % Cout );
     }
-    ONIKA_HOST_DEVICE_FUNC inline void so3t( const D4View& v, const double* Wm, int Cin, int Cout, const double* dy, double* dx, int t0, int ts )
+    ONIKA_HOST_DEVICE_FUNC inline void so3t( const Dpa4View& v, const double* Wm, int Cin, int Cout, const double* dy, double* dx, int t0, int ts )
     {
       for(int t = t0; t < v.D * Cin; t += ts) dx[t] = so3t_at( v, Wm, Cin, Cout, dy, t / Cin, t % Cin );
     }
 
     // rms norm (dpa4_rms): 1 / sqrt( mean(x^2) + eps ), 0 when off (identity)
-    ONIKA_HOST_DEVICE_FUNC inline double rms_inv( const NRms& N, int C, const double* x )
+    ONIKA_HOST_DEVICE_FUNC inline double rms_inv( const RmsNormParams& N, int C, const double* x )
     {
       if( !N.on ) return 0.0;
       double s = 0.0;
       for(int c = 0; c < C; c++) s += x[c] * x[c];
       return 1.0 / sqrt( s / C + N.eps );
     }
-    ONIKA_HOST_DEVICE_FUNC inline double rms_at( const double* W, const NRms& N, double inv, const double* x, int c ) { return N.on ? x[c] * inv * W[ N.s + c ] : x[c]; }
+    ONIKA_HOST_DEVICE_FUNC inline double rms_at( const double* W, const RmsNormParams& N, double inv, const double* x, int c ) { return N.on ? x[c] * inv * W[ N.s + c ] : x[c]; }
     // dx[c] += (rms^T dy)[c], dy[c] = a w[c] (w null: dy given)
-    ONIKA_HOST_DEVICE_FUNC inline void rms_t( const double* W, const NRms& N, int C, const double* x, const double* dy, double a, const double* w, double* dx, int t0, int ts )
+    ONIKA_HOST_DEVICE_FUNC inline void rms_t( const double* W, const RmsNormParams& N, int C, const double* x, const double* dy, double a, const double* w, double* dx, int t0, int ts )
     {
       auto g = [&]( int c ) { return w != nullptr ? a * w[c] : dy[c]; };
       if( !N.on ) { for(int c = t0; c < C; c += ts) dx[c] += g(c); return; }
@@ -302,7 +302,7 @@ namespace exaStamp
     }
 
     // equivariant norm (dpa4_eqrms): y[D][C]; w[C] centered row 0, w[C] = inv
-    ONIKA_HOST_DEVICE_FUNC inline void eqrms( const D4View& v, const NEq& N, const double* x, double* y, double* w, int t0, int ts )
+    ONIKA_HOST_DEVICE_FUNC inline void eqrms( const Dpa4View& v, const EquivariantRmsNormParams& N, const double* x, double* y, double* w, int t0, int ts )
     {
       const int C = v.C, D = v.D;
       if( !N.on ) { for(int t = t0; t < D * C; t += ts) y[t] = x[t]; return; }
@@ -329,7 +329,7 @@ namespace exaStamp
       if( t0 == 0 ) w[C] = inv;
     }
     // dx += eqrms^T dy (dpa4_eqrms_t), w from eqrms
-    ONIKA_HOST_DEVICE_FUNC inline void eqrms_t( const D4View& v, const NEq& N, const double* x, const double* w, const double* dy, double* dx, int t0, int ts )
+    ONIKA_HOST_DEVICE_FUNC inline void eqrms_t( const Dpa4View& v, const EquivariantRmsNormParams& N, const double* x, const double* w, const double* dy, double* dx, int t0, int ts )
     {
       const int C = v.C, D = v.D;
       if( !N.on ) { for(int t = t0; t < D * C; t += ts) dx[t] += dy[t]; return; }
@@ -404,10 +404,10 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ the arrays of one evaluation
 
-    struct D4Ctx
+    struct Dpa4BlockContext
     {
-      D4View v;
-      Lay y;
+      Dpa4View v;
+      Dpa4ScratchLayout y;
       double* arena = nullptr;
       const int* central_atoms = nullptr;
       const int* type = nullptr;
@@ -428,12 +428,12 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ dpa4_block_forward, block of threads of atom i
 
-    ONIKA_HOST_DEVICE_FUNC inline void block_forward( const D4Ctx& cx, int b, double* P, int i, const double* x, double* x2 )
+    ONIKA_HOST_DEVICE_FUNC inline void block_forward( const Dpa4BlockContext& cx, int b, double* P, int i, const double* x, double* x2 )
     {
       const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-      const D4View& v = cx.v;
-      const Lay& Y = cx.y;
-      const BlkV& B = v.blk[b];
+      const Dpa4View& v = cx.v;
+      const Dpa4ScratchLayout& Y = cx.y;
+      const BlockView& B = v.blk[b];
       const double* Wt = v.W;
       const int* I = v.I;
       const int C = v.C, D = v.D, Dm = v.Dm, L = v.L, K = v.K, Ch = v.Ch, Ce = v.Ce, F = v.F, Wd = v.Wd, Ng = v.Ng, nk = v.nk, nl = B.nl;
@@ -513,7 +513,7 @@ namespace exaStamp
           double mx = 0.0;
           for(int f = 0; f < F; f++)
           {
-            const FocV& Pf = v.foc[ size_t(b) * F + f ];
+            const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
             const double* xf = x0 + size_t(f) * C;
             const double inv = rms_inv( Pf.cn, C, xf );
             double t = 0.0;
@@ -535,7 +535,7 @@ namespace exaStamp
       double* ex = P + Y.ex;
       for(int f = 0; f < F; f++)
       {
-        const FocV& Pf = v.foc[ size_t(b) * F + f ];
+        const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
         double* T = P + Y.foc + size_t(f) * Y.fst;
         double* fxp = T + Y.fxp;
         double* XLf = T + Y.fXLf;
@@ -752,12 +752,12 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ dpa4_block_vjp, after block_forward in the same scratch
 
-    ONIKA_HOST_DEVICE_FUNC inline void block_vjp( const D4Ctx& cx, int b, double* P, int i, const double* Gout, double* dxnode )
+    ONIKA_HOST_DEVICE_FUNC inline void block_vjp( const Dpa4BlockContext& cx, int b, double* P, int i, const double* Gout, double* dxnode )
     {
       const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-      const D4View& v = cx.v;
-      const Lay& Y = cx.y;
-      const BlkV& B = v.blk[b];
+      const Dpa4View& v = cx.v;
+      const Dpa4ScratchLayout& Y = cx.y;
+      const BlockView& B = v.blk[b];
       const double* Wt = v.W;
       const int* I = v.I;
       const int C = v.C, D = v.D, Dm = v.Dm, L = v.L, K = v.K, Ch = v.Ch, Ce = v.Ce, F = v.F, Wd = v.Wd, Ng = v.Ng, nk = v.nk, nl = B.nl;
@@ -838,7 +838,7 @@ namespace exaStamp
       const double ish = 1.0 / sqrt( double(C) );
       for(int f = 0; f < F; f++)
       {
-        const FocV& Pf = v.foc[ size_t(b) * F + f ];
+        const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
         double* T = P + Y.foc + size_t(f) * Y.fst;
         const double* fxp = T + Y.fxp;
         const double* alpha = T + Y.falpha;
@@ -1057,7 +1057,7 @@ namespace exaStamp
           double mean = 0.0;
           for(int ff = 0; ff < F; ff++) mean += a[ff] * dA[ff];
           const double dl = ( 1.0 - v.ls ) * a[f] * ( dA[f] - mean ) / v.tau;
-          const FocV& Pf = v.foc[ size_t(b) * F + f ];
+          const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
           rms_t( Wt, Pf.cn, C, XW0 + size_t(e) * Wd + size_t(f) * C, nullptr, dl, Wt + Pf.cw, dXW + size_t(e) * DmW + size_t(f) * C, 0, 1 );
         }
         ONIKA_CU_BLOCK_SYNC();
@@ -1163,13 +1163,13 @@ namespace exaStamp
     // the context is in managed memory: functor arguments are limited in size
     struct ForwardFunctor
     {
-      const D4Ctx* cp;
+      const Dpa4BlockContext* cp;
       int b, q0;
       const double* X;
       double* X2;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
-        const D4Ctx& cx = *cp;
+        const Dpa4BlockContext& cx = *cp;
         const int i = cx.central_atoms[ q0 + int(qq) ];
         const size_t DC = size_t( cx.v.D ) * cx.v.C;
         block_forward( cx, b, cx.arena + qq * cx.y.stride, i, X + size_t(i) * DC, X2 + size_t(i) * DC );
@@ -1178,14 +1178,14 @@ namespace exaStamp
 
     struct ReverseFunctor
     {
-      const D4Ctx* cp;
+      const Dpa4BlockContext* cp;
       int b, q0;
       const double* X;
       const double* G;
       double* dX1;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
-        const D4Ctx& cx = *cp;
+        const Dpa4BlockContext& cx = *cp;
         const int i = cx.central_atoms[ q0 + int(qq) ];
         const size_t DC = size_t( cx.v.D ) * cx.v.C;
         double* P = cx.arena + qq * cx.y.stride;
@@ -1197,7 +1197,7 @@ namespace exaStamp
     // xp = pre_mix( norm(x) ), K = k( norm(xp[0]) ) of every node; yn, wn: rows of scratch
     struct NodePrepFunctor
     {
-      D4View v;
+      Dpa4View v;
       int b;
       const double* X;
       double* Xp;
@@ -1206,7 +1206,7 @@ namespace exaStamp
       double* wn;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t nn ) const
       {
-        const BlkV& B = v.blk[b];
+        const BlockView& B = v.blk[b];
         const int C = v.C, D = v.D, Wd = v.Wd, F = v.F;
         const size_t DC = size_t(D) * C, DW = size_t(D) * Wd;
         double* y = yn + nn * DC;
@@ -1215,7 +1215,7 @@ namespace exaStamp
         so3( v, v.W + B.pre_mix, C, Wd, y, xp, 0, 1 );
         for(int f = 0; f < F; f++)
         {
-          const FocV& Pf = v.foc[ size_t(b) * F + f ];
+          const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
           const double* xf = xp + size_t(f) * C;
           const double inv = rms_inv( Pf.qk, C, xf );
           for(int c = 0; c < C; c++)
@@ -1231,7 +1231,7 @@ namespace exaStamp
     // dE/dK of every node -> dE/dxp[0]; dn: rows of scratch
     struct FoldFunctor
     {
-      D4View v;
+      Dpa4View v;
       int b;
       const double* Xp;
       const double* GKn;
@@ -1244,7 +1244,7 @@ namespace exaStamp
         double* d = dn + nn * Wd;
         for(int f = 0; f < F; f++)
         {
-          const FocV& Pf = v.foc[ size_t(b) * F + f ];
+          const FocusStreamView& Pf = v.foc[ size_t(b) * F + f ];
           const double* gk = GKn + nn * Wd + size_t(f) * C;
           for(int c = 0; c < C; c++)
           {
@@ -1260,7 +1260,7 @@ namespace exaStamp
     // G[b] = pre_norm^T pre_mix^T dE/dxp + dX1, central atoms
     struct InputFunctor
     {
-      D4View v;
+      Dpa4View v;
       int b;
       const int* central_atoms;
       const double* X;
@@ -1272,7 +1272,7 @@ namespace exaStamp
       double* dn;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const BlkV& B = v.blk[b];
+        const BlockView& B = v.blk[b];
         const int C = v.C, D = v.D, Wd = v.Wd;
         const size_t DC = size_t(D) * C, DW = size_t(D) * Wd;
         const size_t i = size_t( central_atoms[q] );
@@ -1374,7 +1374,7 @@ namespace exaStamp
     }
 
     // dpa4_wigner: packed blocks D[0] = 1, l = 1 (9), l = 2 (25), l = 3 (49)
-    ONIKA_HOST_DEVICE_FUNC inline void wigner( const D4View& v, const D4Geo& g, const double* q, double* Dq )
+    ONIKA_HOST_DEVICE_FUNC inline void wigner( const Dpa4View& v, const Dpa4GeometryWeights& g, const double* q, double* Dq )
     {
       const double* W = v.W;
       const int* I = v.I;
@@ -1409,7 +1409,7 @@ namespace exaStamp
       }
     }
     // dpa4_wigner_t: dE/dq from dE/dD
-    ONIKA_HOST_DEVICE_FUNC inline void wigner_t( const D4View& v, const D4Geo& g, const double* q, const double* G, double* gq )
+    ONIKA_HOST_DEVICE_FUNC inline void wigner_t( const Dpa4View& v, const Dpa4GeometryWeights& g, const double* q, const double* G, double* gq )
     {
       const double* W = v.W;
       const int* I = v.I;
@@ -1455,7 +1455,7 @@ namespace exaStamp
     }
 
     // per-atom scratch of the stage 2 kernels
-    struct Lay2
+    struct Dpa4Stage2ScratchLayout
     {
       size_t hb = 0, sh = 0, f1z = 0, f1b = 0, f2z = 0, f2b = 0, gin = 0, ghz = 0, ghb = 0, giz = 0, gib = 0;
       size_t dgg = 0, dgh = 0, dgi = 0, dg2 = 0, dr1 = 0, dh = 0, dhh = 0;
@@ -1465,9 +1465,9 @@ namespace exaStamp
       size_t stride = 0;
     };
 
-    inline Lay2 make_layout2( const D4View& v, const D4Geo& g, int n )
+    inline Dpa4Stage2ScratchLayout make_layout2( const Dpa4View& v, const Dpa4GeometryWeights& g, int n )
     {
-      Lay2 y;
+      Dpa4Stage2ScratchLayout y;
       size_t cur = 0;
       auto take = [&]( size_t& o, size_t sz ) { o = cur; cur += sz + 1; };
       const size_t N = size_t(n), C = v.C, D = v.D, K = v.K, Ch = v.Ch, Ce = v.Ce, DK = D * K, DCe = D * Ce;
@@ -1485,11 +1485,11 @@ namespace exaStamp
       return y;
     }
 
-    struct D4GCtx
+    struct Dpa4Stage2Context
     {
-      D4View v;
-      D4Geo g;
-      Lay2 y;
+      Dpa4View v;
+      Dpa4GeometryWeights g;
+      Dpa4Stage2ScratchLayout y;
       double* arena = nullptr;
       const int* central_atoms = nullptr;
       const int* type = nullptr;
@@ -1503,7 +1503,7 @@ namespace exaStamp
     };
 
     // rt of an edge: env / |v|, env v / |v|^2 (seed_eps smoothed)
-    ONIKA_HOST_DEVICE_FUNC inline void seed_rt( const D4GCtx& cx, int64_t e, double* rt, double& inv )
+    ONIKA_HOST_DEVICE_FUNC inline void seed_rt( const Dpa4Stage2Context& cx, int64_t e, double* rt, double& inv )
     {
       const double* v = cx.rij + 3 * e;
       const double r2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
@@ -1513,12 +1513,12 @@ namespace exaStamp
     }
 
     // env seed nets of the edges of atom i: f1, f2, gin, gh, gi (z values kept when zk)
-    ONIKA_HOST_DEVICE_FUNC inline void seed_nets( const D4GCtx& cx, double* P, int i, int64_t e0, int n )
+    ONIKA_HOST_DEVICE_FUNC inline void seed_nets( const Dpa4Stage2Context& cx, double* P, int i, int64_t e0, int n )
     {
       const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-      const D4Geo& g = cx.g;
+      const Dpa4GeometryWeights& g = cx.g;
       const double* W = cx.v.W;
-      const Lay2& Y = cx.y;
+      const Dpa4Stage2ScratchLayout& Y = cx.y;
       const int Sc = g.s_r + 2 * g.tdim, Em = g.Em, sr = g.s_r, sgh = g.s_gh;
       const double* Rb = cx.rbf + size_t(e0) * g.nrad;
       bgemm( false, false, n, sr, g.nrad, 1.0, Rb, g.nrad, W + g.s_r1, sr, 0.0, P + Y.f1z, sr );
@@ -1553,12 +1553,12 @@ namespace exaStamp
     }
 
     // film = act( (ga^T ga[:, :Ax]) s_out ), filmn = rms halves
-    ONIKA_HOST_DEVICE_FUNC inline void film_forward( const D4GCtx& cx, double* P, const double* ga )
+    ONIKA_HOST_DEVICE_FUNC inline void film_forward( const Dpa4Stage2Context& cx, double* P, const double* ga )
     {
       const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-      const D4Geo& g = cx.g;
+      const Dpa4GeometryWeights& g = cx.g;
       const double* W = cx.v.W;
-      const Lay2& Y = cx.y;
+      const Dpa4Stage2ScratchLayout& Y = cx.y;
       const int C = cx.v.C, Em = g.Em, Ax = g.Ax;
       bgemm( true, false, Em, Ax, 4, 1.0, ga, Em, ga, Em, 0.0, P + Y.Dd, Ax );
       ONIKA_CU_BLOCK_SYNC();
@@ -1575,15 +1575,15 @@ namespace exaStamp
     // edge geometry, radial features, initial node features of the central atoms
     struct InitFunctor
     {
-      const D4GCtx* cp;
+      const Dpa4Stage2Context* cp;
       int q0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
-        const D4GCtx& cx = *cp;
+        const Dpa4Stage2Context& cx = *cp;
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-        const D4View& v = cx.v;
-        const D4Geo& g = cx.g;
-        const Lay2& Y = cx.y;
+        const Dpa4View& v = cx.v;
+        const Dpa4GeometryWeights& g = cx.g;
+        const Dpa4Stage2ScratchLayout& Y = cx.y;
         const double* W = v.W;
         const int* I = v.I;
         const int C = v.C, D = v.D, L = v.L, Em = g.Em, hr = g.hr;
@@ -1671,15 +1671,15 @@ namespace exaStamp
     // read-out and GLU fitting: energies, dE/dx of the last block
     struct ReadoutFunctor
     {
-      const D4GCtx* cp;
+      const Dpa4Stage2Context* cp;
       int q0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
-        const D4GCtx& cx = *cp;
+        const Dpa4Stage2Context& cx = *cp;
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-        const D4View& v = cx.v;
-        const D4Geo& g = cx.g;
-        const Lay2& Y = cx.y;
+        const Dpa4View& v = cx.v;
+        const Dpa4GeometryWeights& g = cx.g;
+        const Dpa4Stage2ScratchLayout& Y = cx.y;
         const double* W = v.W;
         const int C = v.C, D = v.D, K = v.K, Ch = v.Ch, Ce = v.Ce, DK = D * K, rh = g.rhid, H = g.H;
         const size_t DC = size_t(D) * C;
@@ -1809,15 +1809,15 @@ namespace exaStamp
     // initial features backward, geometric chain: dE/dd per edge in Gv
     struct ChainFunctor
     {
-      const D4GCtx* cp;
+      const Dpa4Stage2Context* cp;
       int q0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
-        const D4GCtx& cx = *cp;
+        const Dpa4Stage2Context& cx = *cp;
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-        const D4View& v = cx.v;
-        const D4Geo& g = cx.g;
-        const Lay2& Y = cx.y;
+        const Dpa4View& v = cx.v;
+        const Dpa4GeometryWeights& g = cx.g;
+        const Dpa4Stage2ScratchLayout& Y = cx.y;
         const double* W = v.W;
         const int* I = v.I;
         const int C = v.C, D = v.D, L = v.L, Em = g.Em, Ax = g.Ax, hr = g.hr, sr = g.s_r, sgh = g.s_gh, Sc = g.s_r + 2 * g.tdim;
@@ -1998,10 +1998,10 @@ namespace exaStamp
     // forces and 9-component virials of the central atoms and their sources (atomics)
     struct ForcesFunctor
     {
-      const D4GCtx* cp;
+      const Dpa4Stage2Context* cp;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const D4GCtx& cx = *cp;
+        const Dpa4Stage2Context& cx = *cp;
         const int i = cx.central_atoms[q];
         double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
         const int64_t b0 = cx.offset[i];
@@ -2020,39 +2020,39 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ the accelerator of dpa4_compute
 
-    struct D4Buffers
+    struct Dpa4Buffers
     {
-      D4Model model;
+      Dpa4DeviceModel model;
       const DPA4Model* built_for = nullptr;
       CudaMMVector<double> arena, yn, wn, dn;
-      CudaMMVector<D4Ctx> ctx;
+      CudaMMVector<Dpa4BlockContext> ctx;
       CudaMMVector<double> arena2;
-      CudaMMVector<D4GCtx> gctx;
+      CudaMMVector<Dpa4Stage2Context> gctx;
     };
 
     // grows with 25% headroom: managed arrays are value-initialized on the host when they grow, then migrate to the device
     template<class T> inline void grow_h( CudaMMVector<T>& v, size_t n ) { if( v.size() < n ) v.resize( n + n / 4 ); }
 
     template<class LaunchT>
-    struct D4Accel : public DPA4Accel
+    struct Dpa4DeviceAccel : public DPA4Accel
     {
-      D4Buffers& S;
+      Dpa4Buffers& S;
       const LaunchT& pec;
       const DPA4Model& M;
       double scratch_gb = 1.0;
-      Lay lay;
+      Dpa4ScratchLayout lay;
       std::vector<int> cuts;
 
-      D4Accel( D4Buffers& s, const LaunchT& p, const DPA4Model& m, double gb ) : S( s ), pec( p ), M( m ), scratch_gb( gb )
+      Dpa4DeviceAccel( Dpa4Buffers& s, const LaunchT& p, const DPA4Model& m, double gb ) : S( s ), pec( p ), M( m ), scratch_gb( gb )
       {
         if( S.built_for != &M ) { S.model.build( M ); S.built_for = &M; }
       }
       bool ok() const { return S.model.ok; }
 
-      const D4Ctx* ctx( DPA4Buffers& BB ) const
+      const Dpa4BlockContext* ctx( DPA4Buffers& BB ) const
       {
         if( S.ctx.empty() ) S.ctx.resize( 1 );
-        D4Ctx& c = S.ctx[0];
+        Dpa4BlockContext& c = S.ctx[0];
         c.v = S.model.v; c.y = lay; c.arena = S.arena.data();
         c.central_atoms = BB.c.flat.central_atoms.data(); c.type = BB.c.flat.type.data(); c.offset = BB.c.flat.offset.data(); c.nbh = BB.c.flat.nbh.data();
         c.ecount = BB.ecount.data(); c.rf = BB.rf.data(); c.Dq = BB.Dq.data(); c.envv = BB.envv.data();
@@ -2063,7 +2063,7 @@ namespace exaStamp
 
       void node_prep( int b, DPA4Buffers& BB, size_t n_nodes )
       {
-        const D4View& v = S.model.v;
+        const Dpa4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C, DW = size_t( v.D ) * v.Wd;
         grow_h( BB.Xp, n_nodes * DW ); grow_h( BB.Kn, n_nodes * v.Wd );
         grow_h( S.yn, n_nodes * DC ); grow_h( S.wn, n_nodes * ( v.C + 1 ) ); grow_h( S.dn, n_nodes * std::max( DC, size_t( v.Wd ) ) );
@@ -2071,7 +2071,7 @@ namespace exaStamp
       }
 
       // scratch layouts for the most kept neighbors, chunks of atoms within dpa3_scratch_gb
-      Lay2 lay2;
+      Dpa4Stage2ScratchLayout lay2;
       std::vector<int> cuts2;
       static void make_cuts( size_t stride, int n_central, double gb, std::vector<int>& cu, CudaMMVector<double>& arena )
       {
@@ -2091,13 +2091,13 @@ namespace exaStamp
         lay2 = make_layout2( S.model.v, S.model.g, nmax );
         make_cuts( lay2.stride, n_central, scratch_gb, cuts2, S.arena2 );
       }
-      const D4GCtx* gctx( DPA4Buffers& BB, size_t n_nodes )
+      const Dpa4Stage2Context* gctx( DPA4Buffers& BB, size_t n_nodes )
       {
-        const D4View& v = S.model.v;
+        const Dpa4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
         const int NB = int( M.blocks.size() );
         if( S.gctx.empty() ) S.gctx.resize( 1 );
-        D4GCtx& c = S.gctx[0];
+        Dpa4Stage2Context& c = S.gctx[0];
         c.v = v; c.g = S.model.g; c.y = lay2; c.arena = S.arena2.data();
         c.central_atoms = BB.c.flat.central_atoms.data(); c.type = BB.c.flat.type.data(); c.nbh = BB.c.flat.nbh.data(); c.ecount = BB.ecount.data();
         c.offset = BB.c.flat.offset.data(); c.rij = BB.c.flat.rij.data();
@@ -2113,8 +2113,8 @@ namespace exaStamp
 
       bool init_stage( DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
-        const D4View& v = S.model.v;
-        const D4Geo& g = S.model.g;
+        const Dpa4View& v = S.model.v;
+        const Dpa4GeometryWeights& g = S.model.g;
         const size_t DC = size_t( v.D ) * v.C, nb = size_t( BB.c.flat.offset[n_nodes] ), LC = size_t( v.L ) * v.C;
         const int NB = int( M.blocks.size() );
         setup( BB, n_central );
@@ -2127,19 +2127,19 @@ namespace exaStamp
         if( int( BB.G.size() ) < NB + 1 ) BB.G.resize( NB + 1 );
         for(auto& x : BB.X) grow_h( x, n_nodes * DC + 1 );
         zero( BB.X[0], n_nodes * DC );
-        const D4GCtx* c = gctx( BB, n_nodes );
+        const Dpa4Stage2Context* c = gctx( BB, n_nodes );
         for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), InitFunctor{ c, cuts2[k] }, "dpa4_init" );
         return true;
       }
 
       bool readout_stage( DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
-        const D4View& v = S.model.v;
+        const Dpa4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
         const int NB = int( M.blocks.size() );
         zero( BB.energy_atom, n_nodes );
         zero( BB.G[NB], n_nodes * DC );
-        const D4GCtx* c = gctx( BB, n_nodes );
+        const Dpa4Stage2Context* c = gctx( BB, n_nodes );
         for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ReadoutFunctor{ c, cuts2[k] }, "dpa4_readout" );
         (void) n_central;
         return true;
@@ -2149,7 +2149,7 @@ namespace exaStamp
       {
         zero( BB.f, 3 * n_nodes );
         zero( BB.virial_atom, 9 * n_nodes );
-        const D4GCtx* c = gctx( BB, n_nodes );
+        const Dpa4Stage2Context* c = gctx( BB, n_nodes );
         for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ChainFunctor{ c, cuts2[k] }, "dpa4_chain" );
         pec.flat( size_t(n_central), ForcesFunctor{ c }, "dpa4_forces" );
         return true;
@@ -2159,7 +2159,7 @@ namespace exaStamp
       {
         (void) n_central;
         node_prep( b, BB, n_nodes );
-        const D4Ctx* c = ctx( BB );
+        const Dpa4BlockContext* c = ctx( BB );
         for(size_t k = 0; k + 1 < cuts.size(); k++)
         {
           pec.block( size_t( cuts[k+1] - cuts[k] ), ForwardFunctor{ c, b, cuts[k], BB.X[b].data(), BB.X[b+1].data() }, "dpa4_forward" );
@@ -2168,13 +2168,13 @@ namespace exaStamp
 
       void reverse_block( int b, DPA4Buffers& BB, int, size_t n_nodes ) override final
       {
-        const D4View& v = S.model.v;
+        const Dpa4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C, DW = size_t( v.D ) * v.Wd;
         node_prep( b, BB, n_nodes );
         grow_h( BB.GXp, n_nodes * DW ); grow_h( BB.GKn, n_nodes * v.Wd ); grow_h( BB.dX1, n_nodes * DC );
         pec.flat( n_nodes * DW, dpa3_gpu::ZeroFunctor{ BB.GXp.data() }, "dpa4_zero" );
         pec.flat( n_nodes * v.Wd, dpa3_gpu::ZeroFunctor{ BB.GKn.data() }, "dpa4_zero" );
-        const D4Ctx* c = ctx( BB );
+        const Dpa4BlockContext* c = ctx( BB );
         for(size_t k = 0; k + 1 < cuts.size(); k++)
         {
           pec.block( size_t( cuts[k+1] - cuts[k] ), ReverseFunctor{ c, b, cuts[k], BB.X[b].data(), BB.G[b+1].data(), BB.dX1.data() }, "dpa4_reverse" );
@@ -2184,7 +2184,7 @@ namespace exaStamp
 
       void reverse_input( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
-        const D4View& v = S.model.v;
+        const Dpa4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
         grow_h( BB.G[b], n_nodes * DC );
         pec.flat( n_nodes * DC, dpa3_gpu::ZeroFunctor{ BB.G[b].data() }, "dpa4_zero" );

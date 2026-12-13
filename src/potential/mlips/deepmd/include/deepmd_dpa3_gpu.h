@@ -55,7 +55,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ device view of the model
 
-    struct D3View
+    struct Dpa3View
     {
       const double* W = nullptr;
       const DPA3Layer* L = nullptr;
@@ -69,11 +69,11 @@ namespace exaStamp
       double act_T = 3.0, act_slope = 0.0, act_const = 0.0, s_sym = 1.0, s_msg = 1.0, s_ang = 1.0;
     };
 
-    struct D3Model
+    struct Dpa3DeviceModel
     {
       CudaMMVector<double> W, tebd, davg, dstd;
       CudaMMVector<DPA3Layer> layers;
-      D3View v;
+      Dpa3View v;
       void build( const DPA3Model& m )
       {
         W.assign( m.W.begin(), m.W.end() );
@@ -94,7 +94,7 @@ namespace exaStamp
 
     ONIKA_HOST_DEVICE_FUNC inline double sig( double z ) { return 1.0 / ( 1.0 + exp( -z ) ); }
 
-    ONIKA_HOST_DEVICE_FUNC inline void act_fdf( const D3View& v, double x, double& a, double& d )
+    ONIKA_HOST_DEVICE_FUNC inline void act_fdf( const Dpa3View& v, double x, double& a, double& d )
     {
       switch( v.act )
       {
@@ -118,7 +118,7 @@ namespace exaStamp
       }
     }
 
-    ONIKA_HOST_DEVICE_FUNC inline void sw_fdf( const D3View& v, double r, double rs, double rc, double& w, double& dw )
+    ONIKA_HOST_DEVICE_FUNC inline void sw_fdf( const Dpa3View& v, double r, double rs, double rc, double& w, double& dw )
     {
       if( v.exp_sw )
       {
@@ -135,14 +135,14 @@ namespace exaStamp
       dw = u2 * ( -30.0 * u2 + 60.0 * u - 30.0 ) / ( rc - rs );
     }
 
-    ONIKA_HOST_DEVICE_FUNC inline double bias( const D3View& v, const DPA3Lin& L, int o ) { return L.b != size_t(-1) ? v.W[L.b + o] : 0.0; }
+    ONIKA_HOST_DEVICE_FUNC inline double bias( const Dpa3View& v, const DPA3Lin& L, int o ) { return L.b != size_t(-1) ? v.W[L.b + o] : 0.0; }
     // weight of input row r, output o
-    ONIKA_HOST_DEVICE_FUNC inline double wt( const D3View& v, const DPA3Lin& L, int r, int o ) { return v.W[ L.w + size_t(r) * L.nout + o ]; }
+    ONIKA_HOST_DEVICE_FUNC inline double wt( const Dpa3View& v, const DPA3Lin& L, int r, int o ) { return v.W[ L.w + size_t(r) * L.nout + o ]; }
 
     // ------------------------------------------------------------------ per-atom data
 
     // edges / angle pairs of the central atoms (q: index in central_atoms), store of the layer inputs
-    struct D3Atoms
+    struct Dpa3Atoms
     {
       const int* central_atoms;
       const int* type;
@@ -158,7 +158,7 @@ namespace exaStamp
     };
 
     // per-atom scratch sizes (values per edge, per pair, per atom)
-    struct D3Scratch
+    struct Dpa3ScratchSizes
     {
       double* XE = nullptr;   // chunk edges x ke
       double* XP = nullptr;   // chunk pairs x kp
@@ -168,7 +168,7 @@ namespace exaStamp
       int ke = 0, kp = 0, ka = 0;
     };
 
-    inline void scratch_sizes( const D3View& v, int& ke, int& kp, int& ka )
+    inline void scratch_sizes( const Dpa3View& v, int& ke, int& kp, int& ka )
     {
       const int nd = v.nd, ed = v.ed, ad = v.ad, ax = v.ax, nca = v.nca, eca = v.eca;
       ke = 2*nd + 2*ed + eca + 2*ed + 2*ad + ed + ed + 2*ed     // forward: a_msg d_msg a_es d_es ec pk1 pj1 pk2 pj2 red full a_e2 d_e2
@@ -179,7 +179,7 @@ namespace exaStamp
     }
 
     // pointers into the scratch of one atom (n edges, np pairs)
-    struct D3Ptr
+    struct Dpa3ScratchPtrs
     {
       // edges
       double *a_msg, *d_msg, *a_es, *d_es, *ec, *pk1, *pj1, *pk2, *pj2, *red, *full, *a_e2, *d_e2;
@@ -191,10 +191,10 @@ namespace exaStamp
       double *dn_in, *dzs, *dsym, *dhg_e, *dhg_n, *dbase_n, *dbase_e, *t1, *t2, *dnc;
     };
 
-    ONIKA_HOST_DEVICE_FUNC inline D3Ptr atom_ptr( const D3View& v, const D3Scratch& sc, int q, int64_t e0, int n, int64_t p0, int64_t np )
+    ONIKA_HOST_DEVICE_FUNC inline Dpa3ScratchPtrs atom_ptr( const Dpa3View& v, const Dpa3ScratchSizes& sc, int q, int64_t e0, int n, int64_t p0, int64_t np )
     {
       const int nd = v.nd, ed = v.ed, ad = v.ad, ax = v.ax, nca = v.nca, eca = v.eca;
-      D3Ptr p;
+      Dpa3ScratchPtrs p;
       double* x = sc.XE + ( e0 - sc.e0 ) * sc.ke;
       auto take = [&]( double*& dst, int64_t cnt ) { dst = x; x += cnt; };
       take( p.a_msg, n*nd ); take( p.d_msg, n*nd ); take( p.a_es, n*ed ); take( p.d_es, n*ed ); take( p.ec, n*eca );
@@ -220,7 +220,7 @@ namespace exaStamp
     // per central atom (thread per atom): number of selected edges and of angle edges
     struct CountFunctor
     {
-      D3View v;
+      Dpa3View v;
       mlip_utils::BondsView bv;
       int* nsel;
       int* na;
@@ -255,7 +255,7 @@ namespace exaStamp
     // block per atom: rank of every bond, edge data of the nnei nearest, then the cosines of the angle pairs
     struct GeometryFunctor
     {
-      D3View v;
+      Dpa3View v;
       mlip_utils::BondsView bv;
       const int64_t* eoff;
       const int64_t* poff;
@@ -326,7 +326,7 @@ namespace exaStamp
     // node features of layer 0 for every atom (thread per value)
     struct InitNodeFunctor
     {
-      D3View v;
+      Dpa3View v;
       const int* type;
       double* N0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
@@ -342,7 +342,7 @@ namespace exaStamp
     // edge features of layer 0 (thread per edge value)
     struct InitEdgeFunctor
     {
-      D3View v;
+      Dpa3View v;
       const double *r, *s;
       double* SE0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
@@ -358,7 +358,7 @@ namespace exaStamp
     // angle features of layer 0 (thread per pair value)
     struct InitAngleFunctor
     {
-      D3View v;
+      Dpa3View v;
       const double* cosv;
       double* SA0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
@@ -372,9 +372,9 @@ namespace exaStamp
     // ------------------------------------------------------------------ one layer of one atom (block)
 
     // forward of layer l (intermediates into the scratch). out_n / out_e / out_a: outputs (nullptr: not written)
-    ONIKA_HOST_DEVICE_FUNC inline void layer_forward( const D3View& v, int l, const D3Atoms& A, int64_t e0, int n, int nA,
+    ONIKA_HOST_DEVICE_FUNC inline void layer_forward( const Dpa3View& v, int l, const Dpa3Atoms& A, int64_t e0, int n, int nA,
                                                       const double* nvec, const double* Nl, const double* e_in, const double* a_in,
-                                                      const D3Ptr& P, double* out_n, double* out_e, double* out_a, int Bs, int tid )
+                                                      const Dpa3ScratchPtrs& P, double* out_n, double* out_e, double* out_a, int Bs, int tid )
     {
       const DPA3Layer& L = v.L[l];
       const int nd = v.nd, ed = v.ed, ad = v.ad, ax = v.ax, nca = v.nca, eca = v.eca;
@@ -585,7 +585,7 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ kernels
 
-    struct D3Store
+    struct Dpa3LayerStore
     {
       double* N;      // [NL+1][n_nodes][nd]
       double* G;      // [NL+1][n_nodes][nd]
@@ -596,10 +596,10 @@ namespace exaStamp
 
     struct ForwardFunctor
     {
-      D3View v;
-      D3Atoms A;
-      D3Store S;
-      D3Scratch sc;
+      Dpa3View v;
+      Dpa3Atoms A;
+      Dpa3LayerStore S;
+      Dpa3ScratchSizes sc;
       int l;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
@@ -609,7 +609,7 @@ namespace exaStamp
         const int64_t e0 = A.eoff[q], p0 = A.poff[q];
         const int n = int( A.eoff[q+1] - e0 ), nA = A.na[q];
         const int nd = v.nd, ed = v.ed, ad = v.ad;
-        const D3Ptr P = atom_ptr( v, sc, q, e0, n, p0, int64_t(nA) * nA );
+        const Dpa3ScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0, int64_t(nA) * nA );
         const double* Nl = S.N + size_t(l) * S.n_nodes * nd;
         const double* e_in = S.SE + ( size_t(l) * A.E + e0 ) * ed;
         const double* a_in = S.SA + ( size_t(l) * A.P + p0 ) * ad;
@@ -702,10 +702,10 @@ namespace exaStamp
     // reverse of layer L for one atom
     struct ReverseFunctor
     {
-      D3View v;
-      D3Atoms A;
-      D3Store S;
-      D3Scratch sc;
+      Dpa3View v;
+      Dpa3Atoms A;
+      Dpa3LayerStore S;
+      Dpa3ScratchSizes sc;
       int l;
       const double* de_up;     // dE/de of the layer outputs (edges, layer l+1 inputs), nullptr: zero
       const double* da_up;
@@ -723,7 +723,7 @@ namespace exaStamp
         const int nd = v.nd, ed = v.ed, ad = v.ad, ax = v.ax, nca = v.nca, eca = v.eca;
         const DPA3Layer& L = v.L[l];
         const bool last = l == v.NL - 1;
-        const D3Ptr P = atom_ptr( v, sc, q, e0, n, p0, np );
+        const Dpa3ScratchPtrs P = atom_ptr( v, sc, q, e0, n, p0, np );
         const double* Nl = S.N + size_t(l) * S.n_nodes * nd;
         const double* nvec = Nl + size_t(i) * nd;
         const double* e_in = S.SE + ( size_t(l) * A.E + e0 ) * ed;
@@ -1036,8 +1036,8 @@ namespace exaStamp
     // geometry gradients -> forces and per-atom virials (block per atom, a thread per edge)
     struct ForcesFunctor
     {
-      D3View v;
-      D3Atoms A;
+      Dpa3View v;
+      Dpa3Atoms A;
       const double* GG;
       double* f;
       double* virial_atom;   // [n_nodes][9]
@@ -1125,9 +1125,9 @@ namespace exaStamp
 
     // ------------------------------------------------------------------ buffers and driver
 
-    struct D3Buffers
+    struct Dpa3Buffers
     {
-      D3Model model;
+      Dpa3DeviceModel model;
       const DPA3Model* built_for = nullptr;   // model the device copy was built from
       mlip_utils::FlatBonds flat;
       CudaMMVector<int> nsel, na;
@@ -1159,14 +1159,14 @@ namespace exaStamp
     template<class GridT, class LaunchT>
     inline bool dpa3_gpu_compute( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
                                   const DPA3Model& m, const DeepmdModelView& fit, const std::vector<int>& species_type,
-                                  const exanb::GhostCommunicationScheme* scheme, MPI_Comm comm, D3Buffers& B, double store_gb,
+                                  const exanb::GhostCommunicationScheme* scheme, MPI_Comm comm, Dpa3Buffers& B, double store_gb,
                                   double scratch_gb, const LaunchT& pec )
     {
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
       static constexpr double conv_energy = EXASTAMP_CONST_QUANTITY( 1. * eV );
       if( B.built_for != &m ) { B.model.build( m ); B.built_for = &m; }
-      const D3View& v = B.model.v;
+      const Dpa3View& v = B.model.v;
       const int nd = v.nd, ed = v.ed, ad = v.ad, NL = v.NL;
 
       mlip_utils::BondsView bv;
@@ -1194,7 +1194,7 @@ namespace exaStamp
       GeomEdges ge{ B.ej.data(), B.eb.data(), B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(),
                     B.u.data(), B.aw.data(), B.adw.data(), B.cosv.data() };
       pec.block( n_central, GeometryFunctor{ v, bv, B.eoff.data(), B.poff.data(), B.na.data(), ge }, "dpa3_geometry" );
-      const D3Atoms A{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.na.data(), B.ej.data(), B.eb.data(),
+      const Dpa3Atoms A{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.na.data(), B.ej.data(), B.eb.data(),
                        B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(), B.u.data(),
                        B.aw.data(), B.adw.data(), B.cosv.data(), E, P };
 
@@ -1206,7 +1206,7 @@ namespace exaStamp
       pec.flat( nrow, InitNodeFunctor{ v, bv.type, B.N.data() }, "dpa3_init_node" );
       pec.flat( size_t(E) * ed, InitEdgeFunctor{ v, B.r.data(), B.s.data(), B.SE.data() }, "dpa3_init_edge" );
       pec.flat( size_t(P) * ad, InitAngleFunctor{ v, B.cosv.data(), B.SA.data() }, "dpa3_init_angle" );
-      const D3Store S{ B.N.data(), B.G.data(), B.SE.data(), B.SA.data(), n_nodes };
+      const Dpa3LayerStore S{ B.N.data(), B.G.data(), B.SE.data(), B.SA.data(), n_nodes };
 
       auto exchange = [&]( double* buf, bool to_ghost )
       {
@@ -1219,7 +1219,7 @@ namespace exaStamp
       };
 
       // ---- per-atom scratch, by chunks of atoms
-      D3Scratch sc;
+      Dpa3ScratchSizes sc;
       scratch_sizes( v, sc.ke, sc.kp, sc.ka );
       std::vector<int> cuts;
       make_chunks( B.eoff.data(), B.poff.data(), n_central, sc.ke, sc.kp, sc.ka, scratch_gb * 1e9 / 8.0, cuts );
