@@ -40,10 +40,10 @@ jobs:
       with:
         python-version: ${{ env.PYTHON_VERSION }}
 
-    - name: Install dependencies (yaml-cpp, MPI, OpenBLAS, ccache, pybind11, numpy, pytest)
+    - name: Install dependencies (yaml-cpp, MPI, ccache, pybind11, numpy, pytest)
       run: |
         sudo apt-get update
-        sudo apt-get install -y libyaml-cpp-dev mpich libopenblas-dev ccache
+        sudo apt-get install -y libyaml-cpp-dev mpich ccache
         python -m pip install pybind11 numpy pytest
         echo "PYBIND11_DIR=$(python -m pybind11 --cmakedir)" >> $GITHUB_ENV
 

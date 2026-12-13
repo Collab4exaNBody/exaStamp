@@ -32,8 +32,7 @@ namespace exaStamp
   // computes the coefficient-free per-atom 2-body kernel descriptor D_i[k] = sum_j g_k(r_ij), where
   // g_k is the k-th Gaussian RBF from k2b_potential_compute_force (potential.h) with w/Delta
   // stripped out, plus its compact per-atom derivative aggregate -- same central+=/neighbor-=
-  // scatter idiom as POD's PodDescriptorOp (mlips/pod/include/pod_descriptor_op.h), but computed
-  // directly here since k2b has no external descriptor library.
+  // scatter idiom as POD's DescriptorFunctor (mlips/pod/include/exaStamp/mlip_pod/pod_kernels.h).
   //
   // Sign convention: buf.drx/dry/drz point from the central particle to the neighbor. The
   // aggregate is force-signed, -d(g_k)/dx (F = +coeff . aggregate, same as POD and SNAP), with the
