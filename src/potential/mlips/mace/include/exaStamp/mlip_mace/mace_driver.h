@@ -18,7 +18,7 @@ under the License.
 // MACE evaluation on the host (OpenMP): the program of mace_model.h run forward, then backward with hand-written
 // vector-Jacobian products, on flat atoms and the CSR bonds of the central atoms.
 //
-// Graph: n_nodes flat atoms (central atoms and ghosts), the central ones listed by ilist; bond q of central atom i
+// Graph: n_nodes flat atoms (central atoms and ghosts), the central ones listed by central_atoms; bond q of central atom i
 // (offset[i] <= q < offset[i+1]) has sender nbh[q] and r_ij = r_sender - r_i (the edge vector of MACE, from sender to
 // receiver, is -r_ij). Message passing: a node value read at the senders of bonds (conv input, edge_mlp input A) is
 // either computed on every atom, when it depends on the species only, or computed on the central atoms then copied to
@@ -53,8 +53,8 @@ namespace exaStamp
     {
       int n_nodes = 0;
       const int* type = nullptr;        // [n_nodes] model element, -1: not in the model
-      int inum = 0;
-      const int* ilist = nullptr;       // [inum] central atoms
+      int n_central = 0;
+      const int* central_atoms = nullptr;       // [n_central] central atoms
       const int64_t* offset = nullptr;  // [n_nodes+1] bonds of each atom (ghosts have none)
       const int* nbh = nullptr;         // [nbonds] sender
       const double* rij = nullptr;      // [nbonds][3] r_sender - r_receiver
@@ -63,8 +63,8 @@ namespace exaStamp
     struct MaceOutputs
     {
       double* f = nullptr;              // [n_nodes][3]
-      double* eatom = nullptr;          // [n_nodes]
-      double* vatom = nullptr;          // [n_nodes][6] or nullptr
+      double* energy_atom = nullptr;          // [n_nodes]
+      double* virial_atom = nullptr;          // [n_nodes][6] or nullptr
     };
 
     // rows of a node buffer (row values, row stride = row) to the ghosts (to_ghost) or from the ghosts, summed
@@ -86,7 +86,7 @@ namespace exaStamp
       MaceChunkPlan plan;
       std::vector<double> rbuf, gbuf;   // [chunk bonds][radial width] values and gradients
       std::vector<int64_t> qoff;        // [n_nodes+1] central atoms before each node
-      std::vector<int> qmap;            // [inum] central atoms in node order
+      std::vector<int> qmap;            // [n_central] central atoms in node order
       const MaceSpline* spline = nullptr;   // radial tables (radial ops without a table: exact MLP)
       // per op seconds (forward, backward), summed over calls; geometry and forces in the last slot
       std::vector<double> t_fwd, t_bwd;
@@ -458,7 +458,7 @@ namespace exaStamp
 
     static inline void mace_compute( const MaceProgram& P, const MaceGraph& G, const MaceOutputs& out, const MaceExchange& exchange, MaceWork& W, bool want_forces = true )
     {
-      const int N = G.n_nodes, inum = G.inum;
+      const int N = G.n_nodes, n_central = G.n_central;
       const int64_t* offset = G.offset;
       const size_t nbonds = N > 0 ? size_t( offset[N] ) : 0;
       const int nY = P.nY();
@@ -468,7 +468,7 @@ namespace exaStamp
       // bond receivers, sender CSR, atoms of the model
       W.rcv.resize( nbonds );
 #     pragma omp parallel for schedule(static)
-      for(int q=0;q<inum;q++) { const int i = G.ilist[q]; for(int64_t e=offset[i];e<offset[i+1];e++) W.rcv[e] = i; }
+      for(int q=0;q<n_central;q++) { const int i = G.central_atoms[q]; for(int64_t e=offset[i];e<offset[i+1];e++) W.rcv[e] = i; }
       W.soff.assign( size_t(N) + 1, 0 );
       for(size_t e=0;e<nbonds;e++) ++ W.soff[ size_t( G.nbh[e] ) + 1 ];
       for(int i=0;i<N;i++) W.soff[i+1] += W.soff[i];
@@ -507,10 +507,10 @@ namespace exaStamp
             maxb = std::max( maxb, size_t( offset[i1] - offset[i0] ) );
           }
           W.qoff.assign( size_t(N) + 1, 0 );
-          for(int q=0;q<inum;q++) W.qoff[ size_t( G.ilist[q] ) + 1 ] = 1;
+          for(int q=0;q<n_central;q++) W.qoff[ size_t( G.central_atoms[q] ) + 1 ] = 1;
           for(int i=0;i<N;i++) W.qoff[i+1] += W.qoff[i];
-          W.qmap.resize( inum );
-          for(int q=0;q<inum;q++) W.qmap[ W.qoff[ G.ilist[q] ] ] = G.ilist[q];
+          W.qmap.resize( n_central );
+          for(int q=0;q<n_central;q++) W.qmap[ W.qoff[ G.central_atoms[q] ] ] = G.central_atoms[q];
           W.rbuf.resize( maxb * wchunk );
           if( want_forces ) W.gbuf.resize( maxb * wchunk );
         }
@@ -565,7 +565,7 @@ namespace exaStamp
         else
         {
 #         pragma omp parallel for schedule(dynamic, 16)
-          for(int k=0;k<inum;k++) func( G.ilist[k] );
+          for(int k=0;k<n_central;k++) func( G.central_atoms[k] );
         }
       };
 
@@ -864,7 +864,7 @@ namespace exaStamp
               for(int k=0;k<int(op.in.size());k++) { const double v = W.val[op.in[k]][i]; if( k < op.n_scaled ) tot += v; else uns += v; }
               const double ei = op.e0[ type[i] ] + op.scale * tot + op.shift + uns;
               y[i] = ei;
-              out.eatom[i] += ei;
+              out.energy_atom[i] += ei;
             } );
             break;
         }
@@ -881,7 +881,7 @@ namespace exaStamp
           if( !P.values[eop.in[k]].needs_grad ) continue;
           double* g = W.grad[eop.in[k]].data();
           const double s = k < eop.n_scaled ? eop.scale : 1.0;
-          for(int q=0;q<inum;q++) g[ G.ilist[q] ] += s;
+          for(int q=0;q<n_central;q++) g[ G.central_atoms[q] ] += s;
         }
       }
       for(size_t o=P.ops.size();o-->0;)
@@ -1274,7 +1274,7 @@ namespace exaStamp
           vir[5] += 0.5 * ( d[1] * g[2] + d[2] * g[1] );
         }
         for(int c=0;c<3;c++) out.f[ 3 * size_t(i) + c ] += f[c];
-        if( out.vatom ) for(int c=0;c<6;c++) out.vatom[ 6 * size_t(i) + c ] += vir[c];
+        if( out.virial_atom ) for(int c=0;c<6;c++) out.virial_atom[ 6 * size_t(i) + c ] += vir[c];
       } );
 #     pragma omp parallel for schedule(dynamic, 64)
       for(int j=0;j<N;j++)

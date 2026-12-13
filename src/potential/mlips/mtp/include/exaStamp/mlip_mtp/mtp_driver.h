@@ -40,16 +40,16 @@ namespace exaStamp
                                    bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace mtp_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const MtpView tv = make_view( T );
       const size_t per_atom = 2 * size_t( std::max( 1 , T.nmom ) );
       const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-      const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+      const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
       buf.M.resize( per_atom / 2 * chunk );
       buf.G.resize( per_atom / 2 * chunk );
       MtpChunk ch;
-      ch.order = bv.ilist;
+      ch.order = bv.central_atoms;
       ch.M = buf.M.data();
       ch.G = buf.G.data();
 
@@ -59,9 +59,9 @@ namespace exaStamp
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
       auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         ch.c0 = c0;
         if( gpu ) pec.block( nc , BasisFunctor<false>{ tv, bv, ch } , "mtp_basis" );
         else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "mtp_basis" );
@@ -83,21 +83,21 @@ namespace exaStamp
                                        bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace mtp_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const MtpView tv = make_view( T );
       const size_t per_atom = 2 * size_t( std::max( 1 , T.nmom ) );
       const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-      const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+      const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
       buf.M.resize( per_atom / 2 * chunk );
       buf.G.resize( per_atom / 2 * chunk );
       MtpChunk ch;
-      ch.order = bv.ilist;
+      ch.order = bv.central_atoms;
       ch.M = buf.M.data();
       ch.G = buf.G.data();
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         ch.c0 = c0;
         if( gpu ) pec.block( nc , BasisFunctor<false>{ tv, bv, ch } , "mtp_basis" );
         else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "mtp_basis" );

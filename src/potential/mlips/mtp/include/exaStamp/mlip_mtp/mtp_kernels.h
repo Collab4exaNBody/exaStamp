@@ -89,7 +89,7 @@ namespace exaStamp
 
     struct MtpChunk
     {
-      const int* order = nullptr;   // central atoms (flat indices), ilist
+      const int* order = nullptr;   // central atoms (flat indices), central_atoms
       double* M = nullptr;
       double* G = nullptr;
       int c0 = 0;
@@ -286,7 +286,7 @@ namespace exaStamp
             G[tk[1]] += v3 * tk[2] * v0;
             G[tk[0]] += v3 * tk[2] * v1;
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
         }
       };
 
@@ -333,7 +333,7 @@ namespace exaStamp
             vi[3] -= d[0] * fv[1]; vi[4] -= d[0] * fv[2]; vi[5] -= d[1] * fv[2];
           }
           for(int c=0;c<3;c++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + c ] , fi[c] );
-          if( out.vatom != nullptr ) for(int c=0;c<6;c++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + c ] , vi[c] );
+          if( out.virial_atom != nullptr ) for(int c=0;c<6;c++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + c ] , vi[c] );
         }
       };
 

@@ -213,7 +213,7 @@ namespace exaStamp
 
         ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t a ) const
         {
-          const int i = bv.ilist[c0+a], ti = bv.type[i];
+          const int i = bv.central_atoms[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
           const int jnum = int( bv.offset[i+1] - b0 );
           double* s = scratch + ONIKA_CU_VALUE_IF_CUDA( a , size_t( ONIKA_CU_BLOCK_IDX ) ) * nscratch;
@@ -294,7 +294,7 @@ namespace exaStamp
               -- top;
             }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
 
           // pass 2: forces
           for(int c=0;c<t.ncomp;c++) GA[c] = 0.0;
@@ -351,7 +351,7 @@ namespace exaStamp
             vi[3] -= dx * fv[1]; vi[4] -= dx * fv[2]; vi[5] -= dy * fv[2];
           }
           for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 
@@ -412,7 +412,7 @@ namespace exaStamp
         inline void operator () ( size_t a ) const
         {
           constexpr int L = kTaggedLanes;
-          const int i = bv.ilist[a], ti = bv.type[i];
+          const int i = bv.central_atoms[a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
           const int jnum = int( bv.offset[i+1] - b0 );
           const int C = t.ncomp, N = t.nmnode;
@@ -588,7 +588,7 @@ namespace exaStamp
             }
             while( top >= 1 ) { const int u = pvar[top]; GX[u] += ar[top] * pvs[top-1]; ar[top-1] += ar[top] * X[u]; -- top; }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
           lap(2);
           if( nb == 0 ) return;
 
@@ -645,7 +645,7 @@ namespace exaStamp
             }
           }
           for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
           lap(3);
         }
       };
@@ -658,8 +658,8 @@ namespace exaStamp
                                      bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace ye3t_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const Ye3tTaggedView tv = make_tagged_view( T );
       static const bool prof = std::getenv( "YE3T_PROF" ) != nullptr;
       static double tprof = 0.0;
@@ -668,18 +668,18 @@ namespace exaStamp
       {
         const size_t rec = tagged_record( tv );
         const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-        const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(rec) , 2.0e9 ) ) ) );
+        const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(rec) , 2.0e9 ) ) ) );
         buf.scratch.resize( rec * size_t(chunk) );
-        for(int c0=0;c0<inum;c0+=chunk)
+        for(int c0=0;c0<n_central;c0+=chunk)
         {
-          const int nc = std::min( chunk , inum - c0 );
+          const int nc = std::min( chunk , n_central - c0 );
           pec.flat( nc , TaggedFunctor{ tv, bv, out, buf.scratch.data(), rec, c0 } , "ye3t_tagged" );
         }
       }
       else
       {
         size_t jmax = 0;
-        for(int q=0;q<inum;q++) { const int i = bv.ilist[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
+        for(int q=0;q<n_central;q++) { const int i = bv.central_atoms[q]; jmax = std::max( jmax , size_t( bv.offset[i+1] - bv.offset[i] ) ); }
         const size_t rec = ( host_tagged_scratch( tv, jmax ) + kTaggedLanes - 1 ) / kTaggedLanes * kTaggedLanes;
         // the allocator only guarantees the SIMD alignment of the build (32 bytes with AVX2): over-allocate one cache
         // line and align the base to 64 bytes, so that every per-thread slot (rec is a multiple of 8 doubles) starts on a line
@@ -687,7 +687,7 @@ namespace exaStamp
         double* scr = buf.scratch.data();
         scr += ( ( 64 - reinterpret_cast<uintptr_t>( scr ) % 64 ) % 64 ) / sizeof(double);
 #       pragma omp parallel for schedule(dynamic,16)
-        for(int q=0;q<inum;q++) TaggedHostFunctor{ tv, bv, out, scr, rec, jmax, prof }( q );
+        for(int q=0;q<n_central;q++) TaggedHostFunctor{ tv, bv, out, scr, rec, jmax, prof }( q );
       }
       if( prof )
       {

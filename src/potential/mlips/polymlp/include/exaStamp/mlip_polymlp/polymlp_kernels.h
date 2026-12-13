@@ -222,7 +222,7 @@ namespace exaStamp
             double pre = w;
             for(int f=0;f<np;f++) { ch.GD[ch.id(t.pfac[f0+f],a)] += pre * suf[f+1]; pre *= v[f]; }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
 
           // reverse mode along the tree: adjoint of each node of the open path (d(E)/d(path value), Re linear), closed
           // when the walk leaves it: G(channel) += adj * parent value, adj(parent) += adj * channel
@@ -318,7 +318,7 @@ namespace exaStamp
             vi[3] -= dx * fv[1]; vi[4] -= dx * fv[2]; vi[5] -= dy * fv[2];
           }
           for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 
@@ -469,7 +469,7 @@ namespace exaStamp
 #           pragma omp simd
             for(int b=0;b<L;b++) { Wre[q*L+b] += sc * Gre[c*L+b]; Wim[q*L+b] += si * Gim[c*L+b]; }
           }
-          for(int b=0;b<L;b++) one.out.eatom[ ch.order[c0+a0+b] ] += e[b];
+          for(int b=0;b<L;b++) one.out.energy_atom[ ch.order[c0+a0+b] ] += e[b];
         }
       };
 
@@ -641,7 +641,7 @@ namespace exaStamp
             }
           }
           for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 

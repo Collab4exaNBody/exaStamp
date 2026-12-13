@@ -59,8 +59,8 @@ namespace exaStamp
     // CSR bonds of the central atoms, read by the kernels (device addressable when the arrays are)
     struct BondsView
     {
-      int inum = 0;                     // number of central atoms
-      const int* ilist = nullptr;       // [inum] flat index of the central atoms (device gather: ordered by model type)
+      int n_central = 0;                     // number of central atoms
+      const int* central_atoms = nullptr;       // [n_central] flat index of the central atoms (device gather: ordered by model type)
       int n_nodes = 0;                  // number of flat atoms (ghosts included)
       const int* type = nullptr;        // [n_nodes] model type (0 .. ntypes-1), -1: not in the model
       const int64_t* offset = nullptr;  // [n_nodes+1] bonds of atom i: offset[i] .. offset[i+1]
@@ -72,21 +72,21 @@ namespace exaStamp
     struct OutputsView
     {
       double* f = nullptr;              // [n_nodes][3]
-      double* eatom = nullptr;          // [n_nodes]
-      double* vatom = nullptr;          // [n_nodes][6] xx yy zz xy xz yz, or nullptr
+      double* energy_atom = nullptr;          // [n_nodes]
+      double* virial_atom = nullptr;          // [n_nodes][6] xx yy zz xy xz yz, or nullptr
     };
 
     // storage of the flat arrays, kept from step to step
     struct FlatBonds
     {
       onika::memory::CudaMMVector<int> type;
-      onika::memory::CudaMMVector<int> ilist;
+      onika::memory::CudaMMVector<int> central_atoms;
       onika::memory::CudaMMVector<int64_t> offset;
       onika::memory::CudaMMVector<int> nbh;
       onika::memory::CudaMMVector<double> rij;
       onika::memory::CudaMMVector<double> f;
-      onika::memory::CudaMMVector<double> eatom;
-      onika::memory::CudaMMVector<double> vatom;
+      onika::memory::CudaMMVector<double> energy_atom;
+      onika::memory::CudaMMVector<double> virial_atom;
       // device gather only
       onika::memory::CudaMMVector<int> sp_type;     // copy of species_type
       onika::memory::CudaMMVector<int> elem;        // [ntypes] central atoms of each model type, then insertion cursors
@@ -106,7 +106,7 @@ namespace exaStamp
     // model type (-1: not in the model, such atoms are neither centres nor neighbours).
     template<class GridT, class SpeciesVecT>
     static inline void gather_bonds( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                     const SpeciesVecT& species_type, double rcut, bool want_vatom,
+                                     const SpeciesVecT& species_type, double rcut, bool want_virial_atom,
                                      FlatBonds& fb, BondsView& bv, OutputsView& out, int nth )
     {
       using namespace exanb;
@@ -161,14 +161,14 @@ namespace exaStamp
       }
 
       // central atoms, CSR offsets
-      fb.ilist.resize( ncentral );
+      fb.central_atoms.resize( ncentral );
       {
         size_t k = 0;
         for(size_t c=0;c<ncells;c++)
         {
           if( grid.is_ghost_cell(c) ) continue;
           const size_t np = cells[c].size();
-          for(size_t p=0;p<np;p++) if( type[poff[c]+p] >= 0 ) fb.ilist[k++] = int( poff[c] + p );
+          for(size_t p=0;p<np;p++) if( type[poff[c]+p] >= 0 ) fb.central_atoms[k++] = int( poff[c] + p );
         }
       }
       for(size_t i=0;i<n_nodes;i++) offset[i+1] += offset[i];
@@ -205,13 +205,13 @@ namespace exaStamp
       }
 
       fb.f.assign( 3 * n_nodes , 0.0 );
-      fb.eatom.assign( n_nodes , 0.0 );
-      if( want_vatom ) fb.vatom.assign( 6 * n_nodes , 0.0 );
-      else fb.vatom.clear();
+      fb.energy_atom.assign( n_nodes , 0.0 );
+      if( want_virial_atom ) fb.virial_atom.assign( 6 * n_nodes , 0.0 );
+      else fb.virial_atom.clear();
 
       bv = BondsView{};
-      bv.inum = int( ncentral );
-      bv.ilist = fb.ilist.data();
+      bv.n_central = int( ncentral );
+      bv.central_atoms = fb.central_atoms.data();
       bv.n_nodes = int( n_nodes );
       bv.type = type;
       bv.offset = offset;
@@ -219,8 +219,8 @@ namespace exaStamp
       bv.rij = rij;
       out = OutputsView{};
       out.f = fb.f.data();
-      out.eatom = fb.eatom.data();
-      out.vatom = want_vatom ? fb.vatom.data() : nullptr;
+      out.energy_atom = fb.energy_atom.data();
+      out.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
     }
 
     // model outputs (eV, eV/ang) added into the grid fields, ghosts included (folded back by update_*_from_ghost)
@@ -234,8 +234,8 @@ namespace exaStamp
       const size_t* poff = grid.cell_particle_offset_data();
       auto* cells = grid.cells();
       const double* f = fb.f.data();
-      const double* ea = fb.eatom.data();
-      const double* va = fb.vatom.empty() ? nullptr : fb.vatom.data();
+      const double* ea = fb.energy_atom.data();
+      const double* va = fb.virial_atom.empty() ? nullptr : fb.virial_atom.data();
 #     pragma omp parallel for schedule(static) num_threads(nth)
       for(size_t c=0;c<ncells;c++)
       {
@@ -268,7 +268,7 @@ namespace exaStamp
 
     // one thread per cell: model types of its atoms, then, for a non-ghost cell, the bonds of each atom within rcut
     // (same order as the host gather). Count pass (j == nullptr): bond counts into offset[i+1] and central atoms per
-    // model type into elem. Fill pass: bonds from offset[i], central atoms placed in ilist at the cursors elem
+    // model type into elem. Fill pass: bonds from offset[i], central atoms placed in central_atoms at the cursors elem
     // (ordered by type), outputs zeroed (ghosts included).
     template<class CellsT>
     struct GatherCellFunctor
@@ -287,12 +287,12 @@ namespace exaStamp
       int* type = nullptr;
       int64_t* offset = nullptr;
       int* elem = nullptr;
-      int* ilist = nullptr;             // fill pass
+      int* central_atoms = nullptr;             // fill pass
       int* j = nullptr;                 // fill pass
       double* rij = nullptr;            // fill pass
       double* f = nullptr;              // fill pass, zeroed
-      double* eatom = nullptr;
-      double* vatom = nullptr;
+      double* energy_atom = nullptr;
+      double* virial_atom = nullptr;
 
       ONIKA_HOST_DEVICE_FUNC inline int model_type(int s) const { return ( s >= 0 && s < nspecies ) ? sp_type[s] : -1; }
 
@@ -310,8 +310,8 @@ namespace exaStamp
           else
           {
             f[3*i] = 0.0; f[3*i+1] = 0.0; f[3*i+2] = 0.0;
-            eatom[i] = 0.0;
-            if( vatom != nullptr ) for(int k=0;k<6;k++) vatom[6*i+k] = 0.0;
+            energy_atom[i] = 0.0;
+            if( virial_atom != nullptr ) for(int k=0;k<6;k++) virial_atom[6*i+k] = 0.0;
           }
         }
         const IJK loc_a = grid_index_to_ijk( dims, c );
@@ -360,7 +360,7 @@ namespace exaStamp
           }
           if( ta < 0 ) continue;
           if( !fill ) { offset[i+1] = q; ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ); }
-          else ilist[ ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ) ] = int( i );
+          else central_atoms[ ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ) ] = int( i );
         }
       }
     };
@@ -399,10 +399,10 @@ namespace exaStamp
     template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
 
     // device version of gather_bonds. ntypes: number of model types. pec: launcher of the calling operator
-    // (mlip_onika_launch.h). Central atoms are ordered by model type in bv.ilist.
+    // (mlip_onika_launch.h). Central atoms are ordered by model type in bv.central_atoms.
     template<class GridT, class LaunchT>
     static inline void gather_bonds_gpu( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
-                                         const std::vector<int>& species_type, int ntypes, double rcut, bool want_vatom,
+                                         const std::vector<int>& species_type, int ntypes, double rcut, bool want_virial_atom,
                                          FlatBonds& fb, BondsView& bv, OutputsView& out, const LaunchT& pec )
     {
       using namespace exanb;
@@ -418,8 +418,8 @@ namespace exaStamp
       grow( fb.type, n_nodes );
       grow( fb.offset, n_nodes + 1 );
       grow( fb.f, 3 * n_nodes );
-      grow( fb.eatom, n_nodes );
-      if( want_vatom ) grow( fb.vatom, 6 * n_nodes );
+      grow( fb.energy_atom, n_nodes );
+      if( want_virial_atom ) grow( fb.virial_atom, 6 * n_nodes );
       fb.elem.assign( std::max( ntypes , 1 ) , 0 );
       const size_t nblk = ( n_nodes + kScanBlock - 1 ) / kScanBlock;
       grow( fb.part, std::max( nblk , size_t(1) ) );
@@ -453,22 +453,22 @@ namespace exaStamp
         for(size_t b=0;b<nblk;b++) { const int64_t s = fb.part[b]; fb.part[b] = nbonds; nbonds += s; }
         pec.flat( nblk , ScanOffsetFunctor{ fb.offset.data(), fb.part.data(), n_nodes } , "mlip_gather_scan" );
       }
-      grow( fb.ilist, std::max( ncentral , 1 ) );
+      grow( fb.central_atoms, std::max( ncentral , 1 ) );
       grow( fb.nbh, std::max( nbonds , int64_t(1) ) );
       grow( fb.rij, 3 * std::max( nbonds , int64_t(1) ) );
 
       // pass 2: bonds, central atoms ordered by type, outputs zeroed
-      gf.ilist = fb.ilist.data();
+      gf.central_atoms = fb.central_atoms.data();
       gf.j = fb.nbh.data();
       gf.rij = fb.rij.data();
       gf.f = fb.f.data();
-      gf.eatom = fb.eatom.data();
-      gf.vatom = want_vatom ? fb.vatom.data() : nullptr;
+      gf.energy_atom = fb.energy_atom.data();
+      gf.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
       pec.flat( ncells , gf , "mlip_gather_fill" );
 
       bv = BondsView{};
-      bv.inum = ncentral;
-      bv.ilist = fb.ilist.data();
+      bv.n_central = ncentral;
+      bv.central_atoms = fb.central_atoms.data();
       bv.n_nodes = int( n_nodes );
       bv.type = fb.type.data();
       bv.offset = fb.offset.data();
@@ -476,8 +476,8 @@ namespace exaStamp
       bv.rij = fb.rij.data();
       out = OutputsView{};
       out.f = fb.f.data();
-      out.eatom = fb.eatom.data();
-      out.vatom = want_vatom ? fb.vatom.data() : nullptr;
+      out.energy_atom = fb.energy_atom.data();
+      out.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
     }
 
     // one thread per cell: model outputs (eV, eV/ang) added into the grid fields, ghosts included
@@ -487,8 +487,8 @@ namespace exaStamp
       CellsT* cells = nullptr;
       const size_t* poff = nullptr;
       const double* f = nullptr;
-      const double* eatom = nullptr;
-      const double* vatom = nullptr;
+      const double* energy_atom = nullptr;
+      const double* virial_atom = nullptr;
       double conv = 1.0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t c ) const
       {
@@ -504,12 +504,12 @@ namespace exaStamp
           fx[p] += f[3*i] * conv;
           fy[p] += f[3*i+1] * conv;
           fz[p] += f[3*i+2] * conv;
-          ep[p] += eatom[i] * conv;
+          ep[p] += energy_atom[i] * conv;
           if constexpr ( HasVirial )
           {
-            if( vatom != nullptr )
+            if( virial_atom != nullptr )
             {
-              const double* v = vatom + 6*i;    // xx yy zz xy xz yz
+              const double* v = virial_atom + 6*i;    // xx yy zz xy xz yz
               cells[c][field::virial][p] += Mat3d{ v[0], v[3], v[4], v[3], v[1], v[5], v[4], v[5], v[2] } * conv;
             }
           }
@@ -519,7 +519,7 @@ namespace exaStamp
 
     // device version of scatter_outputs
     template<class GridT, class LaunchT>
-    static inline void scatter_outputs_gpu( GridT& grid, const FlatBonds& fb, bool want_vatom, const LaunchT& pec )
+    static inline void scatter_outputs_gpu( GridT& grid, const FlatBonds& fb, bool want_virial_atom, const LaunchT& pec )
     {
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
@@ -527,8 +527,8 @@ namespace exaStamp
       sf.cells = grid.cells();
       sf.poff = grid.cell_particle_offset_data();
       sf.f = fb.f.data();
-      sf.eatom = fb.eatom.data();
-      sf.vatom = want_vatom ? fb.vatom.data() : nullptr;
+      sf.energy_atom = fb.energy_atom.data();
+      sf.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
       sf.conv = EXASTAMP_CONST_QUANTITY( 1. * eV );
       pec.flat( grid.number_of_cells() , sf , "mlip_scatter" );
     }

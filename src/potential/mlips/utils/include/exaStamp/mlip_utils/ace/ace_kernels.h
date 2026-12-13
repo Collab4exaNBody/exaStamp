@@ -316,7 +316,7 @@ namespace exaStamp
             if( tr == 0 ) { ch.Wre[ch.ia(q,a)] += Gr; ch.Wim[ch.ia(q,a)] -= Gi; }
             else { ch.Wre[ch.ia(q,a)] += tr * Gr; ch.Wim[ch.ia(q,a)] += tr * Gi; }
           }
-          out.eatom[i] += t.e0[mu] + e;
+          out.energy_atom[i] += t.e0[mu] + e;
           if( P == 1 && rho[0] >= t.rho_lim[mu] ) ONIKA_CU_ATOMIC_ADD( ch.flags[0] , 1 );
         }
       };
@@ -440,7 +440,7 @@ namespace exaStamp
           for(int b=0;b<L;b++)
           {
             const int i = ch.order[c0+a0+b];
-            one.out.eatom[i] += t.e0[mu] + e[b];
+            one.out.energy_atom[i] += t.e0[mu] + e[b];
             if( P == 1 && rho[0][b] >= t.rho_lim[mu] ) ::onika::inplace_atomic_add( ch.flags[0] , 1 );
           }
         }
@@ -504,7 +504,7 @@ namespace exaStamp
             vi[3] -= dx * fv[1]; vi[4] -= dx * fv[2]; vi[5] -= dy * fv[2];
           }
           for(int k=0;k<3;k++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 
@@ -725,7 +725,7 @@ namespace exaStamp
             }
           }
           for(int k=0;k<3;k++) ::onika::inplace_atomic_add( out.f[ 3 * size_t(i) + k ] , fi[k] );
-          if( out.vatom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.vatom[ 6 * size_t(i) + k ] , vi[k] );
+          if( out.virial_atom != nullptr ) for(int k=0;k<6;k++) ::onika::inplace_atomic_add( out.virial_atom[ 6 * size_t(i) + k ] , vi[k] );
         }
       };
 

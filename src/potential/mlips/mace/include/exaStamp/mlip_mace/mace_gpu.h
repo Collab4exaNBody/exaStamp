@@ -438,9 +438,9 @@ namespace exaStamp
     // graph of one call (device addressable)
     struct DGraph
     {
-      int n_nodes = 0, inum = 0;
+      int n_nodes = 0, n_central = 0;
       const int* type = nullptr;
-      const int* ilist = nullptr;
+      const int* central_atoms = nullptr;
       const int64_t* offset = nullptr;
       const int* nbh = nullptr;
       const double* rij = nullptr;
@@ -470,15 +470,15 @@ namespace exaStamp
     // receivers of the bonds, sender counts
     struct RecvF
     {
-      const int* ilist; const int64_t* offset; const int* nbh; int* rcv; int* scnt;
+      const int* central_atoms; const int64_t* offset; const int* nbh; int* rcv; int* scnt;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const int i = ilist[q];
+        const int i = central_atoms[q];
         for(int64_t e=offset[i];e<offset[i+1];e++) { rcv[e] = i; ONIKA_CU_ATOMIC_ADD( scnt[ nbh[e] ], 1 ); }
       }
     };
-    struct QMarkF { const int* ilist; int* qcnt; ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { qcnt[ ilist[q] ] = 1; } };
-    struct QFillF { const int* ilist; const int64_t* qoff; int* qmap; ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { const int i = ilist[q]; qmap[ qoff[i] ] = i; } };   // central nodes in node order
+    struct QMarkF { const int* central_atoms; int* qcnt; ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { qcnt[ central_atoms[q] ] = 1; } };
+    struct QFillF { const int* central_atoms; const int64_t* qoff; int* qmap; ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { const int i = central_atoms[q]; qmap[ qoff[i] ] = i; } };   // central nodes in node order
     struct CountToOffF { const int* scnt; int64_t* soff; ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t j ) const { soff[j+1] = scnt[j]; if( j == 0 ) soff[0] = 0; } };
     struct FillSendF
     {
@@ -504,7 +504,7 @@ namespace exaStamp
     // ------------------------------------------------------------------ forward kernels
 
     // rows of a node op: every model atom (local value: flat index, atoms outside the model skipped) or the central atoms
-    ONIKA_HOST_DEVICE_FUNC inline int row_of(const DGraph& g, bool local, size_t q) { return local ? ( g.type[q] >= 0 ? int(q) : -1 ) : g.ilist[q]; }
+    ONIKA_HOST_DEVICE_FUNC inline int row_of(const DGraph& g, bool local, size_t q) { return local ? ( g.type[q] >= 0 ? int(q) : -1 ) : g.central_atoms[q]; }
 
     struct EmbedF
     {
@@ -826,7 +826,7 @@ namespace exaStamp
       DView v; DOp op; DGraph g; const double* r; double* y; const double* gy; double* gr;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const int i = g.ilist[q];
+        const int i = g.central_atoms[q];
         double sum = 0.0, dv;
         for(int64_t e=g.offset[i];e<g.offset[i+1];e++)
         {
@@ -838,10 +838,10 @@ namespace exaStamp
     };
 
     // conv at a receiver: threads over the channels of each instruction
-    // receiver kernels over a range of a node-ordered receiver map (all receivers in ilist order when qmap is null); edge
+    // receiver kernels over a range of a node-ordered receiver map (all receivers in central_atoms order when qmap is null); edge
     // rows of the radial values are e - rb (bond chunks)
 #   define MG_RANGE_FIELDS const int* qmap = nullptr; size_t q0 = 0; size_t rb = 0;
-#   define MG_RECEIVER ( qmap ? qmap[ q0 + q ] : g.ilist[q] )
+#   define MG_RECEIVER ( qmap ? qmap[ q0 + q ] : g.central_atoms[q] )
 
     struct ConvF
     {
@@ -915,7 +915,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         MG_TID;
-        const int i = gy ? g.ilist[q] : row_of( g, op.local, q ); if( i < 0 ) return;
+        const int i = gy ? g.central_atoms[q] : row_of( g, op.local, q ); if( i < 0 ) return;
         const double* xi = x + size_t(i) * op.win;
         const int ns = op.n_scalars;
         if( !gy )
@@ -963,7 +963,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         MG_TID;
-        const int i = gy ? g.ilist[q] : row_of( g, op.local, q ); if( i < 0 ) return;
+        const int i = gy ? g.central_atoms[q] : row_of( g, op.local, q ); if( i < 0 ) return;
         const int C = op.C;
         const int el = op.agnostic ? 0 : g.type[i];
         const double* xi = x + size_t(i) * op.win;
@@ -1011,15 +1011,15 @@ namespace exaStamp
 
     struct EnergyF
     {
-      DView v; DOp op; DGraph g; const double* const* xin; double* y; double* eatom;
+      DView v; DOp op; DGraph g; const double* const* xin; double* y; double* energy_atom;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const int i = g.ilist[q];
+        const int i = g.central_atoms[q];
         double tot = 0.0, uns = 0.0;
         for(int k=0;k<op.nin;k++) { const double val = xin[k][i]; if( k < op.n_scaled ) tot += val; else uns += val; }
         const double ei = v.D[ op.e0 + g.type[i] ] + op.scale * tot + op.shift + uns;
         y[i] = ei;
-        eatom[i] += ei;
+        energy_atom[i] += ei;
       }
     };
 
@@ -1028,7 +1028,7 @@ namespace exaStamp
     struct SeedF
     {
       DGraph g; double* gx; double s;
-      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { gx[ g.ilist[q] ] += s; }
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const { gx[ g.central_atoms[q] ] += s; }
     };
 
     struct LinearBF
@@ -1037,7 +1037,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         MG_TID;
-        const int i = g.ilist[q];
+        const int i = g.central_atoms[q];
         const int e = op.elem ? g.type[i] : 0;
         const double* gi = gy + size_t(i) * op.wout;
         double* gxi = gx + size_t(i) * op.win;
@@ -1154,7 +1154,7 @@ namespace exaStamp
       {
         MG_TID;
         ONIKA_CU_BLOCK_SHARED double red[kBs];
-        const int i = g.ilist[q];
+        const int i = g.central_atoms[q];
         const double d = op.a * rho[i] + op.b;
         double part = 0.0;
         for(int k=tid;k<op.wout;k+=Bs)
@@ -1175,7 +1175,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t xx ) const
       {
         const size_t q = xx / op.wout; const int k = int( xx % op.wout );
-        const size_t a = size_t( g.ilist[q] ) * op.wout + k;
+        const size_t a = size_t( g.central_atoms[q] ) * op.wout + k;
         const double gg = gy[a];
         if( op.kind == MACE_ADD ) { if( gx ) gx[a] += gg; if( gx2 ) gx2[a] += gg; }
         else if( op.kind == MACE_ACT ) gx[a] += gg * op.cst * d_dact( op.fn, x[a] );
@@ -1202,10 +1202,10 @@ namespace exaStamp
 
     struct ForceRecvF
     {
-      DGraph g; const double* gv; double* f; double* vatom;
+      DGraph g; const double* gv; double* f; double* virial_atom;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
-        const int i = g.ilist[q];
+        const int i = g.central_atoms[q];
         double ff[3] = { 0, 0, 0 }, vir[6] = { 0, 0, 0, 0, 0, 0 };
         for(int64_t e=g.offset[i];e<g.offset[i+1];e++)
         {
@@ -1218,7 +1218,7 @@ namespace exaStamp
           vir[5] += 0.5 * ( d[1] * gg[2] + d[2] * gg[1] );
         }
         for(int c=0;c<3;c++) f[ 3 * size_t(i) + c ] += ff[c];
-        if( vatom ) for(int c=0;c<6;c++) vatom[ 6 * size_t(i) + c ] += vir[c];
+        if( virial_atom ) for(int c=0;c<6;c++) virial_atom[ 6 * size_t(i) + c ] += vir[c];
       }
     };
 
@@ -1267,7 +1267,7 @@ namespace exaStamp
     {
       if( B.built_for != &P ) { B.model.build( P ); B.built_for = &P; }
       const DView& v = B.model.v;
-      const int N = bv.n_nodes, inum = bv.inum;
+      const int N = bv.n_nodes, n_central = bv.n_central;
       const size_t nbonds = N > 0 ? size_t( bv.offset[N] ) : 0;
 
       // receivers, sender CSR (bonds of each sender in ascending order)
@@ -1275,7 +1275,7 @@ namespace exaStamp
       grow( B.soff, size_t(N) + 1 ); grow( B.sbond, std::max( nbonds, size_t(1) ) );
       L.flat( size_t(N), ZeroIF{ B.scnt.data() }, "mace_zero" );
       L.flat( size_t(N), ZeroIF{ B.cur.data() }, "mace_zero" );
-      L.flat( size_t(inum), RecvF{ bv.ilist, bv.offset, bv.j, B.rcv.data(), B.scnt.data() }, "mace_recv" );
+      L.flat( size_t(n_central), RecvF{ bv.central_atoms, bv.offset, bv.j, B.rcv.data(), B.scnt.data() }, "mace_recv" );
       auto scan = [&](const int* cnt, int64_t* off)   // off[0..N] = exclusive prefix sums of cnt
       {
         L.flat( size_t(N), CountToOffF{ cnt, off }, "mace_scan" );
@@ -1292,7 +1292,7 @@ namespace exaStamp
       L.flat( size_t(N), SortSendF{ B.soff.data(), B.sbond.data() }, "mace_send_sort" );
 
       DGraph g;
-      g.n_nodes = N; g.inum = inum; g.type = bv.type; g.ilist = bv.ilist; g.offset = bv.offset; g.nbh = bv.j; g.rij = bv.rij;
+      g.n_nodes = N; g.n_central = n_central; g.type = bv.type; g.central_atoms = bv.central_atoms; g.offset = bv.offset; g.nbh = bv.j; g.rij = bv.rij;
       g.rcv = B.rcv.data(); g.soff = B.soff.data(); g.sbond = B.sbond.data();
 
       // bond chunks: when the radial values exceed edge_memory_gb, each consumer recomputes them by node ranges whose
@@ -1317,11 +1317,11 @@ namespace exaStamp
             if( i1 <= i0 ) i1 = i0 + 1;
             cnode.push_back( i1 );
           }
-          grow( B.qcnt, size_t(N) + 1 ); grow( B.qoff, size_t(N) + 1 ); grow( B.qmap, std::max( size_t(inum), size_t(1) ) );
+          grow( B.qcnt, size_t(N) + 1 ); grow( B.qoff, size_t(N) + 1 ); grow( B.qmap, std::max( size_t(n_central), size_t(1) ) );
           L.flat( size_t(N), ZeroIF{ B.qcnt.data() }, "mace_zero" );
-          L.flat( size_t(inum), QMarkF{ bv.ilist, B.qcnt.data() }, "mace_qmap" );
+          L.flat( size_t(n_central), QMarkF{ bv.central_atoms, B.qcnt.data() }, "mace_qmap" );
           scan( B.qcnt.data(), B.qoff.data() );
-          L.flat( size_t(inum), QFillF{ bv.ilist, B.qoff.data(), B.qmap.data() }, "mace_qmap" );
+          L.flat( size_t(n_central), QFillF{ bv.central_atoms, B.qoff.data(), B.qmap.data() }, "mace_qmap" );
           size_t maxb = 0;
           for(size_t c=0;c+1<cnode.size();c++) maxb = std::max( maxb, size_t( bv.offset[cnode[c+1]] - bv.offset[cnode[c]] ) );
           grow( B.rbuf, std::max( maxb, size_t(1) ) * wchunk );
@@ -1403,7 +1403,7 @@ namespace exaStamp
           f( rop, gs, ngs, eb, ee, q0, nq );
         }
       };
-      auto nrows = [&](const DOp& op) { return op.local ? size_t(N) : size_t(inum); };
+      auto nrows = [&](const DOp& op) { return op.local ? size_t(N) : size_t(n_central); };
 
       // ---------------- forward
       for(size_t o=0;o<P.ops.size();o++)
@@ -1417,18 +1417,18 @@ namespace exaStamp
           case MACE_EMBED: L.flat( nrows(op) * op.wout, EmbedF{ v, op, g, y }, "mace_embed" ); break;
           case MACE_LINEAR: case MACE_ELEM_LINEAR: L.block( nrows(op), LinearF{ v, op, g, x, y }, "mace_linear" ); break;
           case MACE_RADIAL: if( !chunked[op.out] ) radial( op, y, nullptr, nullptr ); break;
-          case MACE_ZBL: L.flat( size_t(inum), ZblF{ v, op, g, val(kMaceR), y, nullptr, nullptr }, "mace_zbl" ); break;
+          case MACE_ZBL: L.flat( size_t(n_central), ZblF{ v, op, g, val(kMaceR), y, nullptr, nullptr }, "mace_zbl" ); break;
           case MACE_CONV:
             if( chunked[op.in[2]] )
               by_chunk( o, op.in[2], true, [&](const DOp&, const int*, int, size_t eb, size_t, size_t q0, size_t nq)
               { if( nq > 0 ) L.block( nq, ConvF{ v, op, g, x, val(kMaceY), B.rbuf.data(), P.values[op.in[2]].width, y, B.qmap.data(), q0, eb }, "mace_conv" ); } );
-            else L.block( size_t(inum), ConvF{ v, op, g, x, val(kMaceY), val(op.in[2]), P.values[op.in[2]].width, y }, "mace_conv" );
+            else L.block( size_t(n_central), ConvF{ v, op, g, x, val(kMaceY), val(op.in[2]), P.values[op.in[2]].width, y }, "mace_conv" );
             break;
           case MACE_EDGE_SUM:
             if( chunked[op.in[0]] )
               by_chunk( o, op.in[0], true, [&](const DOp&, const int*, int, size_t eb, size_t, size_t q0, size_t nq)
               { if( nq > 0 ) L.flat( nq, EdgeSumF{ op, g, B.rbuf.data(), y, nullptr, nullptr, B.qmap.data(), q0, eb }, "mace_edge_sum" ); } );
-            else L.flat( size_t(inum), EdgeSumF{ op, g, x, y, nullptr, nullptr }, "mace_edge_sum" );
+            else L.flat( size_t(n_central), EdgeSumF{ op, g, x, y, nullptr, nullptr }, "mace_edge_sum" );
             break;
           case MACE_NODE_DIV: case MACE_ADD: L.flat( nrows(op) * op.wout, EltF{ op, g, x, val(op.in[1]), y }, "mace_elt" ); break;
           case MACE_ACT: L.flat( nrows(op) * op.wout, EltF{ op, g, x, nullptr, y }, "mace_elt" ); break;
@@ -1438,7 +1438,7 @@ namespace exaStamp
           {
             grow( B.ein, size_t( std::max( op.nin, 1 ) ) );
             for(int k=0;k<op.nin;k++) B.ein[k] = val( op.in[k] );
-            L.flat( size_t(inum), EnergyF{ v, op, g, B.ein.data(), y, out.eatom }, "mace_energy" );
+            L.flat( size_t(n_central), EnergyF{ v, op, g, B.ein.data(), y, out.energy_atom }, "mace_energy" );
           } break;
           default: break;
         }
@@ -1456,7 +1456,7 @@ namespace exaStamp
       {
         const DOp& eop = B.model.ops[ P.energy_op ];
         for(int k=0;k<eop.nin;k++)
-          if( P.values[eop.in[k]].needs_grad ) L.flat( size_t(inum), SeedF{ g, grad( eop.in[k] ), k < eop.n_scaled ? eop.scale : 1.0 }, "mace_seed" );
+          if( P.values[eop.in[k]].needs_grad ) L.flat( size_t(n_central), SeedF{ g, grad( eop.in[k] ), k < eop.n_scaled ? eop.scale : 1.0 }, "mace_seed" );
       }
       for(size_t o=P.ops.size();o-->0;)
       {
@@ -1470,9 +1470,9 @@ namespace exaStamp
         const double* x = op.nin > 0 ? val( op.in[0] ) : nullptr;
         switch( op.kind )
         {
-          case MACE_LINEAR: case MACE_ELEM_LINEAR: if( gx ) L.block( size_t(inum), LinearBF{ v, op, g, gy, gx }, "mace_linear_b" ); break;
+          case MACE_LINEAR: case MACE_ELEM_LINEAR: if( gx ) L.block( size_t(n_central), LinearBF{ v, op, g, gy, gx }, "mace_linear_b" ); break;
           case MACE_RADIAL: if( !chunked[op.out] ) radial( op, val( op.out ), gy, grad(kMaceR) ); break;
-          case MACE_ZBL: L.flat( size_t(inum), ZblF{ v, op, g, val(kMaceR), nullptr, gy, grad(kMaceR) }, "mace_zbl_b" ); break;
+          case MACE_ZBL: L.flat( size_t(n_central), ZblF{ v, op, g, val(kMaceR), nullptr, gy, grad(kMaceR) }, "mace_zbl_b" ); break;
           case MACE_CONV:
           {
             const int ir = op.in[2], wr = P.values[ir].width;
@@ -1492,7 +1492,7 @@ namespace exaStamp
             }
             // sender gradients first: they read the radial values that an in-place gradient overwrites
             if( gx ) L.block( size_t(N), ConvSendBF{ v, op, g, val(kMaceY), val(ir), wr, gy, gx }, "mace_conv_send_b" );
-            L.block( size_t(inum), ConvEdgeBF{ v, op, g, x, val(kMaceY), val(ir), wr, gy, grad(kMaceY), grad(ir), B.model.grad_in_place[ir] != 0 }, "mace_conv_edge_b" );
+            L.block( size_t(n_central), ConvEdgeBF{ v, op, g, x, val(kMaceY), val(ir), wr, gy, grad(kMaceY), grad(ir), B.model.grad_in_place[ir] != 0 }, "mace_conv_edge_b" );
           } break;
           case MACE_EDGE_SUM:
             if( chunked[op.in[0]] )
@@ -1508,13 +1508,13 @@ namespace exaStamp
                 if( ngs > 0 ) radial_range( rop, rbuf, rbuf, grad(kMaceR), eb, ee, eb, gs, ngs );
               } );
             }
-            else if( gx ) L.flat( size_t(inum), EdgeSumF{ op, g, nullptr, nullptr, gy, gx }, "mace_edge_sum_b" );
+            else if( gx ) L.flat( size_t(n_central), EdgeSumF{ op, g, nullptr, nullptr, gy, gx }, "mace_edge_sum_b" );
             break;
-          case MACE_NODE_DIV: L.block( size_t(inum), NodeDivBF{ op, g, x, val(op.in[1]), gy, gx, grad(op.in[1]) }, "mace_node_div_b" ); break;
-          case MACE_ADD: L.flat( size_t(inum) * op.wout, EltBF{ op, g, x, gy, gx, grad(op.in[1]) }, "mace_elt_b" ); break;
-          case MACE_ACT: if( gx ) L.flat( size_t(inum) * op.wout, EltBF{ op, g, x, gy, gx, nullptr }, "mace_elt_b" ); break;
-          case MACE_GATE: if( gx ) L.block( size_t(inum), GateF{ v, op, g, x, nullptr, gy, gx }, "mace_gate_b" ); break;
-          case MACE_SYMCON: if( gx ) L.block( size_t(inum), SymconF{ v, op, g, x, nullptr, gy, gx }, "mace_symcon_b" ); break;
+          case MACE_NODE_DIV: L.block( size_t(n_central), NodeDivBF{ op, g, x, val(op.in[1]), gy, gx, grad(op.in[1]) }, "mace_node_div_b" ); break;
+          case MACE_ADD: L.flat( size_t(n_central) * op.wout, EltBF{ op, g, x, gy, gx, grad(op.in[1]) }, "mace_elt_b" ); break;
+          case MACE_ACT: if( gx ) L.flat( size_t(n_central) * op.wout, EltBF{ op, g, x, gy, gx, nullptr }, "mace_elt_b" ); break;
+          case MACE_GATE: if( gx ) L.block( size_t(n_central), GateF{ v, op, g, x, nullptr, gy, gx }, "mace_gate_b" ); break;
+          case MACE_SYMCON: if( gx ) L.block( size_t(n_central), SymconF{ v, op, g, x, nullptr, gy, gx }, "mace_symcon_b" ); break;
           default: break;
         }
       }
@@ -1522,7 +1522,7 @@ namespace exaStamp
       // ---------------- forces and virials
       grow( B.gvec, 3 * std::max( nbonds, size_t(1) ) );
       L.flat( nbonds, GvecF{ v, bv.rij, grad(kMaceY), grad(kMaceR), B.gvec.data() }, "mace_gvec" );
-      L.flat( size_t(inum), ForceRecvF{ g, B.gvec.data(), out.f, out.vatom }, "mace_force_recv" );
+      L.flat( size_t(n_central), ForceRecvF{ g, B.gvec.data(), out.f, out.virial_atom }, "mace_force_recv" );
       L.flat( size_t(N), ForceSendF{ g, B.gvec.data(), out.f }, "mace_force_send" );
     }
 

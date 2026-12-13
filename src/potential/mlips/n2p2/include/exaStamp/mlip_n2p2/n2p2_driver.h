@@ -40,16 +40,16 @@ namespace exaStamp
                                     bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace n2p2_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const N2p2View tv = make_view( T );
       const size_t per_atom = size_t( T.nsf_max ) + 2 * size_t( T.nhid_max );
       const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-      const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+      const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
       buf.G.resize( size_t( T.nsf_max ) * chunk );
       buf.H.resize( 2 * size_t( T.nhid_max ) * chunk );
       N2p2Chunk ch;
-      ch.order = bv.ilist;
+      ch.order = bv.central_atoms;
       ch.G = buf.G.data();
       ch.H = buf.H.data();
 
@@ -59,9 +59,9 @@ namespace exaStamp
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
       auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         ch.c0 = c0;
         if( gpu ) pec.block( nc , SymFuncFunctor<false>{ tv, bv, ch } , "n2p2_symfunc" );
         else pec.flat( nc , SymFuncFunctor<true>{ tv, bv, ch } , "n2p2_symfunc" );

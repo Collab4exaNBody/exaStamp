@@ -451,7 +451,7 @@ namespace exaStamp
         }
       }
 
-      // scaling, network forward and backward pass: energy into out.eatom (eV) and G overwritten with dE/dG (eV per
+      // scaling, network forward and backward pass: energy into out.energy_atom (eV) and G overwritten with dE/dG (eV per
       // unit of G). A thread per central atom.
       struct NetworkFunctor
       {
@@ -489,7 +489,7 @@ namespace exaStamp
             off += no;
           }
           const double e_nn = H[prev_off];
-          out.eatom[i] += t.e0[ti] + t.e_scale * e_nn;
+          out.energy_atom[i] += t.e0[ti] + t.e_scale * e_nn;
           // backward: delta of the output layer, then down; H derivative slots become deltas
           double* D = H + t.nhid_max;
           D[prev_off] *= t.e_scale;
@@ -654,7 +654,7 @@ namespace exaStamp
             vi[3] -= d[0] * fv[1]; vi[4] -= d[0] * fv[2]; vi[5] -= d[1] * fv[2];
           }
           for(int q=0;q<3;q++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + q ] , fi[q] );
-          if( out.vatom != nullptr ) for(int q=0;q<6;q++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + q ] , vi[q] );
+          if( out.virial_atom != nullptr ) for(int q=0;q<6;q++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + q ] , vi[q] );
         }
       };
     }

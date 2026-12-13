@@ -35,11 +35,11 @@ namespace exaStamp
   struct DPA3Buffers
   {
     mlip_utils::FlatBonds flat;                     // model types, central atoms, CSR bonds (shared gather of mlips/utils)
-    std::vector<double> gb, f, eatom, vatom;
+    std::vector<double> gb, f, energy_atom, virial_atom;
     std::vector< std::vector<double> > N, G;        // node features / gradients per layer [n_nodes][n_dim]
     std::vector<unsigned char> locks;
     // store mode: edge / angle inputs of every layer and the gradient of the current one, per central atom
-    std::vector<int64_t> eoff, aoff;                // [inum + 1], in values (edges x e_dim, angle pairs x a_dim)
+    std::vector<int64_t> eoff, aoff;                // [n_central + 1], in values (edges x e_dim, angle pairs x a_dim)
     std::vector< std::vector<double> > SE, SA;      // [layer][..]
     std::vector<double> dSE, dSA;
     bool stored = false;
@@ -74,9 +74,9 @@ namespace exaStamp
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds( grid, chunk_neighbors, domain, mlip_utils::SpeciesMapView{ fit.species_type, fit.nspecies }, m.rc, false, B.flat, bv, out, omp_get_max_threads() );
     }
-    const size_t ncentral = B.flat.ilist.size();
+    const size_t ncentral = B.flat.central_atoms.size();
     const size_t nbonds = B.flat.offset[n_nodes];
-    const int inum = ncentral;
+    const int n_central = ncentral;
 
     // ---- node features of every layer, gradients
     B.N.resize( NL + 1 );
@@ -101,29 +101,29 @@ namespace exaStamp
     B.stored = false;
     if( store_gb > 0.0 )
     {
-      std::vector<int> cn( inum ), ca( inum );
+      std::vector<int> cn( n_central ), ca( n_central );
 #     pragma omp parallel
       {
         static thread_local DPA3AtomScratch S;
 #       pragma omp for schedule(dynamic, 16)
-        for(int q = 0; q < inum; q++) { dpa3_geometry( m, B.flat.ilist[q], B.flat.type[B.flat.ilist[q]], offset, nbh, rij, S ); cn[q] = S.g.n; ca[q] = S.g.na; }
+        for(int q = 0; q < n_central; q++) { dpa3_geometry( m, B.flat.central_atoms[q], B.flat.type[B.flat.central_atoms[q]], offset, nbh, rij, S ); cn[q] = S.g.n; ca[q] = S.g.na; }
       }
-      B.eoff.assign( inum + 1, 0 ); B.aoff.assign( inum + 1, 0 );
-      for(int q = 0; q < inum; q++) { B.eoff[q+1] = B.eoff[q] + int64_t(cn[q]) * m.e_dim; B.aoff[q+1] = B.aoff[q] + int64_t(ca[q]) * ca[q] * m.a_dim; }
-      const double bytes = 8.0 * double( B.eoff[inum] + B.aoff[inum] ) * ( NL + 1 );
+      B.eoff.assign( n_central + 1, 0 ); B.aoff.assign( n_central + 1, 0 );
+      for(int q = 0; q < n_central; q++) { B.eoff[q+1] = B.eoff[q] + int64_t(cn[q]) * m.e_dim; B.aoff[q+1] = B.aoff[q] + int64_t(ca[q]) * ca[q] * m.a_dim; }
+      const double bytes = 8.0 * double( B.eoff[n_central] + B.aoff[n_central] ) * ( NL + 1 );
       if( bytes <= store_gb * 1e9 )
       {
         B.stored = true;
         B.SE.resize( NL ); B.SA.resize( NL );
-        for(int l = 0; l < NL; l++) { B.SE[l].resize( B.eoff[inum] ); B.SA[l].resize( B.aoff[inum] ); }
-        B.dSE.assign( B.eoff[inum], 0.0 ); B.dSA.assign( B.aoff[inum], 0.0 );
+        for(int l = 0; l < NL; l++) { B.SE[l].resize( B.eoff[n_central] ); B.SA[l].resize( B.aoff[n_central] ); }
+        B.dSE.assign( B.eoff[n_central], 0.0 ); B.dSA.assign( B.aoff[n_central], 0.0 );
       }
     }
     const bool stored = B.stored;
-    // inputs of layer l of atom q (index in ilist) from the store, or recomputed (chain of layers 0 .. l-1)
+    // inputs of layer l of atom q (index in central_atoms) from the store, or recomputed (chain of layers 0 .. l-1)
     auto layer_inputs = [&](int q, int l, DPA3AtomScratch& S, int recompute_mode = 0)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       if( int(S.L.size()) < NL + 1 ) S.L.resize( NL + 1 );
       DPA3Timer T;
       dpa3_geometry( m, i, B.flat.type[i], offset, nbh, rij, S );
@@ -149,9 +149,9 @@ namespace exaStamp
       {
         static thread_local DPA3AtomScratch S;
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
+          const int i = B.flat.central_atoms[q];
           layer_inputs( q, l, S );
           dpa3_layer_forward( m, l, B.N[l].data(), S );
           for(int c = 0; c < nd; c++) B.N[l+1][size_t(i)*nd + c] = S.L[l+1].n[c];
@@ -166,7 +166,7 @@ namespace exaStamp
     }
 
     // ---- fitting network: energies, dE/dn of the last layer
-    B.eatom.assign( n_nodes, 0.0 );
+    B.energy_atom.assign( n_nodes, 0.0 );
     B.G[NL].assign( n_nodes * nd, 0.0 );
     const int din = nd + ( m.concat_tebd ? nd : 0 );
 #   pragma omp parallel
@@ -174,13 +174,13 @@ namespace exaStamp
       std::vector<double> x( din ), dx( din ), g0( std::max( din, DP_MAX_FIT_WIDTH ) ), g1( std::max( din, DP_MAX_FIT_WIDTH ) );
       auto wk = std::make_unique< DPMlpWork<DP_MAX_FIT_LAYERS, DP_MAX_FIT_WIDTH> >();
 #     pragma omp for schedule(static)
-      for(int q = 0; q < inum; q++)
+      for(int q = 0; q < n_central; q++)
       {
-        const int i = B.flat.ilist[q], ti = B.flat.type[i];
+        const int i = B.flat.central_atoms[q], ti = B.flat.type[i];
         for(int c = 0; c < nd; c++) x[c] = B.N[NL][size_t(i)*nd + c];
         if( m.concat_tebd ) for(int c = 0; c < nd; c++) x[nd + c] = m.tebd[ size_t(ti) * nd + c ];
         const DPNet& net = fit.fitting[ fit.fitting_mixed_types ? 0 : ti ];
-        B.eatom[i] = dp_mlp_forward( net, fit.layers, fit.weights, x.data(), *wk )[0] + fit.energy_bias[ti];
+        B.energy_atom[i] = dp_mlp_forward( net, fit.layers, fit.weights, x.data(), *wk )[0] + fit.energy_bias[ti];
         const double one = 1.0;
         dp_mlp_backward( net, fit.layers, fit.weights, x.data(), *wk, &one, dx.data(), g0.data(), g1.data() );
         for(int c = 0; c < nd; c++) B.G[NL][size_t(i)*nd + c] = dx[c];
@@ -197,9 +197,9 @@ namespace exaStamp
       {
         static thread_local DPA3AtomScratch S;
 #       pragma omp for schedule(dynamic, 1)
-        for(int q = 0; q < inum; q++)
+        for(int q = 0; q < n_central; q++)
         {
-          const int i = B.flat.ilist[q];
+          const int i = B.flat.central_atoms[q];
           // store mode: layer L only, the gradients of its outputs from the store; else the whole chain, the products
           // from the top layer down to L
           const int ltop = stored ? L : NL - 1;
@@ -262,12 +262,12 @@ namespace exaStamp
 
     // ---- forces (dE/dd per bond, d = r_j - r_i), per-atom virials on the central atom, into the grid
     B.f.assign( 3 * n_nodes, 0.0 );
-    B.vatom.assign( 9 * n_nodes, 0.0 );
+    B.virial_atom.assign( 9 * n_nodes, 0.0 );
     std::vector<unsigned char>& lk = B.locks;
 #   pragma omp parallel for schedule(dynamic, 16)
-    for(int q = 0; q < inum; q++)
+    for(int q = 0; q < n_central; q++)
     {
-      const int i = B.flat.ilist[q];
+      const int i = B.flat.central_atoms[q];
       double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
       for(int64_t b = offset[i]; b < offset[i+1]; b++)
       {
@@ -282,7 +282,7 @@ namespace exaStamp
       }
       DPA3RowLock l( &lk[i] );
       for(int x = 0; x < 3; x++) B.f[3*size_t(i) + x] += fi[x];
-      for(int x = 0; x < 9; x++) B.vatom[9*size_t(i) + x] += vi[x];
+      for(int x = 0; x < 9; x++) B.virial_atom[9*size_t(i) + x] += vi[x];
     }
 #   pragma omp parallel for schedule(static)
     for(size_t c = 0; c < ncells; c++)
@@ -298,10 +298,10 @@ namespace exaStamp
         fx[p] += B.f[3*i] * conv_energy;
         fy[p] += B.f[3*i+1] * conv_energy;
         fz[p] += B.f[3*i+2] * conv_energy;
-        ep[p] += B.eatom[i] * conv_energy;
+        ep[p] += B.energy_atom[i] * conv_energy;
         if constexpr ( has_virial_field )
         {
-          const double* v = B.vatom.data() + 9*i;
+          const double* v = B.virial_atom.data() + 9*i;
           cells[c][field::virial][p] += Mat3d{ v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8] } * conv_energy;
         }
       }

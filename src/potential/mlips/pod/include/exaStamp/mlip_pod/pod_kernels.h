@@ -137,7 +137,7 @@ namespace exaStamp
 
     struct PodChunk
     {
-      const int* order = nullptr;   // central atoms (flat indices), ilist
+      const int* order = nullptr;   // central atoms (flat indices), central_atoms
       double* A = nullptr;
       double* B = nullptr;
       double* C = nullptr;
@@ -456,7 +456,7 @@ namespace exaStamp
           double e = t.n_desc_1b > 0 ? c[0] : 0.0;
           c += t.n_desc_1b;
           for(int q=0;q<t.n_s();q++) F[q] = 0.0;
-          if( nj == 0 ) { out.eatom[i] += e; return; }
+          if( nj == 0 ) { out.energy_atom[i] += e; return; }
           descriptors( t, A, nj, B );
           if( t.n_clusters > 1 )
           {
@@ -494,7 +494,7 @@ namespace exaStamp
           {
             for(int m=0;m<t.n_desc;m++) { e += c[m] * B[m]; C[m] = c[m]; }
           }
-          out.eatom[i] += e;
+          out.energy_atom[i] += e;
 
           // products: dE/d(left) += c * right, dE/d(right) += c * left
           const double* d3 = B + t.n_desc_2b;
@@ -610,7 +610,7 @@ namespace exaStamp
             vi[3] -= d[0] * fv[1]; vi[4] -= d[0] * fv[2]; vi[5] -= d[1] * fv[2];
           }
           for(int c=0;c<3;c++) ONIKA_CU_ATOMIC_ADD( out.f[ 3 * size_t(i) + c ] , fi[c] );
-          if( out.vatom != nullptr ) for(int c=0;c<6;c++) ONIKA_CU_ATOMIC_ADD( out.vatom[ 6 * size_t(i) + c ] , vi[c] );
+          if( out.virial_atom != nullptr ) for(int c=0;c<6;c++) ONIKA_CU_ATOMIC_ADD( out.virial_atom[ 6 * size_t(i) + c ] , vi[c] );
         }
       };
 

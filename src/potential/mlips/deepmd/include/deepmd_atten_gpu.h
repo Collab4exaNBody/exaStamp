@@ -46,7 +46,7 @@ namespace exaStamp
 
     struct AEdges
     {
-      const int* ilist;
+      const int* central_atoms;
       const int* type;
       const int64_t* eoff;
       const int64_t* poff;
@@ -115,7 +115,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
-        const int i = bv.ilist[q], ti = bv.type[i];
+        const int i = bv.central_atoms[q], ti = bv.type[i];
         const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
         const double rc2 = v.base.m.rcut * v.base.m.rcut;
         const int64_t e0 = g.eoff[q];
@@ -164,7 +164,7 @@ namespace exaStamp
         const DeepmdModelView& m = v.base.m;
         const DeepmdAttenView& a = v.a;
         const int q = sc.q0 + int(qq);
-        const int i = g.ilist[q], ti = g.type[i];
+        const int i = g.central_atoms[q], ti = g.type[i];
         const int64_t e0 = g.eoff[q], p0 = g.poff[q];
         const int n = int( g.eoff[q+1] - e0 );
         const int NL = v.NL, hd = v.hd, ng = v.ng, nt = v.nt;
@@ -343,14 +343,14 @@ namespace exaStamp
       AScratch sc;
       const double* DDESC;   // [n_nodes][nd] dE/ddescriptor (eV)
       double* f;             // [n_nodes][3]
-      double* vatom;         // [n_nodes][9]
+      double* virial_atom;         // [n_nodes][9]
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
         const DeepmdModelView& m = v.base.m;
         const DeepmdAttenView& a = v.a;
         const int q = sc.q0 + int(qq);
-        const int i = g.ilist[q], ti = g.type[i];
+        const int i = g.central_atoms[q], ti = g.type[i];
         const int64_t e0 = g.eoff[q], p0 = g.poff[q];
         const int n = int( g.eoff[q+1] - e0 );
         const int NL = v.NL, hd = v.hd, ng = v.ng, nt = v.nt, m2 = v.m2;
@@ -610,7 +610,7 @@ namespace exaStamp
           for(int x=0;x<3;x++) ONIKA_CU_ATOMIC_ADD( f[ 3*size_t(j) + x ] , -gg[x] );
         }
         for(int x=0;x<3;x++) if( fi[x] != 0.0 ) ONIKA_CU_ATOMIC_ADD( f[ 3*size_t(i) + x ] , fi[x] );
-        for(int x=0;x<9;x++) if( vi[x] != 0.0 ) ONIKA_CU_ATOMIC_ADD( vatom[ 9*size_t(i) + x ] , vi[x] );
+        for(int x=0;x<9;x++) if( vi[x] != 0.0 ) ONIKA_CU_ATOMIC_ADD( virial_atom[ 9*size_t(i) + x ] , vi[x] );
       }
     };
 
@@ -624,7 +624,7 @@ namespace exaStamp
       mlip_utils::FlatBonds flat;
       CudaMMVector<int> nsel, na, ej, tj;
       CudaMMVector<int64_t> eoff, poff;
-      CudaMMVector<double> d, rh, u, vn, r, w, dw, q, DESC, DDESC, f, eatom, vatom, XE, XP, XA, FX;
+      CudaMMVector<double> d, rh, u, vn, r, w, dw, q, DESC, DDESC, f, energy_atom, virial_atom, XE, XP, XA, FX;
     };
 
     template<class T> inline void grow( CudaMMVector<T>& v, size_t n ) { if( v.size() < n ) v.resize( n ); }
@@ -668,11 +668,11 @@ namespace exaStamp
       AEdges g;
       AScratch sc;
       std::vector<int> cuts;
-      int inum = 0, mQ = 0;
+      int n_central = 0, mQ = 0;
       size_t n_nodes = 0;
     };
 
-    // bonds, nnei nearest neighbours, geometry, zeroed outputs (f, eatom, vatom), chunks of atoms whose scratch (plus extra_ka
+    // bonds, nnei nearest neighbours, geometry, zeroed outputs (f, energy_atom, virial_atom), chunks of atoms whose scratch (plus extra_ka
     // values per atom) fits scratch_gb
     template<class GridT, class LaunchT>
     inline void atten_gpu_prepare( GridT& grid, const exanb::GridChunkNeighbors& chunk_neighbors, const exanb::Domain& domain,
@@ -682,36 +682,36 @@ namespace exaStamp
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, species_type, c.ntypes, c.rcut, false, B.flat, P.bv, out, pec );
       const mlip_utils::BondsView& bv = P.bv;
-      const int inum = bv.inum;
+      const int n_central = bv.n_central;
       const size_t n_nodes = bv.n_nodes;
-      P.inum = inum; P.n_nodes = n_nodes;
+      P.n_central = n_central; P.n_nodes = n_nodes;
 
       // ---- edges (DPA3's count kernel: nnei nearest within rcut, no angle edges), pairs
       dpa3_gpu::D3View cv;
       cv.rc = c.rcut; cv.nnei = c.nnei; cv.asel = 0; cv.arc = 0.0;
-      grow( B.nsel, inum ); grow( B.na, inum );
-      pec.flat( inum, dpa3_gpu::CountFunctor{ cv, bv, B.nsel.data(), B.na.data() }, "atten_count" );
-      grow( B.eoff, size_t(inum) + 1 ); grow( B.poff, size_t(inum) + 1 );
+      grow( B.nsel, n_central ); grow( B.na, n_central );
+      pec.flat( n_central, dpa3_gpu::CountFunctor{ cv, bv, B.nsel.data(), B.na.data() }, "atten_count" );
+      grow( B.eoff, size_t(n_central) + 1 ); grow( B.poff, size_t(n_central) + 1 );
       B.eoff[0] = 0; B.poff[0] = 0;
-      for(int qn=0;qn<inum;qn++) { B.eoff[qn+1] = B.eoff[qn] + B.nsel[qn]; B.poff[qn+1] = B.poff[qn] + int64_t( B.nsel[qn] ) * B.nsel[qn]; }
-      const int64_t E = B.eoff[inum];
+      for(int qn=0;qn<n_central;qn++) { B.eoff[qn+1] = B.eoff[qn] + B.nsel[qn]; B.poff[qn+1] = B.poff[qn] + int64_t( B.nsel[qn] ) * B.nsel[qn]; }
+      const int64_t E = B.eoff[n_central];
       grow( B.ej, E + 1 ); grow( B.tj, E + 1 );
       grow( B.d, 3*size_t(E) + 1 ); grow( B.rh, 4*size_t(E) + 1 ); grow( B.u, 3*size_t(E) + 1 );
       for(auto* x : { &B.vn, &B.r, &B.w, &B.dw, &B.q }) grow( *x, size_t(E) + 1 );
-      P.g = AEdges{ bv.ilist, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
+      P.g = AEdges{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.tj.data(), B.d.data(), B.rh.data(), B.u.data(),
                     B.vn.data(), B.r.data(), B.w.data(), B.dw.data(), B.q.data() };
-      pec.block( inum, GeometryFunctor{ v, bv, P.g }, "atten_geometry" );
+      pec.block( n_central, GeometryFunctor{ v, bv, P.g }, "atten_geometry" );
 
       // ---- outputs
       grow( B.DESC, n_nodes * v.nd + 1 ); grow( B.DDESC, n_nodes * v.nd + 1 );
-      grow( B.f, 3 * n_nodes + 1 ); grow( B.eatom, n_nodes + 1 ); grow( B.vatom, 9 * n_nodes + 1 );
+      grow( B.f, 3 * n_nodes + 1 ); grow( B.energy_atom, n_nodes + 1 ); grow( B.virial_atom, 9 * n_nodes + 1 );
       pec.flat( 3 * n_nodes, dpa3_gpu::ZeroFunctor{ B.f.data() }, "atten_zero" );
-      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.vatom.data() }, "atten_zero" );
-      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.eatom.data() }, "atten_zero" );
+      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.virial_atom.data() }, "atten_zero" );
+      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.energy_atom.data() }, "atten_zero" );
 
       // ---- chunks
       scratch_sizes( v, P.sc.ke, P.sc.kp, P.sc.ka );
-      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), inum, P.sc.ke, P.sc.kp, P.sc.ka + extra_ka, scratch_gb * 1e9 / 8.0, P.cuts );
+      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), n_central, P.sc.ke, P.sc.kp, P.sc.ka + extra_ka, scratch_gb * 1e9 / 8.0, P.cuts );
       int64_t mE = 0, mP = 0; int mQ = 0;
       for(size_t k=0;k+1<P.cuts.size();k++)
       {
@@ -765,12 +765,12 @@ namespace exaStamp
       {
         const size_t nq = set_chunk( P, B, k );
         pec.block( nq, ForwardFunctor{ v, P.g, P.sc, B.DESC.data() }, "atten_forward" );
-        pec.block( nq, dpa3_gpu::FitFunctor{ m, v.nd, v.a.tebd_dim, concat, v.a.tebd, P.bv.ilist + P.sc.q0, P.bv.type, B.DESC.data(), B.DDESC.data(),
-                                             B.eatom.data(), B.FX.data(), kx, wmax, gw }, "atten_fit" );
-        pec.block( nq, BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), B.f.data(), B.vatom.data() }, "atten_backward" );
+        pec.block( nq, dpa3_gpu::FitFunctor{ m, v.nd, v.a.tebd_dim, concat, v.a.tebd, P.bv.central_atoms + P.sc.q0, P.bv.type, B.DESC.data(), B.DDESC.data(),
+                                             B.energy_atom.data(), B.FX.data(), kx, wmax, gw }, "atten_fit" );
+        pec.block( nq, BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), B.f.data(), B.virial_atom.data() }, "atten_backward" );
       }
       pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), cpoff, B.f.data(),
-                B.eatom.data(), B.vatom.data(), conv_energy }, "atten_scatter" );
+                B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "atten_scatter" );
     }
   }
 }

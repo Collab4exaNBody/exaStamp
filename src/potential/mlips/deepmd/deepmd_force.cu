@@ -247,10 +247,10 @@ Per-atom energy : the atomic energy of the model.
         {
           static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
           const double* dD0 = m_dpa2_gpu->dD0.data();
-          atten_gpu::ABuffers& RB = m_dpa2_rep->B;     // f, vatom, eatom zeroed by prepare; eatom stays zero
-          m_dpa2_rep->backward_rows( dD0, M.dim0, 0, RB.f.data(), RB.vatom.data(), pec );
+          atten_gpu::ABuffers& RB = m_dpa2_rep->B;     // f, virial_atom, energy_atom zeroed by prepare; energy_atom stays zero
+          m_dpa2_rep->backward_rows( dD0, M.dim0, 0, RB.f.data(), RB.virial_atom.data(), pec );
           pec.flat( grid->number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid->cells(), cpoff,
-                    RB.f.data(), RB.eatom.data(), RB.vatom.data(), conv_energy }, "dpa2_rep_scatter" );
+                    RB.f.data(), RB.energy_atom.data(), RB.virial_atom.data(), conv_energy }, "dpa2_rep_scatter" );
           if( M.three ) pair_pass( desc_gpu::RowsOp{ op.three, cpoff, nullptr, dD0, M.dim0, M.dim_rep, M.dim_3b, 1 } );
           TW.mark(5);
           return;

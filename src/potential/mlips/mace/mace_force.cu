@@ -223,9 +223,9 @@ beyond; every MPI process holds its own copy, so on CPU nodes run with few proce
       }
 
       mlip_mace::MaceGraph G;
-      G.n_nodes = bv.n_nodes; G.type = bv.type; G.inum = bv.inum; G.ilist = bv.ilist; G.offset = bv.offset; G.nbh = bv.j; G.rij = bv.rij;
+      G.n_nodes = bv.n_nodes; G.type = bv.type; G.n_central = bv.n_central; G.central_atoms = bv.central_atoms; G.offset = bv.offset; G.nbh = bv.j; G.rij = bv.rij;
       mlip_mace::MaceOutputs mo;
-      mo.f = out.f; mo.eatom = out.eatom; mo.vatom = out.vatom;
+      mo.f = out.f; mo.energy_atom = out.energy_atom; mo.virial_atom = out.virial_atom;
       mlip_mace::mace_compute( P, G, mo, exchange, ctx.work, true );
       if( ctx.work.last_chunks > 1 && !ctx.chunk_logged ) { lout << "mace_force: radial values recomputed by " << ctx.work.last_chunks << " bond chunks (edge_memory_gb " << ctx.edge_budget_gb << ")" << std::endl; ctx.chunk_logged = true; }
 

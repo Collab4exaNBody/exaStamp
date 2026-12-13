@@ -409,7 +409,7 @@ namespace exaStamp
       D4View v;
       Lay y;
       double* arena = nullptr;
-      const int* ilist = nullptr;
+      const int* central_atoms = nullptr;
       const int* type = nullptr;
       const int64_t* offset = nullptr;
       const int* nbh = nullptr;
@@ -1170,7 +1170,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
         const D4Ctx& cx = *cp;
-        const int i = cx.ilist[ q0 + int(qq) ];
+        const int i = cx.central_atoms[ q0 + int(qq) ];
         const size_t DC = size_t( cx.v.D ) * cx.v.C;
         block_forward( cx, b, cx.arena + qq * cx.y.stride, i, X + size_t(i) * DC, X2 + size_t(i) * DC );
       }
@@ -1186,7 +1186,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t qq ) const
       {
         const D4Ctx& cx = *cp;
-        const int i = cx.ilist[ q0 + int(qq) ];
+        const int i = cx.central_atoms[ q0 + int(qq) ];
         const size_t DC = size_t( cx.v.D ) * cx.v.C;
         double* P = cx.arena + qq * cx.y.stride;
         block_forward( cx, b, P, i, X + size_t(i) * DC, P + cx.y.x2 );
@@ -1262,7 +1262,7 @@ namespace exaStamp
     {
       D4View v;
       int b;
-      const int* ilist;
+      const int* central_atoms;
       const double* X;
       const double* GXp;
       const double* dX1;
@@ -1275,7 +1275,7 @@ namespace exaStamp
         const BlkV& B = v.blk[b];
         const int C = v.C, D = v.D, Wd = v.Wd;
         const size_t DC = size_t(D) * C, DW = size_t(D) * Wd;
-        const size_t i = size_t( ilist[q] );
+        const size_t i = size_t( central_atoms[q] );
         double* g = G + i * DC;
         double* d = dn + i * DC;
         double* y = yn + i * DC;
@@ -1491,15 +1491,15 @@ namespace exaStamp
       D4Geo g;
       Lay2 y;
       double* arena = nullptr;
-      const int* ilist = nullptr;
+      const int* central_atoms = nullptr;
       const int* type = nullptr;
       const int* nbh = nullptr;
       const int* ecount = nullptr;
       const int64_t* offset = nullptr;
       const double* rij = nullptr;
       double *rr = nullptr, *envv = nullptr, *rbf = nullptr, *Dq = nullptr, *rf = nullptr, *gie = nullptr, *seed = nullptr, *isd = nullptr, *deg = nullptr;
-      double *X0 = nullptr, *XN = nullptr, *GN = nullptr, *G0 = nullptr, *eatom = nullptr;
-      double *GD = nullptr, *Grf = nullptr, *Genv = nullptr, *Grbf = nullptr, *Gv = nullptr, *f = nullptr, *vatom = nullptr;
+      double *X0 = nullptr, *XN = nullptr, *GN = nullptr, *G0 = nullptr, *energy_atom = nullptr;
+      double *GD = nullptr, *Grf = nullptr, *Genv = nullptr, *Grbf = nullptr, *Gv = nullptr, *f = nullptr, *virial_atom = nullptr;
     };
 
     // rt of an edge: env / |v|, env v / |v|^2 (seed_eps smoothed)
@@ -1588,7 +1588,7 @@ namespace exaStamp
         const int* I = v.I;
         const int C = v.C, D = v.D, L = v.L, Em = g.Em, hr = g.hr;
         const size_t DC = size_t(D) * C;
-        const int i = cx.ilist[ q0 + int(qq) ];
+        const int i = cx.central_atoms[ q0 + int(qq) ];
         const int64_t e0 = cx.offset[i];
         const int n = cx.ecount[i];
         double* P = cx.arena + qq * Y.stride;
@@ -1683,7 +1683,7 @@ namespace exaStamp
         const double* W = v.W;
         const int C = v.C, D = v.D, K = v.K, Ch = v.Ch, Ce = v.Ce, DK = D * K, rh = g.rhid, H = g.H;
         const size_t DC = size_t(D) * C;
-        const int i = cx.ilist[ q0 + int(qq) ], ti = cx.type[i];
+        const int i = cx.central_atoms[ q0 + int(qq) ], ti = cx.type[i];
         double* P = cx.arena + qq * Y.stride;
         const double* x = cx.XN + size_t(i) * DC;
         double* h = P + Y.rh;
@@ -1740,7 +1740,7 @@ namespace exaStamp
         {
           double e = g.fout_b;
           for(int a = 0; a < H; a++) e += yh[a] * yh[H + a] * sig( yh[H + a] ) * W[ g.fout + a ];
-          cx.eatom[i] = e + W[ g.ebias + ti ];
+          cx.energy_atom[i] = e + W[ g.ebias + ti ];
         }
         for(int a = tid; a < H; a += Bs)
         {
@@ -1822,7 +1822,7 @@ namespace exaStamp
         const int* I = v.I;
         const int C = v.C, D = v.D, L = v.L, Em = g.Em, Ax = g.Ax, hr = g.hr, sr = g.s_r, sgh = g.s_gh, Sc = g.s_r + 2 * g.tdim;
         const size_t DC = size_t(D) * C;
-        const int i = cx.ilist[ q0 + int(qq) ];
+        const int i = cx.central_atoms[ q0 + int(qq) ];
         const int64_t e0 = cx.offset[i];
         const int n = cx.ecount[i];
         double* P = cx.arena + qq * Y.stride;
@@ -2002,7 +2002,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t q ) const
       {
         const D4GCtx& cx = *cp;
-        const int i = cx.ilist[q];
+        const int i = cx.central_atoms[q];
         double fi[3] = { 0, 0, 0 }, vi[9] = { 0,0,0, 0,0,0, 0,0,0 };
         const int64_t b0 = cx.offset[i];
         for(int64_t b = b0; b < b0 + cx.ecount[i]; b++)
@@ -2014,7 +2014,7 @@ namespace exaStamp
           for(int x = 0; x < 3; x++) ONIKA_CU_ATOMIC_ADD( cx.f[ 3 * size_t( cx.nbh[b] ) + x ], -gg[x] );
         }
         for(int x = 0; x < 3; x++) ONIKA_CU_ATOMIC_ADD( cx.f[ 3 * size_t(i) + x ], fi[x] );
-        for(int x = 0; x < 9; x++) ONIKA_CU_ATOMIC_ADD( cx.vatom[ 9 * size_t(i) + x ], vi[x] );
+        for(int x = 0; x < 9; x++) ONIKA_CU_ATOMIC_ADD( cx.virial_atom[ 9 * size_t(i) + x ], vi[x] );
       }
     };
 
@@ -2054,7 +2054,7 @@ namespace exaStamp
         if( S.ctx.empty() ) S.ctx.resize( 1 );
         D4Ctx& c = S.ctx[0];
         c.v = S.model.v; c.y = lay; c.arena = S.arena.data();
-        c.ilist = BB.c.flat.ilist.data(); c.type = BB.c.flat.type.data(); c.offset = BB.c.flat.offset.data(); c.nbh = BB.c.flat.nbh.data();
+        c.central_atoms = BB.c.flat.central_atoms.data(); c.type = BB.c.flat.type.data(); c.offset = BB.c.flat.offset.data(); c.nbh = BB.c.flat.nbh.data();
         c.ecount = BB.ecount.data(); c.rf = BB.rf.data(); c.Dq = BB.Dq.data(); c.envv = BB.envv.data();
         c.Xp = BB.Xp.data(); c.Kn = BB.Kn.data(); c.GD = BB.GD.data(); c.Grf = BB.Grf.data(); c.Genv = BB.Genv.data();
         c.GXp = BB.GXp.data(); c.GKn = BB.GKn.data();
@@ -2073,23 +2073,23 @@ namespace exaStamp
       // scratch layouts for the most kept neighbors, chunks of atoms within dpa3_scratch_gb
       Lay2 lay2;
       std::vector<int> cuts2;
-      static void make_cuts( size_t stride, int inum, double gb, std::vector<int>& cu, CudaMMVector<double>& arena )
+      static void make_cuts( size_t stride, int n_central, double gb, std::vector<int>& cu, CudaMMVector<double>& arena )
       {
         const size_t per = std::max( size_t(1), size_t( gb * 1e9 / 8.0 ) / stride );
         cu.clear();
-        for(size_t q = 0; q < size_t(inum); q += per) cu.push_back( int(q) );
-        cu.push_back( inum );
-        grow_h( arena, std::min( per, size_t( std::max( inum, 1 ) ) ) * stride + 1 );
+        for(size_t q = 0; q < size_t(n_central); q += per) cu.push_back( int(q) );
+        cu.push_back( n_central );
+        grow_h( arena, std::min( per, size_t( std::max( n_central, 1 ) ) ) * stride + 1 );
       }
-      void setup( DPA4Buffers& BB, int inum )
+      void setup( DPA4Buffers& BB, int n_central )
       {
         int nmax = 0, nlm = 0;
-        for(int q = 0; q < inum; q++) nmax = std::max( nmax, BB.ecount[ BB.c.flat.ilist[q] ] );
+        for(int q = 0; q < n_central; q++) nmax = std::max( nmax, BB.ecount[ BB.c.flat.central_atoms[q] ] );
         for(const auto& P : M.blocks) nlm = std::max( nlm, int( P.foc[0].lin0.size() ) );
         lay = make_layout( S.model.v, nlm, nmax );
-        make_cuts( lay.stride, inum, scratch_gb, cuts, S.arena );
+        make_cuts( lay.stride, n_central, scratch_gb, cuts, S.arena );
         lay2 = make_layout2( S.model.v, S.model.g, nmax );
-        make_cuts( lay2.stride, inum, scratch_gb, cuts2, S.arena2 );
+        make_cuts( lay2.stride, n_central, scratch_gb, cuts2, S.arena2 );
       }
       const D4GCtx* gctx( DPA4Buffers& BB, size_t n_nodes )
       {
@@ -2099,25 +2099,25 @@ namespace exaStamp
         if( S.gctx.empty() ) S.gctx.resize( 1 );
         D4GCtx& c = S.gctx[0];
         c.v = v; c.g = S.model.g; c.y = lay2; c.arena = S.arena2.data();
-        c.ilist = BB.c.flat.ilist.data(); c.type = BB.c.flat.type.data(); c.nbh = BB.c.flat.nbh.data(); c.ecount = BB.ecount.data();
+        c.central_atoms = BB.c.flat.central_atoms.data(); c.type = BB.c.flat.type.data(); c.nbh = BB.c.flat.nbh.data(); c.ecount = BB.ecount.data();
         c.offset = BB.c.flat.offset.data(); c.rij = BB.c.flat.rij.data();
         c.rr = BB.rr.data(); c.envv = BB.envv.data(); c.rbf = BB.rbf.data(); c.Dq = BB.Dq.data(); c.rf = BB.rf.data(); c.gie = BB.gie.data();
         c.seed = BB.seed.data(); c.isd = BB.isd.data(); c.deg = BB.deg.data();
-        c.X0 = BB.X[0].data(); c.XN = BB.X[NB].data(); c.GN = BB.G[NB].data(); c.G0 = BB.G[0].data(); c.eatom = BB.eatom.data();
+        c.X0 = BB.X[0].data(); c.XN = BB.X[NB].data(); c.GN = BB.G[NB].data(); c.G0 = BB.G[0].data(); c.energy_atom = BB.energy_atom.data();
         c.GD = BB.GD.data(); c.Grf = BB.Grf.data(); c.Genv = BB.Genv.data(); c.Grbf = BB.Grbf.data(); c.Gv = BB.Gv.data();
-        c.f = BB.f.data(); c.vatom = BB.vatom.data();
+        c.f = BB.f.data(); c.virial_atom = BB.virial_atom.data();
         (void) DC; (void) n_nodes;
         return S.gctx.data();
       }
       void zero( CudaMMVector<double>& a, size_t n ) { grow_h( a, n + 1 ); pec.flat( n, dpa3_gpu::ZeroFunctor{ a.data() }, "dpa4_zero" ); }
 
-      bool init_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      bool init_stage( DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
         const D4View& v = S.model.v;
         const D4Geo& g = S.model.g;
         const size_t DC = size_t( v.D ) * v.C, nb = size_t( BB.c.flat.offset[n_nodes] ), LC = size_t( v.L ) * v.C;
         const int NB = int( M.blocks.size() );
-        setup( BB, inum );
+        setup( BB, n_central );
         grow_h( BB.rr, nb + 1 ); grow_h( BB.envv, nb + 1 ); grow_h( BB.rbf, nb * g.nrad + 1 ); grow_h( BB.Dq, nb * v.nDq + 1 );
         grow_h( BB.rf, nb * LC + 1 );
         zero( BB.GD, nb * v.nDq ); zero( BB.Grf, nb * LC ); zero( BB.Genv, nb ); zero( BB.Grbf, nb * g.nrad ); zero( BB.Gv, 3 * nb );
@@ -2132,32 +2132,32 @@ namespace exaStamp
         return true;
       }
 
-      bool readout_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      bool readout_stage( DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
         const D4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
         const int NB = int( M.blocks.size() );
-        zero( BB.eatom, n_nodes );
+        zero( BB.energy_atom, n_nodes );
         zero( BB.G[NB], n_nodes * DC );
         const D4GCtx* c = gctx( BB, n_nodes );
         for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ReadoutFunctor{ c, cuts2[k] }, "dpa4_readout" );
-        (void) inum;
+        (void) n_central;
         return true;
       }
 
-      bool chain_stage( DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      bool chain_stage( DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
         zero( BB.f, 3 * n_nodes );
-        zero( BB.vatom, 9 * n_nodes );
+        zero( BB.virial_atom, 9 * n_nodes );
         const D4GCtx* c = gctx( BB, n_nodes );
         for(size_t k = 0; k + 1 < cuts2.size(); k++) pec.block( size_t( cuts2[k+1] - cuts2[k] ), ChainFunctor{ c, cuts2[k] }, "dpa4_chain" );
-        pec.flat( size_t(inum), ForcesFunctor{ c }, "dpa4_forces" );
+        pec.flat( size_t(n_central), ForcesFunctor{ c }, "dpa4_forces" );
         return true;
       }
 
-      void forward_block( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      void forward_block( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
-        (void) inum;
+        (void) n_central;
         node_prep( b, BB, n_nodes );
         const D4Ctx* c = ctx( BB );
         for(size_t k = 0; k + 1 < cuts.size(); k++)
@@ -2182,13 +2182,13 @@ namespace exaStamp
         pec.flat( n_nodes, FoldFunctor{ v, b, BB.Xp.data(), BB.GKn.data(), BB.GXp.data(), S.dn.data() }, "dpa4_fold" );
       }
 
-      void reverse_input( int b, DPA4Buffers& BB, int inum, size_t n_nodes ) override final
+      void reverse_input( int b, DPA4Buffers& BB, int n_central, size_t n_nodes ) override final
       {
         const D4View& v = S.model.v;
         const size_t DC = size_t( v.D ) * v.C;
         grow_h( BB.G[b], n_nodes * DC );
         pec.flat( n_nodes * DC, dpa3_gpu::ZeroFunctor{ BB.G[b].data() }, "dpa4_zero" );
-        pec.flat( size_t(inum), InputFunctor{ v, b, BB.c.flat.ilist.data(), BB.X[b].data(), BB.GXp.data(), BB.dX1.data(), BB.G[b].data(),
+        pec.flat( size_t(n_central), InputFunctor{ v, b, BB.c.flat.central_atoms.data(), BB.X[b].data(), BB.GXp.data(), BB.dX1.data(), BB.G[b].data(),
                                               S.yn.data(), S.wn.data(), S.dn.data() }, "dpa4_input" );
       }
     };

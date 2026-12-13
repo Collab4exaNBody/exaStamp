@@ -38,17 +38,17 @@ namespace exaStamp
       // chunk of central atoms that fits the budget; sizes the buffers
       inline int setup_chunk( const PodTables& T, PodBuffers& buf, const mlip_utils::BondsView& bv, double mem_gb, bool descriptors, PodChunk& ch )
       {
-        const int inum = bv.inum;
+        const int n_central = bv.n_central;
         const size_t per_atom = size_t( T.n_basis() ) + 2 * size_t( T.n_desc ) + ( descriptors ? 4 * size_t( T.n_mono ) : size_t( T.n_s() ) ) + 1;
         const double budget = ( mem_gb > 0 ? mem_gb : 1.0 ) * 1e9 / 8.0;
-        const int chunk = std::max( 1 , std::min( inum , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
+        const int chunk = std::max( 1 , std::min( n_central , int( std::min( budget / double(per_atom) , 2.0e9 ) ) ) );
         buf.A.resize( std::max<size_t>( 1, size_t( T.n_basis() ) * chunk ) );
         buf.B.resize( std::max<size_t>( 1, size_t( T.n_desc ) * chunk ) );
         buf.C.resize( std::max<size_t>( 1, size_t( T.n_desc ) * chunk ) );
         if( descriptors ) buf.W.resize( std::max<size_t>( 1, 4 * size_t( T.n_mono ) * chunk ) );
         else buf.F.resize( std::max<size_t>( 1, size_t( T.n_s() ) * chunk ) );
         buf.nj.resize( chunk );
-        ch.order = bv.ilist;
+        ch.order = bv.central_atoms;
         ch.A = buf.A.data();
         ch.B = buf.B.data();
         ch.C = buf.C.data();
@@ -66,8 +66,8 @@ namespace exaStamp
                                    bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace pod_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const PodView tv = make_view( T );
       PodChunk ch;
       const int chunk = setup_chunk( T, buf, bv, mem_gb, false, ch );
@@ -78,9 +78,9 @@ namespace exaStamp
       using clk = std::chrono::steady_clock;
       auto t0 = clk::now();
       auto lap = [&](int k) { if( !prof ) return; if( gpu ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() ); const auto t1 = clk::now(); tprof[k] += std::chrono::duration<double>( t1 - t0 ).count(); t0 = t1; };
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         ch.c0 = c0;
         if( gpu ) pec.block( nc , BasisFunctor<false>{ tv, bv, ch } , "pod_basis" );
         else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "pod_basis" );
@@ -102,14 +102,14 @@ namespace exaStamp
                                        bool gpu, double mem_gb, const LaunchT& pec )
     {
       using namespace pod_onika;
-      const int inum = bv.inum;
-      if( inum <= 0 ) return;
+      const int n_central = bv.n_central;
+      if( n_central <= 0 ) return;
       const PodView tv = make_view( T );
       PodChunk ch;
       const int chunk = setup_chunk( T, buf, bv, mem_gb, true, ch );
-      for(int c0=0;c0<inum;c0+=chunk)
+      for(int c0=0;c0<n_central;c0+=chunk)
       {
-        const int nc = std::min( chunk , inum - c0 );
+        const int nc = std::min( chunk , n_central - c0 );
         ch.c0 = c0;
         if( gpu ) pec.block( nc , BasisFunctor<false>{ tv, bv, ch } , "pod_basis" );
         else pec.flat( nc , BasisFunctor<true>{ tv, bv, ch } , "pod_basis" );

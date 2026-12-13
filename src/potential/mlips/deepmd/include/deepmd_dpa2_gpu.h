@@ -110,10 +110,10 @@ namespace exaStamp
 
     struct D2Atoms
     {
-      const int* ilist;
+      const int* central_atoms;
       const int* type;
-      const int64_t* eoff;    // [inum+1] edges
-      const int64_t* poff;    // [inum+1] edge pairs (n^2 when a layer has attention, else 0)
+      const int64_t* eoff;    // [n_central+1] edges
+      const int64_t* poff;    // [n_central+1] edge pairs (n^2 when a layer has attention, else 0)
       const int* ej;
       const double *w, *h2, *s;
       int64_t E, P;
@@ -171,7 +171,7 @@ namespace exaStamp
     struct InitG1Functor
     {
       D2View v;
-      const int* ilist;
+      const int* central_atoms;
       const int* type;
       const double* D0;
       double* z0;
@@ -179,7 +179,7 @@ namespace exaStamp
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
       {
         const size_t q = x / v.g1d; const int c = int( x % v.g1d );
-        const int i = ilist[q];
+        const int i = central_atoms[q];
         const double* d0 = D0 + size_t(i) * v.dim0;
         double z = 0.0;
         if( v.has_shape ) { for(int k=0;k<v.shape.nin;k++) z += d0[k] * wt( v.b, v.shape, k, c ); }
@@ -212,14 +212,14 @@ namespace exaStamp
     struct DD0Functor
     {
       D2View v;
-      const int* ilist;
+      const int* central_atoms;
       const double* G0;
       const double* z0;
       double* dD0;
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t x ) const
       {
         const size_t q = x / v.dim0; const int k = int( x % v.dim0 );
-        const int i = ilist[q];
+        const int i = central_atoms[q];
         const double* g = G0 + size_t(i) * v.g1d;
         const double* z = z0 + size_t(i) * v.g1d;
         double s = 0.0;
@@ -450,7 +450,7 @@ namespace exaStamp
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
         const int q = sc.q0 + int(qq);
-        const int i = A.ilist[q];
+        const int i = A.central_atoms[q];
         const int64_t e0 = A.eoff[q], p0 = A.poff[q];
         const int n = int( A.eoff[q+1] - e0 );
         const int g1d = v.g1d, g2d = v.g2d;
@@ -477,7 +477,7 @@ namespace exaStamp
       {
         const int Bs = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
         const int q = sc.q0 + int(qq);
-        const int i = A.ilist[q];
+        const int i = A.central_atoms[q];
         const int64_t e0 = A.eoff[q], p0 = A.poff[q];
         const int n = int( A.eoff[q+1] - e0 );
         const int64_t nn2 = int64_t(n) * n;
@@ -779,7 +779,7 @@ namespace exaStamp
       CudaMMVector<int> ej;
       CudaMMVector<int64_t> eb;
       CudaMMVector<double> d, r, qq, w, dw, h2, s, u, aw, adw, cosv;
-      CudaMMVector<double> D0, dD0, z0, N, G, SG2, dSG2[2], GG, f, eatom, vatom, XE, XP, XA, FX;
+      CudaMMVector<double> D0, dD0, z0, N, G, SG2, dSG2[2], GG, f, energy_atom, virial_atom, XE, XP, XA, FX;
     };
 
     template<class T> inline void grow( CudaMMVector<T>& v, size_t n ) { if( v.size() < n ) v.resize( n ); }
@@ -804,22 +804,22 @@ namespace exaStamp
       mlip_utils::BondsView bv;
       mlip_utils::OutputsView out;
       mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, species_type, M.nt, M.rc, false, B.flat, bv, out, pec );
-      const int inum = bv.inum;
+      const int n_central = bv.n_central;
       const size_t n_nodes = bv.n_nodes;
       const size_t* cpoff = grid.cell_particle_offset_data();
 
       // ---- edges, edge pairs (attention), store size
-      grow( B.nsel, inum ); grow( B.na, inum );
-      pec.flat( inum, dpa3_gpu::CountFunctor{ b, bv, B.nsel.data(), B.na.data() }, "dpa2_count" );
-      grow( B.eoff, size_t(inum) + 1 ); grow( B.poff, size_t(inum) + 1 ); grow( B.aoff, size_t(inum) + 1 );
+      grow( B.nsel, n_central ); grow( B.na, n_central );
+      pec.flat( n_central, dpa3_gpu::CountFunctor{ b, bv, B.nsel.data(), B.na.data() }, "dpa2_count" );
+      grow( B.eoff, size_t(n_central) + 1 ); grow( B.poff, size_t(n_central) + 1 ); grow( B.aoff, size_t(n_central) + 1 );
       B.eoff[0] = 0; B.poff[0] = 0; B.aoff[0] = 0;
-      for(int q=0;q<inum;q++)
+      for(int q=0;q<n_central;q++)
       {
         B.eoff[q+1] = B.eoff[q] + B.nsel[q];
         B.poff[q+1] = B.poff[q] + ( v.any_attn ? int64_t( B.nsel[q] ) * B.nsel[q] : 0 );
         B.aoff[q+1] = 0;
       }
-      const int64_t E = B.eoff[inum], P = B.poff[inum];
+      const int64_t E = B.eoff[n_central], P = B.poff[n_central];
       if( 8.0 * double(E) * g2d * ( NL + 2 ) > store_gb * 1e9 ) return false;
 
       // ---- geometry (DPA3's kernel, no angle edges)
@@ -829,9 +829,9 @@ namespace exaStamp
       grow( B.cosv, 1 );
       dpa3_gpu::GeomEdges ge{ B.ej.data(), B.eb.data(), B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(),
                               B.u.data(), B.aw.data(), B.adw.data(), B.cosv.data() };
-      pec.block( inum, dpa3_gpu::GeometryFunctor{ b, bv, B.eoff.data(), B.aoff.data(), B.na.data(), ge }, "dpa2_geometry" );
-      const D2Atoms A{ bv.ilist, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.w.data(), B.h2.data(), B.s.data(), E, P };
-      const dpa3_gpu::D3Atoms A3{ bv.ilist, bv.type, B.eoff.data(), B.aoff.data(), B.na.data(), B.ej.data(), B.eb.data(),
+      pec.block( n_central, dpa3_gpu::GeometryFunctor{ b, bv, B.eoff.data(), B.aoff.data(), B.na.data(), ge }, "dpa2_geometry" );
+      const D2Atoms A{ bv.central_atoms, bv.type, B.eoff.data(), B.poff.data(), B.ej.data(), B.w.data(), B.h2.data(), B.s.data(), E, P };
+      const dpa3_gpu::D3Atoms A3{ bv.central_atoms, bv.type, B.eoff.data(), B.aoff.data(), B.na.data(), B.ej.data(), B.eb.data(),
                                   B.d.data(), B.r.data(), B.qq.data(), B.w.data(), B.dw.data(), B.h2.data(), B.s.data(), B.u.data(),
                                   B.aw.data(), B.adw.data(), B.cosv.data(), E, 0 };
 
@@ -850,7 +850,7 @@ namespace exaStamp
       grow( B.N, nrow * ( NL + 1 ) ); grow( B.G, nrow * ( NL + 1 ) ); grow( B.z0, nrow );
       grow( B.SG2, size_t(E) * g2d * NL + 1 );
       pec.flat( nrow * ( NL + 1 ), dpa3_gpu::ZeroFunctor{ B.N.data() }, "dpa2_zero" );
-      pec.flat( size_t(inum) * g1d, InitG1Functor{ v, bv.ilist, bv.type, B.D0.data(), B.z0.data(), B.N.data() }, "dpa2_init_g1" );
+      pec.flat( size_t(n_central) * g1d, InitG1Functor{ v, bv.central_atoms, bv.type, B.D0.data(), B.z0.data(), B.N.data() }, "dpa2_init_g1" );
       pec.flat( size_t(E) * g2d, InitG2Functor{ v, B.s.data(), B.SG2.data() }, "dpa2_init_g2" );
       exchange( B.N.data(), true );
       const D2Store S{ B.N.data(), B.G.data(), B.SG2.data(), n_nodes };
@@ -859,7 +859,7 @@ namespace exaStamp
       D2Scratch sc;
       scratch_sizes( v, sc.ke, sc.kp, sc.ka );
       std::vector<int> cuts;
-      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), inum, sc.ke, sc.kp, sc.ka, scratch_gb * 1e9 / 8.0, cuts );
+      dpa3_gpu::make_chunks( B.eoff.data(), B.poff.data(), n_central, sc.ke, sc.kp, sc.ka, scratch_gb * 1e9 / 8.0, cuts );
       int64_t mE = 0, mP = 0; int mQ = 0;
       for(size_t c=0;c+1<cuts.size();c++)
       {
@@ -879,8 +879,8 @@ namespace exaStamp
       }
 
       // ---- fitting network
-      grow( B.f, 3 * n_nodes ); grow( B.eatom, n_nodes ); grow( B.vatom, 9 * n_nodes );
-      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.eatom.data() }, "dpa2_zero" );
+      grow( B.f, 3 * n_nodes ); grow( B.energy_atom, n_nodes ); grow( B.virial_atom, 9 * n_nodes );
+      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.energy_atom.data() }, "dpa2_zero" );
       pec.flat( nrow * ( NL + 1 ), dpa3_gpu::ZeroFunctor{ B.G.data() }, "dpa2_zero" );
       {
         int wmax = 1, nlmax = 1;
@@ -894,9 +894,9 @@ namespace exaStamp
         const int din = g1d + ( v.concat ? v.tdim : 0 );
         const int gw = std::max( wmax, din );
         const int kx = gw + 2 * nlmax * wmax + 3 * gw;
-        grow( B.FX, size_t(inum) * kx );
-        pec.block( inum, dpa3_gpu::FitFunctor{ fit, g1d, v.tdim, v.concat, v.tebd, bv.ilist, bv.type, B.N.data() + size_t(NL) * nrow,
-                                               B.G.data() + size_t(NL) * nrow, B.eatom.data(), B.FX.data(), kx, wmax, gw }, "dpa2_fit" );
+        grow( B.FX, size_t(n_central) * kx );
+        pec.block( n_central, dpa3_gpu::FitFunctor{ fit, g1d, v.tdim, v.concat, v.tebd, bv.central_atoms, bv.type, B.N.data() + size_t(NL) * nrow,
+                                               B.G.data() + size_t(NL) * nrow, B.energy_atom.data(), B.FX.data(), kx, wmax, gw }, "dpa2_fit" );
       }
 
       // ---- reverse layers, dE/dg2 ping-pong between dSG2[0] and dSG2[1]
@@ -913,12 +913,12 @@ namespace exaStamp
       // ---- dE/dD0 for pass C, forces, energies, virials
       grow( B.dD0, n_nodes * v.dim0 );
       pec.flat( n_nodes * v.dim0, dpa3_gpu::ZeroFunctor{ B.dD0.data() }, "dpa2_zero" );
-      pec.flat( size_t(inum) * v.dim0, DD0Functor{ v, bv.ilist, B.G.data(), B.z0.data(), B.dD0.data() }, "dpa2_dD0" );
+      pec.flat( size_t(n_central) * v.dim0, DD0Functor{ v, bv.central_atoms, B.G.data(), B.z0.data(), B.dD0.data() }, "dpa2_dD0" );
       pec.flat( 3 * n_nodes, dpa3_gpu::ZeroFunctor{ B.f.data() }, "dpa2_zero" );
-      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.vatom.data() }, "dpa2_zero" );
-      pec.block( inum, dpa3_gpu::ForcesFunctor{ b, A3, B.GG.data(), B.f.data(), B.vatom.data() }, "dpa2_forces" );
+      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.virial_atom.data() }, "dpa2_zero" );
+      pec.block( n_central, dpa3_gpu::ForcesFunctor{ b, A3, B.GG.data(), B.f.data(), B.virial_atom.data() }, "dpa2_forces" );
       pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), cpoff, B.f.data(),
-                B.eatom.data(), B.vatom.data(), conv_energy }, "dpa2_scatter" );
+                B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "dpa2_scatter" );
       return true;
     }
   }

@@ -103,7 +103,7 @@ namespace exaStamp
     // dst[i][off + c] = src[i][c] for c < nin, the type embedding of the atom for nin <= c < dim
     struct RowsInFunctor
     {
-      const int* ilist;
+      const int* central_atoms;
       const int* type;
       const double* src;
       int sstride;
@@ -115,7 +115,7 @@ namespace exaStamp
       {
         const size_t q = x / dim;
         const int c = int( x % dim );
-        const size_t i = size_t( ilist[q] );
+        const size_t i = size_t( central_atoms[q] );
         dst[ i * dstride + off + c ] = c < nin ? src[ i * sstride + c ] : tebd[ size_t( type[i] ) * tdim + ( c - nin ) ];
       }
     };
@@ -123,7 +123,7 @@ namespace exaStamp
     // dst[i][c] = src[i][off + c], c < n
     struct RowsOutFunctor
     {
-      const int* ilist;
+      const int* central_atoms;
       const double* src;
       int sstride, off;
       double* dst;
@@ -132,7 +132,7 @@ namespace exaStamp
       {
         const size_t q = x / n;
         const int c = int( x % n );
-        const size_t i = size_t( ilist[q] );
+        const size_t i = size_t( central_atoms[q] );
         dst[ i * dstride + c ] = src[ i * sstride + off + c ];
       }
     };
@@ -171,20 +171,20 @@ namespace exaStamp
           const size_t nq = atten_gpu::set_chunk( P, B, k );
           pec.block( nq, atten_gpu::ForwardFunctor{ v, P.g, P.sc, B.DESC.data() }, "atten_forward" );
         }
-        pec.flat( size_t( P.inum ) * dim, RowsInFunctor{ P.bv.ilist, P.bv.type, B.DESC.data(), v.nd, D, stride, off, v.nd, dim, v.a.tebd, v.a.tebd_dim },
+        pec.flat( size_t( P.n_central ) * dim, RowsInFunctor{ P.bv.central_atoms, P.bv.type, B.DESC.data(), v.nd, D, stride, off, v.nd, dim, v.a.tebd, v.a.tebd_dim },
                   "atten_rows" );
       }
 
-      // from dE/dD[i][off .. off + nd): forces (eV / length) and virials of the part added into f [3 n_nodes], vatom [9 n_nodes]
+      // from dE/dD[i][off .. off + nd): forces (eV / length) and virials of the part added into f [3 n_nodes], virial_atom [9 n_nodes]
       template<class LaunchT>
-      void backward_rows( const double* dD, int stride, int off, double* f, double* vatom, const LaunchT& pec )
+      void backward_rows( const double* dD, int stride, int off, double* f, double* virial_atom, const LaunchT& pec )
       {
-        pec.flat( size_t( P.inum ) * v.nd, RowsOutFunctor{ P.bv.ilist, dD, stride, off, B.DDESC.data(), v.nd, v.nd }, "atten_rows" );
+        pec.flat( size_t( P.n_central ) * v.nd, RowsOutFunctor{ P.bv.central_atoms, dD, stride, off, B.DDESC.data(), v.nd, v.nd }, "atten_rows" );
         for(size_t k = 0; k + 1 < P.cuts.size(); k++)
         {
           const size_t nq = atten_gpu::set_chunk( P, B, k );
           pec.block( nq, atten_gpu::ForwardFunctor{ v, P.g, P.sc, B.DESC.data() }, "atten_forward" );
-          pec.block( nq, atten_gpu::BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), f, vatom }, "atten_backward" );
+          pec.block( nq, atten_gpu::BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), f, virial_atom }, "atten_backward" );
         }
       }
     };
@@ -197,7 +197,7 @@ namespace exaStamp
       const DeepmdContext* built_for = nullptr;
       bool ok = false;
       mlip_utils::FlatBonds flat;                         // central atoms when there is no attention part
-      CudaMMVector<double> D, dD, f, eatom, vatom, FX;
+      CudaMMVector<double> D, dD, f, energy_atom, virial_atom, FX;
     };
 
     // false (nothing computed) when a part runs on the host only. pair_pass( const RowsOp& ) runs a cell-pair pass with the
@@ -247,13 +247,13 @@ namespace exaStamp
           mlip_utils::gather_bonds_gpu( grid, chunk_neighbors, domain, sp, c.ntypes, c.rcut, false, B.flat, bv, out, pec );
         }
       }
-      const int inum = bv.inum;
+      const int n_central = bv.n_central;
 
       atten_gpu::grow( B.D, n_nodes * nd + 1 ); atten_gpu::grow( B.dD, n_nodes * nd + 1 );
-      atten_gpu::grow( B.f, 3 * n_nodes + 1 ); atten_gpu::grow( B.eatom, n_nodes + 1 ); atten_gpu::grow( B.vatom, 9 * n_nodes + 1 );
+      atten_gpu::grow( B.f, 3 * n_nodes + 1 ); atten_gpu::grow( B.energy_atom, n_nodes + 1 ); atten_gpu::grow( B.virial_atom, 9 * n_nodes + 1 );
       pec.flat( 3 * n_nodes, dpa3_gpu::ZeroFunctor{ B.f.data() }, "hybrid_zero" );
-      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.vatom.data() }, "hybrid_zero" );
-      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.eatom.data() }, "hybrid_zero" );
+      pec.flat( 9 * n_nodes, dpa3_gpu::ZeroFunctor{ B.virial_atom.data() }, "hybrid_zero" );
+      pec.flat( n_nodes, dpa3_gpu::ZeroFunctor{ B.energy_atom.data() }, "hybrid_zero" );
 
       // ---- forward parts, concatenated descriptor
       {
@@ -281,11 +281,11 @@ namespace exaStamp
         const int gw = std::max( wmax, nd );
         const int kx = gw + 2 * nlmax * wmax + 3 * gw;
         const size_t per = std::max( size_t(1), size_t( scratch_gb * 1e9 / 8.0 ) / size_t(kx) );
-        atten_gpu::grow( B.FX, std::min( per, size_t( std::max( inum, 1 ) ) ) * kx + 1 );
-        for(size_t q0 = 0; q0 < size_t(inum); q0 += per)
+        atten_gpu::grow( B.FX, std::min( per, size_t( std::max( n_central, 1 ) ) ) * kx + 1 );
+        for(size_t q0 = 0; q0 < size_t(n_central); q0 += per)
         {
-          const size_t nq = std::min( per, size_t(inum) - q0 );
-          pec.block( nq, dpa3_gpu::FitFunctor{ top, nd, 0, 0, nullptr, bv.ilist + q0, bv.type, B.D.data(), B.dD.data(), B.eatom.data(),
+          const size_t nq = std::min( per, size_t(n_central) - q0 );
+          pec.block( nq, dpa3_gpu::FitFunctor{ top, nd, 0, 0, nullptr, bv.central_atoms + q0, bv.type, B.D.data(), B.dD.data(), B.energy_atom.data(),
                                                B.FX.data(), kx, wmax, gw }, "hybrid_fit" );
         }
       }
@@ -296,13 +296,13 @@ namespace exaStamp
         for(int k = 0; k < ns; k++)
         {
           const DeepmdContext& s = *c.subs[k];
-          if( B.atten[k] ) B.atten[k]->backward_rows( B.dD.data(), nd, off, B.f.data(), B.vatom.data(), pec );
+          if( B.atten[k] ) B.atten[k]->backward_rows( B.dD.data(), nd, off, B.f.data(), B.virial_atom.data(), pec );
           else pair_pass( RowsOp{ DeepmdForceOp{ DeepmdModelView( s, conv_energy ) }, poff, nullptr, B.dD.data(), nd, off, s.dim, 1 } );
           off += s.dim;
         }
       }
       pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), poff, B.f.data(),
-                B.eatom.data(), B.vatom.data(), conv_energy }, "hybrid_scatter" );
+                B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "hybrid_scatter" );
       return true;
     }
   }
