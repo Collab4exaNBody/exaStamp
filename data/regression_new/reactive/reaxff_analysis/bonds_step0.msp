@@ -9,7 +9,7 @@ species:
 
 init_parameters:
   - species
-  - reaxff_init: { file: lammps/ffield.reax }
+  - reaxff_init: { file: ../../../potentials/ffield.reax.rdx }
 
 compute_force_prolog:
   - zero_force_energy: { ghost: true }

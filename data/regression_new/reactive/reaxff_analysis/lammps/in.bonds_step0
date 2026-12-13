@@ -9,6 +9,6 @@ set type 2 charge  0.1
 set type 3 charge -0.25
 set type 4 charge -0.1
 pair_style      reaxff NULL checkqeq no
-pair_coeff      * * ffield.reax C H O N
+pair_coeff      * * ../../../../potentials/ffield.reax.rdx C H O N
 fix bonds all reaxff/bonds 1 bonds_lammps.reaxc
 run 0

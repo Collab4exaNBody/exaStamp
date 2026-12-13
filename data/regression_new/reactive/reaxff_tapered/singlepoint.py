@@ -4,9 +4,10 @@ A base msp (e.g. ../reaxff_rdx/forces_fixedq.msp: species, reaxff_init, compute_
 is patched for each evaluation: options appended to reaxff_init, positions from a given extended xyz, output to a
 temporary directory. Energies are the sum of the per-atom energies (kcal/mol), forces in kcal/mol/ang, by id.
 """
-import os, re, subprocess, tempfile, concurrent.futures as cf
+import os, re, shutil, subprocess, tempfile, concurrent.futures as cf
 
-EXASTAMP = os.environ.get('EXASTAMP', '/local_home/lafourcadep/CODES/ATOMISTIC/EXANBODY/builds/build_exastamp_qeq_reaxff_cpu/exaStamp')
+# exaStamp launcher: $EXASTAMP, else exaStamp in the PATH (e.g. the wrapper of a build directory)
+EXASTAMP = os.environ.get('EXASTAMP') or shutil.which('exaStamp')
 
 
 def read_xyz(path):
@@ -53,6 +54,8 @@ def make_msp(base, xyz, out, opts):
 
 
 def single_point(base, lat, atoms, opts='', threads=2):
+    if not EXASTAMP:
+        raise RuntimeError('exaStamp not found: set EXASTAMP to the exaStamp launcher or put it in the PATH')
     with tempfile.TemporaryDirectory(dir=os.environ.get('SP_TMP')) as td:
         xyz, out, msp = (os.path.join(td, f) for f in ('in.xyz', 'out.xyz', 'run.msp'))
         write_xyz(xyz, lat, atoms)

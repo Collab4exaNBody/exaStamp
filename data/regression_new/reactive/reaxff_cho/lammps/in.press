@@ -4,7 +4,7 @@ atom_style      charge
 read_data       data.CHO
 replicate       2 2 2
 pair_style      reaxff NULL checkqeq no
-pair_coeff      * * ffield.reax.cho H C O
+pair_coeff      * * ../../../../potentials/ffield.reax.cho H C O
 fix qeq all qeq/reaxff 1 0.0 10.0 1e-6 param.qeq.reax
 compute reax all pair reaxff
 compute pe all pe/atom
