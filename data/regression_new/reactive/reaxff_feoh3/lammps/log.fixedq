@@ -1,0 +1,101 @@
+LAMMPS (4 Jul 2026 - Development - 8a5d536b39-modified)
+OMP_NUM_THREADS environment is not set. Defaulting to 1 thread.
+  using 1 OpenMP thread(s) per MPI task
+# Reference for exaStamp ReaxFF with hydrogen bonds: FeOH3 x8 (840 atoms), fixed charges, no QEq, no tabulation.
+units           real
+atom_style      charge
+read_data       data.FeOH3
+Reading data file ...
+  orthogonal box = (0 0 0) to (25 25 25)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  105 atoms
+  read_data CPU = 0.001 seconds
+replicate       2 2 2
+Replication is creating a 2x2x2 = 8 times larger system...
+  orthogonal box = (0 0 0) to (50 50 50)
+  1 by 1 by 1 MPI processor grid
+  840 atoms
+  replicate CPU = 0.000 seconds
+set type 1 charge  0.1
+Setting atom values ...
+  360 settings made for charge
+set type 2 charge -0.2
+Setting atom values ...
+  360 settings made for charge
+set type 3 charge 0.3
+Setting atom values ...
+  120 settings made for charge
+pair_style      reaxff NULL checkqeq no
+pair_coeff      * * ffield.reax.Fe_O_C_H H O Fe
+Reading potential file ffield.reax.Fe_O_C_H with DATE: 2011-02-18
+compute reax all pair reaxff
+compute pe all pe/atom
+thermo_style    custom step pe c_reax[1] c_reax[2] c_reax[3] c_reax[4] c_reax[5] c_reax[6] c_reax[7] c_reax[8] c_reax[9] c_reax[10] c_reax[11] c_reax[12] c_reax[13] c_reax[14]
+thermo_modify   format float %20.12g
+write_dump      all custom feoh3x8.dump id type x y z q modify sort id format float %20.14g
+WARNING: Calling write_dump before a full system init (src/write_dump.cpp:87)
+run             0
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+
+- pair reaxff command: https://doi.org/10.1016/j.parco.2011.08.005
+
+@Article{Aktulga12,
+ author = {H. M. Aktulga and J. C. Fogarty and S. A. Pandit and A. Y. Grama},
+ title = {Parallel Reactive Molecular Dynamics: {N}umerical Methods and Algorithmic Techniques},
+ journal = {Parallel Computing},
+ year =    2012,
+ volume =  38,
+ number =  {4--5},
+ pages =   {245--259}
+}
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+WARNING: No fixes with time integration, atoms won't move
+For more information see https://docs.lammps.org/err0028 (src/verlet.cpp:60)
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 12
+  ghost atom cutoff = 12
+  binsize = 6, bins = 9 9 9
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair reaxff, perpetual
+      attributes: half, newton off, ghost
+      pair build: half/bin/ghost/newtoff
+      stencil: full/ghost/bin/3d
+      bin: standard
+Per MPI rank memory allocation (min/avg/max) = 39.49 | 39.49 | 39.49 Mbytes
+   Step         PotEng       c_reax[1]      c_reax[2]      c_reax[3]      c_reax[4]      c_reax[5]      c_reax[6]      c_reax[7]      c_reax[8]      c_reax[9]      c_reax[10]     c_reax[11]     c_reax[12]     c_reax[13]     c_reax[14]  
+         0        -70444.6024346        -73941.605807       -802.942078717   -1.08341572214e-07                    0        2368.73427409                    0                    0        -14.269484443                    0                    0          10322.27237       -3774.85982517                    0        -4601.9318832
+Loop time of 1.1e-06 on 1 procs for 0 steps with 840 atoms
+
+0.0% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 0          | 0          | 0          |   0.0 |  0.00
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 0          | 0          | 0          |   0.0 |  0.00
+Output  | 0          | 0          | 0          |   0.0 |  0.00
+Modify  | 0          | 0          | 0          |   0.0 |  0.00
+Other   |            | 1.1e-06    |            |       |100.00
+
+Nlocal:            840 ave         840 max         840 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:           1812 ave        1812 max        1812 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:          24901 ave       24901 max       24901 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 24901
+Ave neighs/atom = 29.644048
+Neighbor list builds = 0
+Dangerous builds = 0
+write_dump      all custom feoh3x8_forces.dump id type x y z q fx fy fz c_pe modify sort id format float %20.14g
+Total wall time: 0:00:00

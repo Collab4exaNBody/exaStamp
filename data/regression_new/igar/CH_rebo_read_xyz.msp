@@ -18,12 +18,7 @@ langevin_thermostat:
 numerical_scheme: verlet_lnvt
 
 rebo_compute_force:
-  - rebo_bond_order
-  - ghost_update_opt: { opt_fields: [ "NijC", "NijH" ] }
-  - rebo_conjugation
-  - ghost_update_opt: { opt_fields: [ "Nconj" ] }
-  - rebo_pairwise
-  - rebo_manybody
+  - rebo_force
 
 compute_force:
   - rebo_compute_force
@@ -44,7 +39,7 @@ preinit_rcut_max:
 # Update forces of non-ghost particles from their ghosts
 # before pushing total force to acceleration
 compute_force_epilog:
-  - update_force_from_ghost
+  - update_virial_force_energy_from_ghost
   - force_to_accel
 
 setup_system:
