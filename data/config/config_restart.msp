@@ -40,7 +40,8 @@ write_restart_if_triggered:
 # minimizer step and counters) append their save operator here, and their restore operator to
 # init_epilog (after the restart file is read). See config_nose_hoover.msp for an example.
 # Supported by write_dump_atoms, write_dump_rigidmol and write_dump_molecule (and their readers).
-save_restart_extra_state: nop
+save_restart_extra_state:
+  - save_particle_groups_restart_state # particle groups (particle_group), if any
 
 ######################################################################################################
 ######################################################################################################
