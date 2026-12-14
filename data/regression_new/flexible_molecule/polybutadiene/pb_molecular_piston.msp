@@ -1,0 +1,69 @@
+# no-seq
+# Piston-driven shock in a molecular material (polybutadiene, flexible molecules).
+#
+#   x = 0 ...... 12 ang ............................ 60 ang ...... 76.3 ang (periodic)
+#       | PISTON |   sample (shocked from the left)   |    ANVIL    |
+#       2 km/s ->                                        frozen
+#
+# - Piston and anvil are particle groups: their membership is decided once, at setup, and does not change when
+#   particles move (a geometric region would capture the sample particles that the piston pushes into it).
+# - Groups take whole molecules, so no bond is shared between a constrained atom and a free one:
+#     PISTON: molecules with at least one atom in PISTON_BOX (molecules: any)
+#     ANVIL : molecules with all their atoms in ANVIL_BOX (molecules: all). Molecules crossing the periodic
+#             boundary at x = 0 belong to the piston only.
+# - freeze_particles runs in particle_constraints, once all forces are final (after the ghost force reduction):
+#   piston atoms move by exactly velocity*dt per step, anvil atoms do not move.
+# - Groups are stored in restart files and restored on restart (particle_group skips its selection then).
+#
+# Note: the thermodynamic output (temperature, pressure) includes the piston and the anvil.
+
+includes:
+  - config_molecule.msp
+
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_pb_condensed"
+      stampinput: "DONNEES_pb_condensed"
+  - particle_group: { name: PISTON, region: PISTON_BOX, molecules: any }
+  - particle_group: { name: ANVIL, region: ANVIL_BOX, molecules: all }
+
+particle_regions:
+  - PISTON_BOX:
+      bounds: [ [ -1 ang, -1 ang, -1 ang ], [ 12 ang, 100 ang, 100 ang ] ]
+  - ANVIL_BOX:
+      bounds: [ [ 60 ang, -1 ang, -1 ang ], [ 100 ang, 100 ang, 100 ang ] ]
+
++particle_constraints:
+  - freeze_particles: { group: ANVIL }
+  - freeze_particles: { group: PISTON, velocity: [ 2000 m/s, 0 m/s, 0 m/s ] }
+
+compute_bonding_forces:
+  - compute_force_bond:
+      compute_virial: true
+  - compute_force_bend:
+      compute_virial: true
+  - compute_force_torsion:
+      compute_virial: true
+  - compute_force_improper:
+      compute_virial: true
+  - intramolecular_pair_force:
+      compute_virial: true
+
+write_snapshot:
+  - timestep_file: "pb_piston_%09d.xyz"
+  - write_xyz: { fields: [ id, velocity ] }
+
+# test settings (regression run, 100 steps). Production: max_iteration: 2000 (1 ps, the piston moves by 20 ang and
+# the shock reaches the anvil), simulation_snapshot_frequency: 100, simulation_restart_frequency: 1000
+global:
+  dt: 0.5 fs
+  rcut_inc: 2.0 ang
+  max_iteration: 100
+  simulation_thermostate_screen_frequency: 10
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

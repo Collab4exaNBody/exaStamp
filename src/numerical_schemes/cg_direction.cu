@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 
 #include <mpi.h>
 #include <memory>
@@ -51,43 +51,19 @@ namespace exaStamp
 
     inline void execute () override final
     {
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
       const double beta_val = *beta;
 
-      double local_max = 0.0;
-      double local_dot = 0.0;
-
-#     pragma omp parallel
+      MinimizerSumMax value = {};
+      if( grid->number_of_cells() > 0 )
       {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) reduction(max:local_max) reduction(+:local_dot) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          const auto* __restrict__ fx = cells[i][field::fx];
-          const auto* __restrict__ fy = cells[i][field::fy];
-          const auto* __restrict__ fz = cells[i][field::fz];
-          auto* __restrict__ hx = cells[i][field::vx];
-          auto* __restrict__ hy = cells[i][field::vy];
-          auto* __restrict__ hz = cells[i][field::vz];
-          for(size_t j=0;j<n;j++)
-          {
-            const double Fx = fx[j], Fy = fy[j], Fz = fz[j];
-            const double Hx = Fx + beta_val * hx[j];
-            const double Hy = Fy + beta_val * hy[j];
-            const double Hz = Fz + beta_val * hz[j];
-            hx[j] = Hx; hy[j] = Hy; hz[j] = Hz;
-            local_dot += Fx*Hx + Fy*Hy + Fz*Hz;
-            local_max = std::max( local_max , std::sqrt( Hx*Hx + Hy*Hy + Hz*Hz ) );
-          }
-        }
-        GRID_OMP_FOR_END
+        CGDirectionUpdateFunctor func = { beta_val };
+        field_accessor_tuple_from_field_set_t< FieldSet<field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz> > cp_fields = {};
+        compute_cell_particles( *grid , false , func , cp_fields , parallel_execution_context() );
+        reduce_cell_particles( *grid , false , CGDirectionReduce{} , value , FieldSet<field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz>{} , parallel_execution_context() );
       }
 
-      double global_max = local_max;
-      double global_dot = local_dot;
+      double global_max = value.max;
+      double global_dot = value.sum_a;
       MPI_Allreduce( MPI_IN_PLACE , &global_max , 1 , MPI_DOUBLE , MPI_MAX , *mpi );
       MPI_Allreduce( MPI_IN_PLACE , &global_dot , 1 , MPI_DOUBLE , MPI_SUM , *mpi );
 
@@ -96,6 +72,7 @@ namespace exaStamp
 
       ldbg << "CGDirection: beta="<<beta_val<<", dir_max="<<global_max<<", slope="<<(*slope)<<std::endl;
     }
+
   };
 
   template<class GridT> using CGDirectionTmpl = CGDirection<GridT>;

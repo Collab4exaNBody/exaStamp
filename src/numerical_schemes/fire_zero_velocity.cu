@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 
 #include <memory>
 
@@ -41,31 +41,11 @@ namespace exaStamp
 
     inline void execute () override final
     {
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
-
-#     pragma omp parallel
-      {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          auto* __restrict__ vx = cells[i][field::vx];
-          auto* __restrict__ vy = cells[i][field::vy];
-          auto* __restrict__ vz = cells[i][field::vz];
-#         pragma omp simd
-          for(size_t j=0;j<n;j++)
-          {
-            vx[j] = 0.0;
-            vy[j] = 0.0;
-            vz[j] = 0.0;
-          }
-        }
-        GRID_OMP_FOR_END
-      }
+      if( grid->number_of_cells() == 0 ) return;
+      field_accessor_tuple_from_field_set_t< FieldSet<field::_vx,field::_vy,field::_vz> > cp_fields = {};
+      compute_cell_particles( *grid , false , FIREZeroVelocityFunctor{} , cp_fields , parallel_execution_context() );
     }
+
   };
 
   template<class GridT> using FIREZeroVelocityTmpl = FIREZeroVelocity<GridT>;

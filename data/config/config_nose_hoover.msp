@@ -8,6 +8,10 @@
   
 +init_epilog:
   - init_nose_hoover
+  - restore_nose_hoover_restart_state   # chains, barostat velocities and reference box, if read from a restart file
+
++save_restart_extra_state:
+  - save_nose_hoover_restart_state
 
 nose_hoover_additional_step:  
   - setup_nose_hoover

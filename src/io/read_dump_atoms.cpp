@@ -61,6 +61,7 @@ namespace exaStamp
     ADD_SLOT( GridT       , grid     , INPUT_OUTPUT );
     ADD_SLOT( Domain      , domain   , INPUT_OUTPUT );
     ADD_SLOT( ParticleSpecies , species , INPUT_OUTPUT , ParticleSpecies{} );
+    ADD_SLOT( RestartExtraState , restart_extra_state , OUTPUT , DocString{"integrator state (thermostat/barostat chains, ...) found in the file"} );
 
   public:
     inline void execute () override final
@@ -70,6 +71,7 @@ namespace exaStamp
       *physical_time = 0.0;
       *timestep = 0;
       auto dump_filter = make_atom_dump_filter(*grid,*species,ldbg,dump_field_set);
+      dump_filter.restart_state_in = restart_extra_state.get_pointer();
       if( scale_cell_size.has_value() )
       {
         dump_filter.scale_cell_size = *scale_cell_size;

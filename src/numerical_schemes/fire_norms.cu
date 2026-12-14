@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 
 #include <mpi.h>
 #include <memory>
@@ -49,45 +49,20 @@ namespace exaStamp
 
     inline void execute () override final
     {
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
-
-      double local_force_sqnorm = 0.0;
-      double local_veloc_sqnorm = 0.0;
-
-#     pragma omp parallel
+      MinimizerSumMax value = {};
+      if( grid->number_of_cells() > 0 )
       {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) reduction(+:local_force_sqnorm) reduction(+:local_veloc_sqnorm) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          const auto* __restrict__ fx = cells[i][field::fx];
-          const auto* __restrict__ fy = cells[i][field::fy];
-          const auto* __restrict__ fz = cells[i][field::fz];
-          const auto* __restrict__ vx = cells[i][field::vx];
-          const auto* __restrict__ vy = cells[i][field::vy];
-          const auto* __restrict__ vz = cells[i][field::vz];
-          for(size_t j=0;j<n;j++)
-          {
-            local_force_sqnorm += fx[j]*fx[j] + fy[j]*fy[j] + fz[j]*fz[j];
-            local_veloc_sqnorm += vx[j]*vx[j] + vy[j]*vy[j] + vz[j]*vz[j];
-          }
-        }
-        GRID_OMP_FOR_END
+        reduce_cell_particles( *grid , false , FIRENormsReduce{} , value , FieldSet<field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz>{} , parallel_execution_context() );
       }
 
-      double global_force_sqnorm = local_force_sqnorm;
-      double global_veloc_sqnorm = local_veloc_sqnorm;
-      MPI_Allreduce( MPI_IN_PLACE , &global_force_sqnorm , 1 , MPI_DOUBLE , MPI_SUM , *mpi );
-      MPI_Allreduce( MPI_IN_PLACE , &global_veloc_sqnorm , 1 , MPI_DOUBLE , MPI_SUM , *mpi );
+      double global_sqnorm[2] = { value.sum_a , value.sum_b };
+      MPI_Allreduce( MPI_IN_PLACE , global_sqnorm , 2 , MPI_DOUBLE , MPI_SUM , *mpi );
 
-      *force_sqnorm = global_force_sqnorm;
-      *veloc_sqnorm = global_veloc_sqnorm;
-
-      ldbg << "FIRENorms: force_sqnorm="<<global_force_sqnorm<<", veloc_sqnorm="<<global_veloc_sqnorm<<std::endl;
+      *force_sqnorm = global_sqnorm[0];
+      *veloc_sqnorm = global_sqnorm[1];
+      ldbg << "FIRENorms: force_sqnorm="<<global_sqnorm[0]<<", veloc_sqnorm="<<global_sqnorm[1]<<std::endl;
     }
+
   };
 
   template<class GridT> using FIRENormsTmpl = FIRENorms<GridT>;

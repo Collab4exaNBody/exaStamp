@@ -22,6 +22,7 @@ under the License.
 #include <exaStamp/particle_species/particle_specie.h>
 #include <onika/soatl/field_tuple.h>
 #include <exanb/io/sim_dump_io.h>
+#include <exaStamp/restart_extra_state.h>
 #include <iostream>
 
 #include <onika/math/basic_types_operators.h>
@@ -70,6 +71,12 @@ namespace exaStamp
 
     // optional cell size scaling
     double scale_cell_size = 1.0;
+
+    // optional integrator state (thermostat/barostat chains, ...), stored after species and optional_header_io data.
+    // writing: entries of restart_state_out saved at restart_state_timestep. reading: block, if any, goes to restart_state_in
+    const RestartExtraState* restart_state_out = nullptr;
+    int64_t restart_state_timestep = -1;
+    RestartExtraState* restart_state_in = nullptr;
 
     // optional modification of domain periodicity
     bool override_periodicity = false;
@@ -276,6 +283,11 @@ namespace exaStamp
       n += write_func( n_species );
       for(const auto& sp : particle_species) { n += write_func( sp ); }
       n += optional_header_io.write_optional_header( write_func );
+      if( restart_state_out != nullptr && restart_state_out->count_entries_at( restart_state_timestep ) > 0 )
+      {
+        ldbg << "write "<< restart_state_out->count_entries_at( restart_state_timestep ) << " integrator state entries" << std::endl;
+        n += restart_state_out->write_entries( write_func , restart_state_timestep );
+      }
       return n;
     }
 
@@ -329,6 +341,11 @@ namespace exaStamp
         }
       }
       n += optional_header_io.read_optional_header( read_func );
+      if( restart_state_in != nullptr )
+      {
+        n += restart_state_in->read_entries( read_func );
+        ldbg << "read "<< restart_state_in->m_entries.size() << " integrator state entries" << std::endl;
+      }
       return n;
     }
 
