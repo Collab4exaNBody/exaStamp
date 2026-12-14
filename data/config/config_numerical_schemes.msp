@@ -9,10 +9,17 @@ compute_force_prolog: zero_force_energy
 compute_force: nop
 compute_force_epilog: force_to_accel
 
+# Particle constraints (e.g. freeze_particles), applied once forces are final: after the ghost to owner force
+# reduction and after force_to_accel, so force fields hold accelerations here. A particle with zero velocity and
+# acceleration does not move in the following position update.
+# usage: +particle_constraints: [ freeze_particles: { region: BOTTOM } ]
+particle_constraints: nop
+
 compute_all_forces_energy:
   - compute_force_prolog
   - compute_force
   - compute_force_epilog
+  - particle_constraints
 
 ######################################################################################################
 ######################################################################################################
@@ -67,6 +74,7 @@ verlet_lnvt:
     - compute_force
     - langevin_thermostat
     - compute_force_epilog
+    - particle_constraints
     - verlet_second_half
     - load_balance_auto_tune_end
 
@@ -85,6 +93,7 @@ verlet_bnvt:
     - compute_force_prolog
     - compute_force
     - compute_force_epilog
+    - particle_constraints
     - verlet_second_half
     - simulation_thermodynamic_state
     - berendsen_thermostat

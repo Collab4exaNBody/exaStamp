@@ -22,6 +22,7 @@ numerical_scheme_verlet_speculative:
     - zero_force_energy
     - compute_force
     - force_to_accel
+    - particle_constraints
     - trigger_move_particles_end
     - update_particles_full:
        condition: trigger_move_particles
@@ -31,6 +32,7 @@ numerical_scheme_verlet_speculative:
         - zero_force_energy
         - compute_force
         - force_to_accel
+        - particle_constraints
     - push_f_v: { dt_scale: 0.5 }
     - loadbalance_log_helper:
         rebind: { lb_flag: trigger_load_balance , move_flag: trigger_move_particles }
