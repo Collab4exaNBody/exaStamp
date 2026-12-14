@@ -1,0 +1,16 @@
+# Restart continuity: FIRE minimizer: adaptive step, mixing parameter, counters, velocities.
+# Steps 10 -> 20 from fire_step10.MpiIO, compared to the references of fire.msp. See common.yaml.
+includes:
+  - common.yaml
+  - config_fire.msp
++global:
+  simulation_restart_frequency: -1
+  fire_tolerance: 1.0e-9
+  fire_dt_start: 1.0e-3 ps
+  fire_dt: 1.0e-3 ps
+restart_state_check_files:
+  - check_values: { file: ref_fire.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_fire_thermo.yaml }
+setup_system:
+  - read_dump_atoms:
+      filename: fire_step10.MpiIO

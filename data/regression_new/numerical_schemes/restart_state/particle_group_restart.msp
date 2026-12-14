@@ -1,0 +1,25 @@
+# Restart continuity: particle groups (frozen BOTTOM slab, piston TOP slab at -1000 m/s).
+# Their membership is saved in the restart file and restored. Geometric regions would not do: the restart file
+# stores wrapped positions, so an atom near the periodic boundary z = 27.84 is at z ~ 0 after restart and a region
+# z < 5 would catch it, while the continuous run still has it at z ~ 27.84.
+# Steps 10 -> 20 from particle_group_step10.MpiIO, compared to the references of particle_group.msp. See common.yaml.
+includes:
+  - common.yaml
+particle_regions:
+  - TOP:
+      bounds: [ [ -1 ang, -1 ang, 20 ang ], [ 100 ang, 100 ang, 100 ang ] ]
+  - BOTTOM:
+      bounds: [ [ -1 ang, -1 ang, -1 ang ], [ 100 ang, 100 ang, 5 ang ] ]
++particle_constraints:
+  - freeze_particles: { group: BOTTOM }
+  - freeze_particles: { group: PISTON, velocity: [ 0 m/s, 0 m/s, -1000 m/s ] }
++global:
+  simulation_restart_frequency: -1
+restart_state_check_files:
+  - check_values: { file: ref_particle_group.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_particle_group_thermo.yaml }
+setup_system:
+  - read_dump_atoms:
+      filename: particle_group_step10.MpiIO
+  - particle_group: { name: PISTON, region: TOP }     # restored from the restart file, not selected again
+  - particle_group: { name: BOTTOM, region: BOTTOM }

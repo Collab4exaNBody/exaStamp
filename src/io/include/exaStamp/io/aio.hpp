@@ -637,6 +637,32 @@ AIO_INLINE bool is_empty_or_comment(const char* p, char comment) noexcept {
 #include <unistd.h>
 #include <utility>
 
+// Portability: macOS (and other non-glibc systems) have neither memrchr nor posix_fadvise.
+namespace aio::detail {
+
+inline const void* memrchr_portable(const void* s, int c, std::size_t n) noexcept {
+#if defined(__GLIBC__)
+  return ::memrchr(s, c, n);
+#else
+  const unsigned char* const first = static_cast<const unsigned char*>(s);
+  for (const unsigned char* p = first + n; p != first;)
+    if (*--p == static_cast<unsigned char>(c))
+      return p;
+  return nullptr;
+#endif
+}
+
+// Hint the kernel that `fd` is read sequentially (no-op where unsupported).
+inline void fadvise_sequential(int fd) noexcept {
+#if defined(POSIX_FADV_SEQUENTIAL)
+  ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+#else
+  (void)fd;
+#endif
+}
+
+} // namespace aio::detail
+
 
 namespace aio::text {
 
@@ -820,7 +846,7 @@ private:
     m_body_end = m_map;
     if (m_size > kPadding) {
       // last '\n' strictly before size - kPadding
-      const void* nl = ::memrchr(m_map, '\n', m_size - kPadding);
+      const void* nl = ::aio::detail::memrchr_portable(m_map, '\n', m_size - kPadding);
       if (nl)
         m_body_end = static_cast<const char*>(nl) + 1;
     }
@@ -950,7 +976,7 @@ public:
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
       return make_error(Errc::Io, 0, 0, "cannot open '%.60s': %s", path, std::strerror(errno));
-    ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+    ::aio::detail::fadvise_sequential(fd);
     return Result<ReadSource>(ReadSource(fd, true));
   }
 
@@ -981,7 +1007,7 @@ public:
         len += static_cast<std::size_t>(n);
       }
 
-      const void* nl = (len > scan_from) ? ::memrchr(buf + scan_from, '\n', len - scan_from) : nullptr;
+      const void* nl = (len > scan_from) ? ::aio::detail::memrchr_portable(buf + scan_from, '\n', len - scan_from) : nullptr;
       if (nl) {
         const std::size_t wlen = static_cast<std::size_t>(static_cast<const char*>(nl) - buf) + 1;
         m_carry_off = wlen;
@@ -1264,6 +1290,113 @@ constexpr bool has_seq_at(std::span<const std::string_view> tokens, std::size_t 
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+
+// Floating-point std::from_chars is missing from libc++ when targeting older systems (macOS < 26):
+// fall back to strtod_l/strtof_l in the C locale on the longest prefix matching the
+// std::chars_format::general syntax, which keeps the from_chars semantics (no leading space,
+// no hex, no '+', out of range reported, value untouched on error).
+#if defined(_LIBCPP_VERSION) && defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) && \
+    !_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT
+#define AIO_FROM_CHARS_FP_FALLBACK 1
+#include <cerrno>
+#include <clocale>
+#include <cstdlib>
+#include <string>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+#endif
+
+namespace aio::detail {
+
+#if defined(AIO_FROM_CHARS_FP_FALLBACK)
+inline bool ascii_iequal_prefix(const char* b, const char* e, const char* word) noexcept {
+  for (; *word; ++word, ++b)
+    if (b == e || (*b | 0x20) != *word)
+      return false;
+  return true;
+}
+
+inline bool is_nan_payload_char(char c) noexcept {
+  return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || c == '_';
+}
+
+// End of the longest prefix of [b, e) matching the general floating-point syntax, or b if none.
+inline const char* match_general_float(const char* b, const char* e) noexcept {
+  const char* p = b;
+  if (p != e && *p == '-')
+    ++p;
+  if (ascii_iequal_prefix(p, e, "inf"))
+    return p + (ascii_iequal_prefix(p, e, "infinity") ? 8 : 3);
+  if (ascii_iequal_prefix(p, e, "nan")) {
+    p += 3;
+    if (p != e && *p == '(') {
+      const char* q = p + 1;
+      while (q != e && is_nan_payload_char(*q))
+        ++q;
+      if (q != e && *q == ')')
+        p = q + 1;
+    }
+    return p;
+  }
+  const char* d = p;
+  while (p != e && *p >= '0' && *p <= '9')
+    ++p;
+  bool digits = p != d;
+  if (p != e && *p == '.') {
+    const char* f = ++p;
+    while (p != e && *p >= '0' && *p <= '9')
+      ++p;
+    digits = digits || p != f;
+  }
+  if (!digits)
+    return b;
+  if (p != e && (*p == 'e' || *p == 'E')) {
+    const char* q = p + 1;
+    if (q != e && (*q == '+' || *q == '-'))
+      ++q;
+    const char* x = q;
+    while (q != e && *q >= '0' && *q <= '9')
+      ++q;
+    if (q != x)
+      p = q;
+  }
+  return p;
+}
+
+template <typename T>
+std::from_chars_result from_chars_fp(const char* b, const char* e, T& out) noexcept {
+  static_assert(std::is_same_v<T, double> || std::is_same_v<T, float>);
+  const char* m = match_general_float(b, e);
+  if (m == b)
+    return {b, std::errc::invalid_argument};
+  try {
+    static const locale_t c_locale = ::newlocale(LC_ALL_MASK, "C", locale_t(0));
+    const std::string tok(b, m); // strto*_l need a NUL-terminated string
+    char* end = nullptr;
+    errno = 0;
+    T v;
+    if constexpr (std::is_same_v<T, double>)
+      v = ::strtod_l(tok.c_str(), &end, c_locale);
+    else
+      v = ::strtof_l(tok.c_str(), &end, c_locale);
+    // strto* also flag subnormal results, which from_chars accepts: only overflow/underflow to zero fail
+    if (errno == ERANGE && (v == T(0) || v > std::numeric_limits<T>::max() || v < -std::numeric_limits<T>::max()))
+      return {m, std::errc::result_out_of_range};
+    out = v;
+    return {m, std::errc()};
+  } catch (...) {
+    return {b, std::errc::not_enough_memory};
+  }
+}
+#else
+template <typename T>
+inline std::from_chars_result from_chars_fp(const char* b, const char* e, T& out) noexcept {
+  return std::from_chars(b, e, out, std::chars_format::general);
+}
+#endif
+
+} // namespace aio::detail
 
 // ---- begin aio/text/detail/decimal_avx2.hpp ----
 // aio — SIMD fast path for plain decimals ("-12.345678901234", "157", ".5").
@@ -2228,7 +2361,7 @@ AIO_NOINLINE inline const char* parse_double_fallback(const char* s, const char*
   if (*s == '+')
     ++s;
   double v;
-  auto [ptr, ec] = std::from_chars(s, e, v, std::chars_format::general);
+  auto [ptr, ec] = ::aio::detail::from_chars_fp(s, e, v);
   if (ec != std::errc())
     return nullptr;
   out = v;
@@ -2466,7 +2599,7 @@ inline bool parse_number(std::string_view tok, T& out) noexcept {
   T v;
   std::from_chars_result r;
   if constexpr (std::is_floating_point_v<T>)
-    r = std::from_chars(b, end, v, std::chars_format::general);
+    r = ::aio::detail::from_chars_fp(b, end, v);
   else
     r = std::from_chars(b, end, v);
   if (r.ec != std::errc() || r.ptr != end)
@@ -2831,7 +2964,7 @@ Status with_source(const char* path, Fn&& fn) {
   if (fd < 0)
     return make_error(Errc::Io, 0, 0, "cannot open file: %s", std::strerror(errno));
   const Compression c = detail::detect_compression_fd(fd, path);
-  ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+  ::aio::detail::fadvise_sequential(fd);
   switch (c) {
   case Compression::None: {
     ReadSource<kFileBufferSize> src(fd, /*own=*/true);

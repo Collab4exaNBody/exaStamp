@@ -33,8 +33,37 @@ under the License.
 #include <string>
 #include <vector>
 
+// libc++ has no floating-point std::from_chars when targeting macOS < 26: use strtod_l in the C locale
+#if defined(_LIBCPP_VERSION) && defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) && \
+    !_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT
+#include <cerrno>
+#include <clocale>
+#include <cstdlib>
+#include <xlocale.h>
+#define IGAR_STRTOD_FALLBACK 1
+#endif
+
 namespace exaStamp
 {
+  namespace
+  {
+    // parses the whole token [p, q) as a double, returns false if it is not a valid number
+    inline bool igar_parse_double(const char *p, const char *q, double &v)
+    {
+#ifdef IGAR_STRTOD_FALLBACK
+      static const locale_t c_locale = ::newlocale(LC_ALL_MASK, "C", locale_t(0));
+      const std::string tok(p, q);
+      char *end = nullptr;
+      errno = 0;
+      v = ::strtod_l(tok.c_str(), &end, c_locale);
+      return !tok.empty() && end == tok.c_str() + tok.size() && !(errno == ERANGE && (v == 0.0 || std::isinf(v)));
+#else
+      const auto res = std::from_chars(p, q, v);
+      return res.ec == std::errc() && res.ptr == q;
+#endif
+    }
+  }
+
 
   using namespace exanb;
 
@@ -86,8 +115,7 @@ namespace exaStamp
           if (q == end && !eof) break;
           if (p == end) break;
           double v = 0.0;
-          const auto res = std::from_chars(p, q, v);
-          if (res.ec != std::errc() || res.ptr != q) fatal_error() << "igar_read_field: " << fname << ": bad value '" << std::string(p, q) << "' at index " << n << std::endl;
+          if (!igar_parse_double(p, q, v)) fatal_error() << "igar_read_field: " << fname << ": bad value '" << std::string(p, q) << "' at index " << n << std::endl;
           store(n++, v);
           p = q;
         }

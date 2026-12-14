@@ -1,0 +1,18 @@
+# Restart continuity: Nose-Hoover NVT: thermostat chain.
+# Steps 0 -> 20, writes the restart file of step 10. See common.yaml.
+includes:
+  - common.yaml
+  - config_nose_hoover.msp
+numerical_scheme: verlet_nhnvt
+init_nose_hoover:
+  algo: NVT
+  Tstart: 150. K
+  Tend:   300. K
+  Tdamp:  0.05 ps
+  tchain: 3
+write_restart:
+  - timestep_file: "nhnvt_%09d.MpiIO"
+  - write_dump_atoms
+restart_state_check_files:
+  - check_values: { file: ref_nhnvt.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_nhnvt_thermo.yaml }

@@ -1,0 +1,83 @@
+# Restart continuity of the numerical schemes with a dynamic state (thermostat / barostat chains, minimizer step and
+# counters, Langevin noise, particle groups), stored in restart files by save_restart_extra_state.
+#
+# Each case <c> has two decks, compared to the same committed references (ref_<c>.dat, ref_<c>_thermo.yaml):
+#   <c>.msp         : steps 0 -> 20 from a lattice. It also writes the restart file of step 10.
+#   <c>_restart.msp : steps 10 -> 20 from the committed restart file <c>_step10.MpiIO (copy of that file).
+# The restart deck passes only if the state stored in the restart file makes the continuation exact.
+# The decks do not depend on each other (no test ordering): both read only committed files.
+#
+# (Re)generating, only for an intentional change of the physics: run <c>.msp with rs_create_reference: true
+# (1 process, 1 thread), then copy ref_<c>.dat, ref_<c>_thermo.yaml and <c>_000000010.MpiIO (as <c>_step10.MpiIO)
+# back here. Restart files are named after the case: all decks of the folder run in the same directory.
+
+includes:
+  - config_update_symmetric_forces.msp
+
+species:
+  - Ni: { mass: 58.693 Da , z: 28 , charge: 0.0 e- }
+
+lj_compute_force:
+  parameters: { epsilon: 0.3729 eV , sigma: 2.2808 ang }
+  rcut: 4.1 ang
+
+compute_force: lj_compute_force
+
+# 2048 atoms, noise on positions so that minimizers have something to do
+lattice_setup:
+  - particle_types:
+      particle_type_map: { Ni: 0 }
+  - particle_type_add_properties:
+      Ni: { mass: 58.693 Da , z: 28 }
+  - domain:
+      cell_size: 6.96 ang
+      grid_dims: [ 4 , 4 , 4 ]
+      bounds: [ [ 0.0 ang , 0.0 ang , 0.0 ang ] , [ 27.84 ang , 27.84 ang , 27.84 ang ] ]
+      periodic: [ true , true , true ]
+      expandable: false
+      xform: [ [ 1 , 0 , 0 ] , [ 0 , 1 , 0 ] , [ 0 , 0 , 1 ] ]
+  - init_rcb_grid
+  - lattice:
+      structure: FCC
+      types: [ Ni , Ni , Ni , Ni ]
+      size: [ 3.48 ang , 3.48 ang , 3.48 ang ]
+  - gaussian_noise_r: { sigma: 0.05 ang , sigma_cut: 0.15 ang }
+  - init_temperature_new:
+      T: 150. K
+      override_velocities: true
+      add_velocities: false
+      scale_velocities: false
+      zero_linear_momentum: true
+      distribution: "gaussian"
+      deterministic_noise: true                 # drawn per domain cell: same velocities for seq, mt and par
+
+setup_system: lattice_setup
+
+global:
+  deterministic_noise: true
+  dt: 1e-3 ps
+  rcut_inc: 2.0 ang
+  max_iteration: 20
+  simulation_restart_frequency: 10
+  simulation_thermostate_screen_frequency: 10
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1
+  simulation_analysis_frequency: -1
+  rs_pos_threshold: 1.e-10
+  rs_vel_threshold: 1.e-10
+  rs_acc_threshold: 1.e-9
+  rs_thermo_threshold: 1.e-10
+  rs_create_reference: false
+
+# 'rebind' is applied only to a batch with a body, not to a registered operator name.
+# Each deck defines restart_state_check_files (check_values + check_thermodynamic_state with its reference files).
+restart_state_check:
+  rebind: { pos_threshold: rs_pos_threshold , vel_threshold: rs_vel_threshold , acc_threshold: rs_acc_threshold , rel_threshold: rs_thermo_threshold , create_if_missing: rs_create_reference }
+  body:
+    - restart_state_check_files
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - restart_state_check
