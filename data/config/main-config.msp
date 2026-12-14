@@ -100,9 +100,13 @@ hw_device_finalize:
 ############################## Simulation epilog (Write restart file) ################################
 ######################################################################################################
 
+# Stamped with the last completed step, as the restarts written during the run: simulation_epilog
+# runs after the last next_time_step, timestep is then the number of the next step to do
 write_final_restart:
-  - save_restart_extra_state
-  - write_restart
+  rebind: { timestep: completed_timestep , physical_time: completed_physical_time }
+  body:
+    - save_restart_extra_state
+    - write_restart
 
 # energies and virial of the final state (the last iteration may not have computed them)
 simulation_epilog:
@@ -146,6 +150,7 @@ end_iteration:
   - write_restart_if_triggered
   - perform_analysis_if_triggered
   - write_snapshot_if_triggered
+  - record_completed_step   # timestep/physical_time of this step, for the final restart
 
 # First iteration of MD trajectory
 first_iteration:
@@ -155,6 +160,7 @@ first_iteration:
   - default_thermostate_screen: { print_header: true }
   - default_thermostate_file
   - nose_hoover_additional_step
+  - record_completed_step
   - next_time_step
 
 # If Nose-Hoover scheme is used an additional step is required

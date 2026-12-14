@@ -217,6 +217,7 @@ fire_first_iteration:
       body: [ thermo_potential_energy ]
   - fire_progress_screen
   - default_thermostate_file
+  - record_completed_step
   - fire_next_iteration:
       rebind: { dt: fire_dt }
       body: [ next_time_step ]

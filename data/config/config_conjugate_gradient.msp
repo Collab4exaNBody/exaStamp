@@ -252,6 +252,7 @@ cg_first_iteration:
       body: [ thermo_potential_energy ]
   - cg_progress_screen
   - default_thermostate_file
+  - record_completed_step
   - cg_next_iteration:
       rebind: { dt: cg_dt }
       body: [ next_time_step ]
