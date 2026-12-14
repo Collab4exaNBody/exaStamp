@@ -63,6 +63,13 @@ global:
 cg_loop_prolog: nop
 cg_loop_epilog: nop
 
+# line-search step and Fletcher-Reeves state stored in restart files (the search direction is in vx,vy,vz)
++init_epilog:
+  - restore_cg_restart_state
+
++save_restart_extra_state:
+  - save_cg_restart_state
+
 ######################################################################################################
 ################################## Per-iteration progress print #######################################
 

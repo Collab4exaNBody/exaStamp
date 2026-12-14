@@ -100,7 +100,9 @@ hw_device_finalize:
 ############################## Simulation epilog (Write restart file) ################################
 ######################################################################################################
 
-write_final_restart: write_restart
+write_final_restart:
+  - save_restart_extra_state
+  - write_restart
 
 # energies and virial of the final state (the last iteration may not have computed them)
 simulation_epilog:

@@ -27,7 +27,20 @@ trigger_restart:
 write_restart_if_triggered:
   condition: trigger_restart
   body:
+    - save_restart_extra_state
     - write_restart
+
+######################################################################################################
+######################################################################################################
+
+######################################################################################################
+################################ Integrator state stored in restarts #################################
+
+# Numerical schemes with a state that particles and domain do not hold (thermostat/barostat chains,
+# minimizer step and counters) append their save operator here, and their restore operator to
+# init_epilog (after the restart file is read). See config_nose_hoover.msp for an example.
+# Supported by write_dump_atoms, write_dump_rigidmol and write_dump_molecule (and their readers).
+save_restart_extra_state: nop
 
 ######################################################################################################
 ######################################################################################################
