@@ -15,24 +15,67 @@ specific language governing permissions and limitations
 under the License.
 */
 
-#include <memory>
-
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exanb/compute/compute_cell_particles.h>
 #include <exaStamp/particle_species/particle_specie.h>
 #include <onika/physics/units.h>
 #include <onika/physics/constants.h>
-#include <onika/physics/units.h>
-#include <onika/memory/allocator.h>
-#include <onika/parallel/random.h>
 #include <exanb/grid_cell_particles/particle_region.h>
 #include <exaStamp/unit_system.h>
+#include <exaStamp/particle_noise.h>
 #include <exanb/core/domain.h>
+#include <mpi.h>
+
+namespace exaStamp
+{
+  using namespace exanb;
+
+  // F += - (m / gamma) v + sqrt( 2 k T m / (dt gamma) ) * N(0,1), for particles in the region
+  struct LangevinForceFunctor
+  {
+    const ParticleSpecie* __restrict__ m_species = nullptr;
+    ParticleRegionCSGShallowCopy m_region;
+    ParticleNoise m_noise;
+    double m_gamma = 0.1;
+    double m_kT2_dt = 0.0; // 2 k T / dt
+
+    ONIKA_HOST_DEVICE_FUNC inline void apply( double mass, double rx, double ry, double rz, uint64_t id,
+                                              double vx, double vy, double vz, double& fx, double& fy, double& fz ) const
+    {
+      if( m_region.contains( Vec3d{rx,ry,rz} , id ) )
+      {
+        const double sigma = sqrt( m_kT2_dt * mass / m_gamma );
+        fx +=  /* Ff */ - ( mass / m_gamma ) * vx  +  /* Fr */ m_noise.gauss(id,0) * sigma ;
+        fy +=  /* Ff */ - ( mass / m_gamma ) * vy  +  /* Fr */ m_noise.gauss(id,1) * sigma ;
+        fz +=  /* Ff */ - ( mass / m_gamma ) * vz  +  /* Fr */ m_noise.gauss(id,2) * sigma ;
+      }
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( double rx, double ry, double rz, uint64_t id, ParticleTypeInt type,
+                                                     double vx, double vy, double vz, double& fx, double& fy, double& fz ) const
+    {
+      apply( m_species[type].m_mass, rx,ry,rz, id, vx,vy,vz, fx,fy,fz );
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( double rx, double ry, double rz, uint64_t id,
+                                                     double vx, double vy, double vz, double& fx, double& fy, double& fz ) const
+    {
+      apply( m_species[0].m_mass, rx,ry,rz, id, vx,vy,vz, fx,fy,fz );
+    }
+  };
+}
+
+namespace exanb
+{
+  template<> struct ComputeCellParticlesTraits<exaStamp::LangevinForceFunctor>
+  {
+    static inline constexpr bool RequiresBlockSynchronousCall = false;
+    static inline constexpr bool CudaCompatible = true;
+  };
+}
 
 namespace exaStamp
 {
@@ -40,21 +83,18 @@ namespace exaStamp
 
   template<
     class GridT ,
-    class = AssertGridHasFields< GridT, field::_ax, field::_ay, field::_az, field::_vx, field::_vy, field::_vz >
+    class = AssertGridHasFields< GridT, field::_rx, field::_ry, field::_rz, field::_id, field::_fx, field::_fy, field::_fz, field::_vx, field::_vy, field::_vz >
     >
   class LangevinThermostatNode : public OperatorNode
   {
     // compile time constant indicating if grid has type field
     using has_type_field_t = typename GridT::CellParticles::template HasField < field::_type > ;
     static constexpr bool has_type_field = has_type_field_t::value;
-    
-    // compile time constant indicating if grid has id field
-    using has_id_field_t = typename GridT::CellParticles::template HasField < field::_id > ;
-    static constexpr bool has_id_field = has_id_field_t::value;
 
     using TimeVec = std::vector<double>;
     using TempVec = std::vector<double>;
 
+    ADD_SLOT( MPI_Comm       , mpi     , INPUT , MPI_COMM_WORLD );
     ADD_SLOT( GridT          , grid    , INPUT_OUTPUT);
     ADD_SLOT( Domain , domain    , INPUT );
     ADD_SLOT( ParticleSpecies, species , INPUT , REQUIRED );
@@ -65,13 +105,15 @@ namespace exaStamp
     ADD_SLOT( ParticleRegions   , particle_regions , INPUT , OPTIONAL );
     ADD_SLOT( ParticleRegionCSG , thermostat_region           , INPUT , OPTIONAL );
     ADD_SLOT( double         , gamma   , INPUT , 0.1 );
-    ADD_SLOT( size_t         , seed    , INPUT , OPTIONAL );
+    ADD_SLOT( size_t         , seed    , INPUT , OPTIONAL , DocString{"random seed. if not set, drawn at the first call (0 with deterministic_noise)"} );
     ADD_SLOT( double         , T       , INPUT , OPTIONAL );
     ADD_SLOT( double         , Tstart  , INPUT , OPTIONAL );
     ADD_SLOT( double         , Tstop   , INPUT , OPTIONAL );
     ADD_SLOT( TimeVec        , tserie  , INPUT , OPTIONAL );
     ADD_SLOT( TempVec        , Tserie  , INPUT , OPTIONAL );
     ADD_SLOT( bool             , deterministic_noise , INPUT , false );
+
+    ParticleNoiseSeed m_seed;
     
     template<typename YFunc>
     static inline double interpolate( const std::vector<double>& X , double ix, YFunc yfunc )
@@ -116,7 +158,6 @@ namespace exaStamp
 
       if( grid->number_of_cells() == 0 ) return;
 
-      GridT& grid              = *(this->grid);
       const double gamma       = *(this->gamma);
       double dt                = *(this->dt);
       ParticleSpecies& species = *(this->species);
@@ -157,25 +198,11 @@ namespace exaStamp
       }
       ldbg << "langevin: gamma="<<gamma<<", T="<<Ttarget<<", dt="<<dt<<std::endl;
       
-      size_t nSpecies = species.size();
-      double masses[ nSpecies ];
-      for(size_t i=0;i<nSpecies;i++)
-      {
-        masses[i] = species[i].m_mass;
-      }
+      const size_t nSpecies = species.size();
       if( !has_type_field && nSpecies>1 )
       {
         fatal_error() << "There are "<<nSpecies<<" atom species but grid has no type field"<<std::endl;
       }
-
-      auto cells = grid.cells();
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();      
-      IJK gstart { gl, gl, gl };
-      //IJK gend = dims - IJK{ gl, gl, gl };
-      //IJK gdims = gend - gstart;
-      const auto dom_dims = domain->grid_dimension();
-      const auto dom_start = grid.offset();
 
       ParticleRegionCSGShallowCopy prcsg;
       if( thermostat_region.has_value() && !particle_regions.has_value() )
@@ -187,54 +214,20 @@ namespace exaStamp
         thermostat_region->build_from_expression_string( particle_regions->data() , particle_regions->size() );
       }
       if( thermostat_region.has_value() ) prcsg = *thermostat_region;
-      
-      const int nthreads = *deterministic_noise ? 1 : omp_get_max_threads();
-#     pragma omp parallel num_threads(nthreads)
+
+      const uint64_t noise_seed = m_seed.get( *mpi , seed.has_value() , seed.has_value() ? *seed : 0 , *deterministic_noise );
+      LangevinForceFunctor func = { species.data() , prcsg , make_particle_noise( noise_seed , NOISE_STREAM_LANGEVIN , *timestep ) , gamma , 2.0 * k * Ttarget / dt };
+
+      if constexpr ( has_type_field )
       {
-        std::mt19937_64 det_re;
-        std::mt19937_64 & re = *deterministic_noise ? det_re : onika::parallel::random_engine() ;
-        std::normal_distribution<double> f_rand(0.,1.);
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) )
-        {
-          const auto i = grid_ijk_to_index( dims , loc + gstart );
-          const auto domain_cell_idx = grid_ijk_to_index( dom_dims , loc + gstart + dom_start );
-
-          const auto* __restrict__ rx = cells[i][field::rx];
-          const auto* __restrict__ ry = cells[i][field::ry];
-          const auto* __restrict__ rz = cells[i][field::rz];
-          [[maybe_unused]] const auto* __restrict__ ids = cells[i].field_pointer_or_null(field::id);
-
-          auto* __restrict__ fx = cells[i][field::fx]; ONIKA_ASSUME_ALIGNED(fx);
-          auto* __restrict__ fy = cells[i][field::fy]; ONIKA_ASSUME_ALIGNED(fy);
-          auto* __restrict__ fz = cells[i][field::fz]; ONIKA_ASSUME_ALIGNED(fz);
-
-          const auto* __restrict__ vx = cells[i][field::vx];
-          const auto* __restrict__ vy = cells[i][field::vy];
-          const auto* __restrict__ vz = cells[i][field::vz];
-
-          const auto* __restrict__ atom_type = cells[i].field_pointer_or_null(field::type);
-          const unsigned int n = cells[i].size();
-          
-          det_re.seed( domain_cell_idx * 1023 );
-
-          for(unsigned int j=0;j<n;j++)
-          {
-            double mass = masses[0];
-            if constexpr ( has_type_field ) { mass = masses[ atom_type[j] ]; }
-            uint64_t p_id = 0;
-            if constexpr (has_id_field) { p_id = ids[j]; }
-            if( prcsg.contains( Vec3d{rx[j],ry[j],rz[j]} , p_id ) )
-            {
-              fx[j] +=  /* Ff */ - ( mass / gamma ) * vx[j]  +  /* Fr */ f_rand(re) * std::sqrt( 2.0 * k * Ttarget * mass / ( dt * gamma ) ) ;
-              fy[j] +=  /* Ff */ - ( mass / gamma ) * vy[j]  +  /* Fr */ f_rand(re) * std::sqrt( 2.0 * k * Ttarget * mass / ( dt * gamma ) ) ;
-              fz[j] +=  /* Ff */ - ( mass / gamma ) * vz[j]  +  /* Fr */ f_rand(re) * std::sqrt( 2.0 * k * Ttarget * mass / ( dt * gamma ) ) ;
-            }
-          }
-
-        }
-        GRID_OMP_FOR_END
-	    }
-
+        field_accessor_tuple_from_field_set_t< FieldSet<field::_rx,field::_ry,field::_rz,field::_id,field::_type,field::_vx,field::_vy,field::_vz,field::_fx,field::_fy,field::_fz> > cp_fields = {};
+        compute_cell_particles( *grid , false , func , cp_fields , parallel_execution_context() );
+      }
+      else
+      {
+        field_accessor_tuple_from_field_set_t< FieldSet<field::_rx,field::_ry,field::_rz,field::_id,field::_vx,field::_vy,field::_vz,field::_fx,field::_fy,field::_fz> > cp_fields = {};
+        compute_cell_particles( *grid , false , func , cp_fields , parallel_execution_context() );
+      }
     }
 
     inline void yaml_initialize(const YAML::Node& node) override final
@@ -276,6 +269,10 @@ exemple 2:
 langevin_thermostat:
   T: 800 K
   gamma: 0.25
+
+The random force uses a stateless per-particle generator (see exaStamp/particle_noise.h): it only depends on
+seed, timestep and particle id, so results do not depend on thread count, MPI decomposition or particle order.
+Set 'seed' to get the same noise after a restart; deterministic_noise: true uses seed 0.
 
 Note: do not process particles in ghost layers.
 )EOF";

@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 
 #include <mpi.h>
 #include <memory>
@@ -47,35 +47,14 @@ namespace exaStamp
 
     inline void execute () override final
     {
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
-
-      double local_max = 0.0;
-      double local_sqnorm = 0.0;
-
-#     pragma omp parallel
+      MinimizerSumMax value = {};
+      if( grid->number_of_cells() > 0 )
       {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) reduction(max:local_max) reduction(+:local_sqnorm) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          const auto* __restrict__ fx = cells[i][field::fx];
-          const auto* __restrict__ fy = cells[i][field::fy];
-          const auto* __restrict__ fz = cells[i][field::fz];
-          for(size_t j=0;j<n;j++)
-          {
-            const double f2 = fx[j]*fx[j] + fy[j]*fy[j] + fz[j]*fz[j];
-            local_sqnorm += f2;
-            local_max = std::max( local_max , std::sqrt(f2) );
-          }
-        }
-        GRID_OMP_FOR_END
+        reduce_cell_particles( *grid , false , CGForceStatsReduce{} , value , FieldSet<field::_fx,field::_fy,field::_fz>{} , parallel_execution_context() );
       }
 
-      double global_max = local_max;
-      double global_sqnorm = local_sqnorm;
+      double global_max = value.max;
+      double global_sqnorm = value.sum_a;
       MPI_Allreduce( MPI_IN_PLACE , &global_max    , 1 , MPI_DOUBLE , MPI_MAX , *mpi );
       MPI_Allreduce( MPI_IN_PLACE , &global_sqnorm , 1 , MPI_DOUBLE , MPI_SUM , *mpi );
 
@@ -84,6 +63,7 @@ namespace exaStamp
 
       ldbg << "CGForceStats: force_max="<<global_max<<", force_sqnorm="<<global_sqnorm<<std::endl;
     }
+
   };
 
   template<class GridT> using CGForceStatsTmpl = CGForceStats<GridT>;

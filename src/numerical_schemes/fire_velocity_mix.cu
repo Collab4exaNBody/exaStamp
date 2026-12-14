@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 
 #include <memory>
 #include <cmath>
@@ -48,39 +48,15 @@ namespace exaStamp
     inline void execute () override final
     {
       if( *force_sqnorm <= 0.0 ) return; // no force (stationary point): mixing is undefined, skip
+      if( grid->number_of_cells() == 0 ) return;
 
       const double scale = std::sqrt( (*veloc_sqnorm) / (*force_sqnorm) );
       const double a = *alpha;
-      const double one_minus_a = 1.0 - a;
-
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
-
-#     pragma omp parallel
-      {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          const auto* __restrict__ fx = cells[i][field::fx];
-          const auto* __restrict__ fy = cells[i][field::fy];
-          const auto* __restrict__ fz = cells[i][field::fz];
-          auto* __restrict__ vx = cells[i][field::vx];
-          auto* __restrict__ vy = cells[i][field::vy];
-          auto* __restrict__ vz = cells[i][field::vz];
-#         pragma omp simd
-          for(size_t j=0;j<n;j++)
-          {
-            vx[j] = one_minus_a * vx[j] + a * fx[j] * scale;
-            vy[j] = one_minus_a * vy[j] + a * fy[j] * scale;
-            vz[j] = one_minus_a * vz[j] + a * fz[j] * scale;
-          }
-        }
-        GRID_OMP_FOR_END
-      }
+      FIREVelocityMixFunctor func = { 1.0 - a , a , scale };
+      field_accessor_tuple_from_field_set_t< FieldSet<field::_fx,field::_fy,field::_fz,field::_vx,field::_vy,field::_vz> > cp_fields = {};
+      compute_cell_particles( *grid , false , func , cp_fields , parallel_execution_context() );
     }
+
   };
 
   template<class GridT> using FIREVelocityMixTmpl = FIREVelocityMix<GridT>;

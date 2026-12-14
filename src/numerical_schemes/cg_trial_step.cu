@@ -19,9 +19,9 @@ under the License.
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
+#include <exaStamp/minimizer_kernels.h>
 #include <exanb/core/domain.h>
 #include <onika/math/basic_types.h>
 
@@ -50,39 +50,13 @@ namespace exaStamp
     inline void execute () override final
     {
       if( *dir_max <= 0.0 ) return; // no direction (e.g. already at a stationary point)
+      if( grid->number_of_cells() == 0 ) return;
 
-      GridT& grid = *(this->grid);
-      IJK dims = grid.dimension();
-      ssize_t gl = grid.ghost_layers();
-      auto cells = grid.cells();
-
-      const Mat3d inv_xform = domain->inv_xform();
-      const double scale = (*alpha) / (*dir_max);
-
-#     pragma omp parallel
-      {
-        GRID_OMP_FOR_BEGIN(dims-2*gl,_,loc, schedule(dynamic) )
-        {
-          size_t i = grid_ijk_to_index( dims , loc + gl );
-          size_t n = cells[i].size();
-          auto* __restrict__ rx = cells[i][field::rx];
-          auto* __restrict__ ry = cells[i][field::ry];
-          auto* __restrict__ rz = cells[i][field::rz];
-          const auto* __restrict__ hx = cells[i][field::vx];
-          const auto* __restrict__ hy = cells[i][field::vy];
-          const auto* __restrict__ hz = cells[i][field::vz];
-#         pragma omp simd
-          for(size_t j=0;j<n;j++)
-          {
-            const Vec3d d = inv_xform * ( Vec3d{ hx[j], hy[j], hz[j] } * scale );
-            rx[j] += d.x;
-            ry[j] += d.y;
-            rz[j] += d.z;
-          }
-        }
-        GRID_OMP_FOR_END
-      }
+      CGTrialStepFunctor func = { domain->inv_xform() , (*alpha) / (*dir_max) };
+      field_accessor_tuple_from_field_set_t< FieldSet<field::_rx,field::_ry,field::_rz,field::_vx,field::_vy,field::_vz> > cp_fields = {};
+      compute_cell_particles( *grid , false , func , cp_fields , parallel_execution_context() );
     }
+
   };
 
   template<class GridT> using CGTrialStepTmpl = CGTrialStep<GridT>;
