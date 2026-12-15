@@ -140,6 +140,7 @@ begin_iteration:
   - trigger_thermostate_screen
   - trigger_thermostate_file
   - trigger_thermostate_compute
+  - trigger_thermostate_subsets
   - trigger_thermo_state_compute
 
 # Perform compute/print/write operations if triggered
@@ -147,6 +148,7 @@ end_iteration:
   - thermostate_compute_if_triggered
   - thermostate_screen_if_triggered
   - thermostate_file_if_triggered
+  - thermostate_subsets_if_triggered
   - write_restart_if_triggered
   - perform_analysis_if_triggered
   - write_snapshot_if_triggered
