@@ -20,8 +20,11 @@ under the License.
 #include <onika/scg/operator_factory.h>
 #include <onika/log.h>
 #include <exaStamp/thermo_state/thermodynamic_state.h>
+#include <exaStamp/restart_extra_state.h>
 
 #include <cmath>
+#include <type_traits>
+#include <vector>
 
 namespace exaStamp
 {
@@ -51,6 +54,37 @@ namespace exaStamp
     particle_count += w * double( s.particle_count() );
   }
 
+  // open window of average_thermodynamic_state, saved in restart files (save_thermostate_average_restart_state)
+  struct ThermodynamicStateAccumulator
+  {
+    ThermodynamicState m_sum = {};
+    double m_particle_count = 0.0;
+    long m_count = 0;
+    long m_windows = 0;
+
+    static inline const std::string restart_entry_name = "thermostate_average";
+    static constexpr uint32_t restart_version = 1;
+
+    inline std::vector<uint8_t> pack() const
+    {
+      static_assert( std::is_trivially_copyable_v<ThermodynamicState> );
+      RestartExtraState::Packer p;
+      p.put( restart_version );
+      p.put( m_sum ); p.put( m_particle_count ); p.put( m_count ); p.put( m_windows );
+      return std::move( p.m_data );
+    }
+    inline bool unpack( const std::vector<uint8_t>& data )
+    {
+      RestartExtraState::Unpacker u { data };
+      if( u.get<uint32_t>() != restart_version ) return false;
+      ThermodynamicStateAccumulator a;
+      a.m_sum = u.get<ThermodynamicState>(); a.m_particle_count = u.get<double>(); a.m_count = u.get<long>(); a.m_windows = u.get<long>();
+      if( ! u.ok() ) return false;
+      *this = a;
+      return true;
+    }
+  };
+
   // Time average of the thermodynamic state over windows of `samples` successive calls (block average).
   struct AverageThermodynamicStateNode : public OperatorNode
   {
@@ -59,11 +93,7 @@ namespace exaStamp
     ADD_SLOT( ThermodynamicState , thermodynamic_state_average , OUTPUT , DocString{"average of the last complete window"} );
     ADD_SLOT( bool               , thermodynamic_state_average_ready , OUTPUT , false , DocString{"true when this call completed a window (thermodynamic_state_average just updated)"} );
     ADD_SLOT( bool               , thermodynamic_state_average_first , OUTPUT , false , DocString{"true when the window just completed is the first one (e.g. to print a header)"} );
-
-    ThermodynamicState m_sum = {};
-    double m_particle_count = 0.0;
-    long m_count = 0;
-    long m_windows = 0;
+    ADD_SLOT( ThermodynamicStateAccumulator , thermostate_average_accumulator , INPUT_OUTPUT , ThermodynamicStateAccumulator{} , DocString{"open window (saved in restart files, see restore_thermostate_average_restart_state)"} );
 
     inline void execute () override final
     {
@@ -72,25 +102,26 @@ namespace exaStamp
         fatal_error() << "average_thermodynamic_state: samples must be at least 1, got " << *samples << std::endl;
       }
 
-      thermodynamic_state_axpy( m_sum , *thermodynamic_state , 1.0 , m_particle_count );
-      ++ m_count;
+      auto& acc = *thermostate_average_accumulator;
+      thermodynamic_state_axpy( acc.m_sum , *thermodynamic_state , 1.0 , acc.m_particle_count );
+      ++ acc.m_count;
 
       *thermodynamic_state_average_ready = false;
       *thermodynamic_state_average_first = false;
-      if( m_count < *samples ) return;
+      if( acc.m_count < *samples ) return;
 
       ThermodynamicState avg = {};
       double particle_count = 0.0;
-      thermodynamic_state_axpy( avg , m_sum , 1.0 / double(m_count) , particle_count );
-      avg.set_particle_count( static_cast<size_t>( std::llround( m_particle_count / double(m_count) ) ) );
+      thermodynamic_state_axpy( avg , acc.m_sum , 1.0 / double(acc.m_count) , particle_count );
+      avg.set_particle_count( static_cast<size_t>( std::llround( acc.m_particle_count / double(acc.m_count) ) ) );
       *thermodynamic_state_average = avg;
       *thermodynamic_state_average_ready = true;
-      *thermodynamic_state_average_first = ( m_windows == 0 );
-      ++ m_windows;
+      *thermodynamic_state_average_first = ( acc.m_windows == 0 );
+      ++ acc.m_windows;
 
-      m_sum = ThermodynamicState{};
-      m_particle_count = 0.0;
-      m_count = 0;
+      acc.m_sum = ThermodynamicState{};
+      acc.m_particle_count = 0.0;
+      acc.m_count = 0;
     }
 
     inline std::string documentation() const override final
@@ -100,6 +131,9 @@ Block average of the thermodynamic state: each call adds thermodynamic_state to 
 `samples` calls, thermodynamic_state_average receives the mean of the window (every quantity averaged,
 particle count rounded) and thermodynamic_state_average_ready is true for that call only.
 Derived quantities printed from the average (temperature, pressure, ...) are those of the averaged sums.
+The open window is saved in restart files (save_thermostate_average_restart_state, in save_restart_extra_state)
+and continued after a restart (restore_thermostate_average_restart_state, in init_epilog): keep the same samples
+and sampling frequency.
 
 The thermostate_average hook of config_thermostate.msp does this at simulation_thermostate_average_frequency
 and writes thermodynamic_state_average.csv; set thermostate_average_samples for the window size, e.g.:
@@ -114,9 +148,52 @@ example (direct use):
     }
   };
 
+  struct SaveThermostateAverageRestartState : public OperatorNode
+  {
+    ADD_SLOT( ThermodynamicStateAccumulator , thermostate_average_accumulator , INPUT , OPTIONAL );
+    ADD_SLOT( long              , timestep            , INPUT , REQUIRED );
+    ADD_SLOT( RestartExtraState , restart_extra_state , INPUT_OUTPUT , RestartExtraState{} );
+    inline void execute () override final
+    {
+      if( ! thermostate_average_accumulator.has_value() ) return;
+      const auto& acc = *thermostate_average_accumulator;
+      if( acc.m_count == 0 && acc.m_windows == 0 ) return; // averaging not used (yet)
+      restart_extra_state->set( ThermodynamicStateAccumulator::restart_entry_name , *timestep , thermostate_average_accumulator->pack() );
+    }
+    inline std::string documentation() const override final
+    {
+      return "Stores the open window of average_thermodynamic_state in the restart file (nothing if averaging is not used).";
+    }
+  };
+
+  struct RestoreThermostateAverageRestartState : public OperatorNode
+  {
+    ADD_SLOT( RestartExtraState , restart_extra_state , INPUT , OPTIONAL , DocString{"state read from the restart file"} );
+    ADD_SLOT( ThermodynamicStateAccumulator , thermostate_average_accumulator , OUTPUT );
+    inline void execute () override final
+    {
+      if( ! restart_extra_state.has_value() ) return;
+      const RestartExtraState::Entry* entry = restart_extra_state->find( ThermodynamicStateAccumulator::restart_entry_name );
+      if( entry == nullptr ) return;
+      ThermodynamicStateAccumulator acc;
+      if( acc.unpack( entry->m_data ) )
+      {
+        *thermostate_average_accumulator = acc;
+        lout << "Time-averaged thermostate: continue the window of the restart file (" << acc.m_count << " samples)" << std::endl;
+      }
+      else { lerr << "WARNING: time-averaged thermostate window of the restart file not used (unsupported version or corrupted)" << std::endl; }
+    }
+    inline std::string documentation() const override final
+    {
+      return "Restores the open window of average_thermodynamic_state saved in the restart file (in init_epilog).";
+    }
+  };
+
   // === register factories ===
   ONIKA_AUTORUN_INIT(average_thermodynamic_state)
   {
+    OperatorNodeFactory::instance()->register_factory( "restore_thermostate_average_restart_state", make_simple_operator< RestoreThermostateAverageRestartState > );
+    OperatorNodeFactory::instance()->register_factory( "save_thermostate_average_restart_state", make_simple_operator< SaveThermostateAverageRestartState > );
     OperatorNodeFactory::instance()->register_factory( "average_thermodynamic_state", make_simple_operator< AverageThermodynamicStateNode > );
   }
 

@@ -1,0 +1,18 @@
+# Restart continuity: time-averaged thermodynamic state (average_thermodynamic_state), window open at the restart.
+# 5 samples every 4 steps (4, 8, 12, 16, 20): the restart file of step 10 holds 2 samples of the window.
+# Steps 0 -> 20, writes the restart file of step 10. See common.yaml.
+includes:
+  - common.yaml
++global:
+  simulation_thermostate_average_frequency: 4
+  thermostate_average_samples: 5
+write_restart:
+  - timestep_file: "thermo_average_%09d.MpiIO"
+  - write_dump_atoms
+restart_state_check_files:
+  - check_values: { file: ref_thermo_average.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_thermo_average_thermo.yaml }
+  - check_average:
+      rebind: { thermodynamic_state: thermodynamic_state_average }
+      body:
+        - check_thermodynamic_state: { file: ref_thermo_average_average.yaml }

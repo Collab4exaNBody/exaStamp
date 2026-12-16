@@ -234,7 +234,8 @@ init_parameters: nop
 # Initialization part prolog + epilog
 # These can be customized in other config files (see config_nose_hoover.msp or config_molecule.msp for examples)
 init_prolog: nop
-init_epilog: nop
+init_epilog:
+  - restore_thermostate_average_restart_state   # open window of the time-averaged thermostate, if read from a restart file
 
 ######################################################################################################
 ######################################################################################################
