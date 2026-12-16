@@ -14,6 +14,12 @@ extramolecular_neighbors:
     stream_prealloc_factor: 1.05
     half_symmetric: true
 
+# same with the GPU builder (config_molecule_gpu_neighbors.msp)
+extramolecular_neighbors_gpu:
+  config:
+    build_particle_offset: false
+    half_symmetric: true
+
 ljexp6rf_pc:
   enable_pair_weights: false
   per_atom_charge: true

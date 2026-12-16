@@ -1,0 +1,14 @@
+######################################################################################################
+################### GPU neighbor lists for the nonbonding forces of molecules ########################
+######################################################################################################
+# Include after config_molecule.msp (and config_molecule_half_lists.msp if used). Builds the same lists as
+# extramolecular_neighbors on the GPU (OpenMP without GPU). Unlike extramolecular_neighbors, half_symmetric
+# is applied : with config_molecule_half_lists.msp, the lists hold each pair once.
+
+extramolecular_neighbors_gpu:
+  config:
+    build_particle_offset: false
+  verify: false           # true : also build the CPU lists and compare them word for word
+  subcell_pruning: true
+
+chunk_neighbors_impl: extramolecular_neighbors_gpu
