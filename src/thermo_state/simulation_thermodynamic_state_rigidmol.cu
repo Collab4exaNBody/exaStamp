@@ -31,7 +31,7 @@ namespace exaStamp
   using namespace exanb;
 
   // Thermodynamic state of the whole system (rigid molecules: translational + rotational kinetic energy), computed on the GPU when available (reduce_cell_particles).
-  // Particles of the groups listed in exclude_groups are left out (e.g. frozen particles).
+  // groups: only the members of these particle groups are counted; exclude_groups: left out (e.g. frozen particles).
   template<
     class GridT ,
     class = AssertGridHasFields< GridT, field::_vx, field::_vy, field::_vz, field::_angmom, field::_orient >
@@ -44,19 +44,21 @@ namespace exaStamp
     ADD_SLOT( ParticleSpecies    , species             , INPUT , REQUIRED);
     ADD_SLOT( double             , potential_energy_shift , INPUT , 0.0 );
     ADD_SLOT( ParticleGroups     , particle_groups     , INPUT , OPTIONAL );
+    ADD_SLOT( std::vector<std::string> , groups , INPUT , std::vector<std::string>{} , DocString{"if not empty, only the members of these particle groups (see particle_group) are counted"} );
     ADD_SLOT( std::vector<std::string> , exclude_groups , INPUT , std::vector<std::string>{} , DocString{"particle groups (see particle_group) left out of the thermodynamic state, e.g. frozen particles"} );
     ADD_SLOT( ParticleRegions    , particle_regions    , INPUT , OPTIONAL );
     ADD_SLOT( ParticleRegionCSG  , region              , INPUT , OPTIONAL , DocString{"keep only the molecules inside this region expression (see particle_regions)"} );
     ADD_SLOT( ThermodynamicState , thermodynamic_state , OUTPUT );
 
     ThermoTypeTables m_tables;
+    ThermoGroupIdCache m_include;
     ThermoGroupIdCache m_exclude;
 
     inline void execute () override final
     {
       static const char* caller = "simulation_thermodynamic_state_rigidmol";
       m_tables.update( *species );
-      const ThermoParticleFilter filter = thermo_make_filter( m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
+      const ThermoParticleFilter filter = thermo_make_filter( m_include , *groups , m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
                                                               region.has_value() ? region.get_pointer() : nullptr ,
                                                               particle_regions.has_value() ? particle_regions.get_pointer() : nullptr , caller );
 
@@ -71,6 +73,7 @@ namespace exaStamp
 Computes the thermodynamic state of a rigid molecule system (mass, momentum, translational and rotational
 kinetic energies, temperatures, potential energy, virial, pressure) from per-molecule data. Runs on the GPU when available.
 
+groups: if not empty, only the members of these particle groups (see particle_group) are counted.
 exclude_groups: particle groups (see particle_group) left out of every sum, e.g. frozen or imposed-velocity
 particles. Temperature and degrees of freedom then count only the other particles. Pressure and stress keep the
 whole box volume and include only the virial of the remaining particles.
@@ -78,6 +81,10 @@ whole box volume and include only the virial of the remaining particles.
 region: region expression (see particle_regions); only the molecules inside it are counted, with the same
 conventions as exclude_groups.
 
+Thermostats (berendsen_thermostat, langevin_thermostat, the Nose-Hoover scale_v) do not read groups or
+exclude_groups: they act on every particle, or on their own region. When the excluded particles move
+(e.g. an imposed-velocity piston), give the thermostat a region that leaves them out, or freeze them
+(freeze_particles), otherwise their velocities are rescaled with a temperature they do not contribute to.
 example:
   simulation_thermodynamic_state_rigidmol: { exclude_groups: [ PISTON ] }
 )EOF";

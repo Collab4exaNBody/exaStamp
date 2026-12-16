@@ -323,12 +323,19 @@ namespace exaStamp
     }
   };
 
-  // Filter shared by the whole-system operators: drop the members of exclude_groups, keep only particles inside
-  // region (if not null). groups and regions may be null when unused.
-  inline ThermoParticleFilter thermo_make_filter( ThermoGroupIdCache& exclude_cache , const ParticleGroups* groups , const std::vector<std::string>& exclude_groups ,
+  // Filter shared by the whole-system operators: keep only the members of include_groups (if not empty; a particle
+  // in any of them is kept), drop the members of exclude_groups, keep only particles inside region (if not null).
+  // groups and regions may be null when unused.
+  inline ThermoParticleFilter thermo_make_filter( ThermoGroupIdCache& include_cache , const std::vector<std::string>& include_groups ,
+                                                  ThermoGroupIdCache& exclude_cache , const ParticleGroups* groups , const std::vector<std::string>& exclude_groups ,
                                                   ParticleRegionCSG* region , const ParticleRegions* regions , const char* caller )
   {
     ThermoParticleFilter filter = {};
+    if( ! include_groups.empty() )
+    {
+      filter.m_use_include = true;
+      filter.m_include = include_cache.view( groups , include_groups , caller );
+    }
     if( ! exclude_groups.empty() )
     {
       filter.m_use_exclude = true;
@@ -510,10 +517,23 @@ namespace exaStamp
     if( n + ndof.y > 0. ) temperature.y = 2. * kinetic_energy_totale.y / ( n + ndof.y );
     if( n + ndof.z > 0. ) temperature.z = 2. * kinetic_energy_totale.z / ( n + ndof.z );
 
+    // molecular pressure and stress: translational kinetic tensor of the molecules in the center of mass frame
+    // (sum m v (x) v - P (x) P / M, as for atoms) and molecular virial (sum F_I (x) R_I, see RigidMoleculeCompute)
+    const Mat3d ke_tensor = 0.5 * Mat3d{ s[ThermoSums::KXX] , s[ThermoSums::KXY] , s[ThermoSums::KXZ] ,
+                                         s[ThermoSums::KXY] , s[ThermoSums::KYY] , s[ThermoSums::KYZ] ,
+                                         s[ThermoSums::KXZ] , s[ThermoSums::KYZ] , s[ThermoSums::KZZ] };
+    Mat3d ke_com = {};
+    if( mass > 0. ) { ke_com = 2. * ( ke_tensor - 0.5 * tensor(momentum,momentum) / mass ); }
+
     const Vec3d virdiag = { virial.m11 , virial.m22, virial.m33 };
+    const Vec3d virdev  = { virial.m12 , virial.m13, virial.m23 };
+    const Vec3d ke_diag = { ke_com.m11 , ke_com.m22, ke_com.m33 };
+    const Vec3d ke_dev  = { ke_com.m12 , ke_com.m13, ke_com.m23 };
 
     st.set_virial( virial );
-    st.set_pressure( ( temperature + virdiag ) / volume );
+    st.set_ke_tensor( ke_com );
+    st.set_pressure( ( ke_diag + virdiag ) / volume );
+    st.set_deviator( ( ke_dev + virdev ) / volume );
     st.set_kinetic_energy( kinetic_energy );
     st.set_rotational_energy( rotational_energy );
     st.set_temperature( temperature );

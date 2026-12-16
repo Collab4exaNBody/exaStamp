@@ -37,12 +37,14 @@ namespace exaStamp
     ADD_SLOT( GridT           , grid    , INPUT , REQUIRED );
     ADD_SLOT( ParticleSpecies , species , INPUT , REQUIRED );
     ADD_SLOT( ParticleGroups  , particle_groups , INPUT , OPTIONAL );
+    ADD_SLOT( std::vector<std::string> , groups , INPUT , std::vector<std::string>{} , DocString{"if not empty, only the members of these particle groups (see particle_group) are counted"} );
     ADD_SLOT( std::vector<std::string> , exclude_groups , INPUT , std::vector<std::string>{} , DocString{"particle groups (see particle_group) left out of the sums, e.g. frozen particles"} );
     ADD_SLOT( ParticleRegions   , particle_regions , INPUT , OPTIONAL );
     ADD_SLOT( ParticleRegionCSG , region           , INPUT , OPTIONAL , DocString{"keep only the particles inside this region expression (see particle_regions)"} );
     ADD_SLOT( Vec3d           , out     , OUTPUT , DocString("-Sum[v_i*m_i] / mass_{system}") );
 
     ThermoTypeTables m_tables;
+    ThermoGroupIdCache m_include;
     ThermoGroupIdCache m_exclude;
 
   public:
@@ -51,7 +53,7 @@ namespace exaStamp
       return R"EOF(
 This operator returns out = - Sum_{particles p}(v_p*m_p) / mass_{system}, i.e. the opposite of the center of mass
 velocity (to be used with shift_v to remove it). Runs on the GPU when available.
-exclude_groups (see particle_group) and region (see particle_regions) restrict the sums to a subset of the
+groups, exclude_groups (see particle_group) and region (see particle_regions) restrict the sums to a subset of the
 particles, e.g. to remove the drift of a sample but not of frozen walls (give the same region to shift_v).
 Remark: do not hesitate to use rebind to rename the output variable
 YAML example [no option]:
@@ -70,7 +72,7 @@ YAML example [region]:
     {
       static const char* caller = "avg_v_m";
       m_tables.update( *species );
-      const ThermoParticleFilter filter = thermo_make_filter( m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
+      const ThermoParticleFilter filter = thermo_make_filter( m_include , *groups , m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
                                                               region.has_value() ? region.get_pointer() : nullptr ,
                                                               particle_regions.has_value() ? particle_regions.get_pointer() : nullptr , caller );
       ThermoSums sums = thermo_reduce_local<ThermoReduceMode::MOMENTUM>( *grid , m_tables , filter , parallel_execution_context() , caller );

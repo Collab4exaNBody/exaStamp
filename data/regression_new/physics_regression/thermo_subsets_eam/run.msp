@@ -2,6 +2,7 @@
 # system without some groups (simulation_thermodynamic_state exclude_groups), Al-Cu EAM, 2 species.
 # Checked: whole system state with TOP excluded (ref_thermo.yaml), Cu species (ref_thermo_Cu.yaml),
 # TOP group (ref_thermo_TOP.yaml), and an empty group that must give zeros (ref_thermo_EMPTY.yaml).
+# simulation_thermodynamic_state with groups: [ TOP ] must give the TOP subset state (same reference file).
 includes:
   - ../eam_alloy_multi_nosym/run.msp
 
@@ -53,3 +54,8 @@ physics_regression_check:
         body:
           - select_thermodynamic_state_subset: { subset: EMPTY }
           - check_thermodynamic_state: { file: ref_thermo_EMPTY.yaml }
+    - check_group_TOP:
+        rebind: { thermodynamic_state: thermodynamic_state_group_TOP }
+        body:
+          - simulation_thermodynamic_state: { groups: [ TOP ] , exclude_groups: [] }
+          - check_thermodynamic_state: { file: ref_thermo_TOP.yaml }
