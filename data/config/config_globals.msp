@@ -18,6 +18,9 @@ global:
   thermostate_file: "thermodynamic_state.csv"    # default name of .csv thermostate file
   simulation_thermostate_screen_frequency: 10    # thermostate to screen frequency
   simulation_thermostate_subsets_frequency: -1   # per-species/per-group thermostate frequency (thermostate_subsets hook, off)
+  simulation_thermostate_average_frequency: -1   # time-averaged thermostate sampling frequency (off)
+  thermostate_average_samples: 10                # samples per time-averaged thermostate block
+  thermostate_average_file: "thermodynamic_state_average.csv" # file of the time-averaged thermostate
   
   simulation_load_balance_frequency: 100         # load balancing frequency
   enable_load_balance: true                      # enable load balancing
