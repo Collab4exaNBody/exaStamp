@@ -45,6 +45,8 @@ namespace exaStamp
     ADD_SLOT( double             , potential_energy_shift , INPUT , 0.0 );
     ADD_SLOT( ParticleGroups     , particle_groups     , INPUT , OPTIONAL );
     ADD_SLOT( std::vector<std::string> , exclude_groups , INPUT , std::vector<std::string>{} , DocString{"particle groups (see particle_group) left out of the thermodynamic state, e.g. frozen particles"} );
+    ADD_SLOT( ParticleRegions    , particle_regions    , INPUT , OPTIONAL );
+    ADD_SLOT( ParticleRegionCSG  , region              , INPUT , OPTIONAL , DocString{"keep only the particles inside this region expression (see particle_regions)"} );
     ADD_SLOT( ThermodynamicState , thermodynamic_state , OUTPUT );
 
     ThermoTypeTables m_tables;
@@ -52,17 +54,14 @@ namespace exaStamp
 
     inline void execute () override final
     {
+      static const char* caller = "simulation_thermodynamic_state";
       m_tables.update( *species );
+      const ThermoParticleFilter filter = thermo_make_filter( m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
+                                                              region.has_value() ? region.get_pointer() : nullptr ,
+                                                              particle_regions.has_value() ? particle_regions.get_pointer() : nullptr , caller );
 
-      ThermoParticleFilter filter = {};
-      if( ! exclude_groups->empty() )
-      {
-        filter.m_use_exclude = true;
-        filter.m_exclude = m_exclude.view( particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups , "simulation_thermodynamic_state" );
-      }
-
-      ThermoSums sums = thermo_reduce_local<ThermoReduceMode::ATOMS>( *grid , m_tables , filter , parallel_execution_context() , "simulation_thermodynamic_state" );
-      thermo_sums_allreduce( &sums , 1 , *mpi );
+      ThermoSums sums = thermo_reduce_local<ThermoReduceMode::ATOMS>( *grid , m_tables , filter , parallel_execution_context() , caller );
+      thermo_sums_allreduce<ThermoReduceMode::ATOMS>( &sums , 1 , *mpi );
       thermo_sums_to_state( sums , thermo_domain_volume(*domain) , *potential_energy_shift , *thermodynamic_state );
     }
 
@@ -76,8 +75,12 @@ exclude_groups: particle groups (see particle_group) left out of every sum, e.g.
 particles. Temperature and degrees of freedom then count only the other particles. Pressure and stress keep the
 whole box volume and include only the virial of the remaining particles.
 
+region: region expression (see particle_regions); only the particles inside it are counted, with the same
+conventions as exclude_groups (whole box volume for pressure and stress).
+
 example:
   simulation_thermodynamic_state: { exclude_groups: [ PISTON ] }
+  simulation_thermodynamic_state: { region: "SAMPLE and not WALL" }
 )EOF";
     }
   };

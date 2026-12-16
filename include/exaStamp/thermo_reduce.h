@@ -20,19 +20,22 @@ under the License.
 // Per-particle sums behind the thermodynamic state (mass, momentum, kinetic tensor, virial, potential energy,
 // particle count, and for rigid molecules rotational energy and rotational degrees of freedom), computed with
 // reduce_cell_particles (GPU when available) over the particles of the local sub-domain (no ghosts).
-// A filter selects a subset of the particles: one particle type, members of a particle group, and/or particles
-// that do not belong to excluded groups.
+// A filter selects a subset of the particles: one particle type, members of a particle group, particles inside a
+// region (see particle_regions), and/or particles that do not belong to excluded groups.
+// One pass can also sum up to THERMO_MAX_TYPE_SLOTS consecutive particle types separately (per-species states).
 //
-// Shared by simulation_thermodynamic_state, simulation_thermodynamic_state_rigidmol, thermodynamic_state_subsets
-// and avg_v_m.
+// Shared by simulation_thermodynamic_state, simulation_thermodynamic_state_rigidmol, thermodynamic_state_subsets,
+// avg_v_m, check_temperature and the init_temperature operators.
 
 #include <exanb/compute/reduce_cell_particles.h>
 #include <exanb/core/grid_fields.h>
 #include <exanb/core/domain.h>
+#include <exanb/grid_cell_particles/particle_region.h>
 #include <onika/cuda/cuda.h>
 #include <onika/math/basic_types.h>
 #include <onika/math/basic_types_operators.h>
 #include <onika/memory/allocator.h>
+#include <onika/parallel/parallel_execution_context.h>
 #include <onika/log.h>
 
 #include <exaStamp/particle_group.h>
@@ -75,6 +78,21 @@ namespace exaStamp
     for(int i=0;i<N;i++) { ONIKA_CU_ATOMIC_ADD( global.s[i] , local.s[i] ); }
   }
 
+  // NT independent sums, one per particle type slot (NT=1: no split by type).
+  // NT*sizeof(ThermoSums) must fit in the GPU kernel return buffer (onika GPUKernelExecutionScratch::MAX_RETURN_SIZE),
+  // and the reduction functor, which holds a copy of the initial value, in onika's kernel functor size limit (1016 bytes):
+  // NT=4 exceeds it.
+  static inline constexpr int THERMO_MAX_TYPE_SLOTS = 3;
+
+  template<int NT>
+  struct ThermoSumsSlots
+  {
+    ThermoSums v[NT];
+  };
+
+  static_assert( sizeof(ThermoSumsSlots<THERMO_MAX_TYPE_SLOTS>) <= onika::parallel::GPUKernelExecutionScratch::MAX_RETURN_SIZE ,
+                 "THERMO_MAX_TYPE_SLOTS too large for the GPU reduction return buffer" );
+
   // ---------------------------------------------------------------------------------------------------------
   // Particle filter
   // ---------------------------------------------------------------------------------------------------------
@@ -83,10 +101,12 @@ namespace exaStamp
     int m_type = -1;                 // keep only this particle type (-1: any)
     bool m_use_include = false;      // keep only members of m_include
     bool m_use_exclude = false;      // drop members of m_exclude
+    bool m_use_region = false;       // keep only particles inside m_region
     ParticleGroupView m_include = {};
     ParticleGroupView m_exclude = {};
+    ParticleRegionCSGShallowCopy m_region = {};
 
-    inline bool is_active() const { return m_type >= 0 || m_use_include || m_use_exclude; }
+    inline bool is_active() const { return m_type >= 0 || m_use_include || m_use_exclude || m_use_region; }
     inline bool needs_id() const { return m_use_include || m_use_exclude; }
 
     ONIKA_HOST_DEVICE_FUNC inline bool accept( int type , uint64_t id ) const
@@ -96,7 +116,26 @@ namespace exaStamp
       if( m_use_exclude && m_exclude.contains(id) ) return false;
       return true;
     }
+
+    ONIKA_HOST_DEVICE_FUNC inline bool accept( int type , uint64_t id , const Vec3d& r ) const
+    {
+      if( ! accept( type , id ) ) return false;
+      if( m_use_region && ! m_region.contains( r , id ) ) return false;
+      return true;
+    }
   };
+
+  // Region filter from a region expression (see particle_regions). Builds the expression on first use; the
+  // returned view points into region and regions, which must outlive the reduction.
+  inline ParticleRegionCSGShallowCopy thermo_region_view( ParticleRegionCSG& region , const ParticleRegions* regions , const char* caller )
+  {
+    if( regions == nullptr )
+    {
+      fatal_error() << caller << ": region '" << region.m_user_expr << "' is set, but particle_regions has no value" << std::endl;
+    }
+    if( region.m_nb_operands == 0 ) { region.build_from_expression_string( regions->data() , regions->size() ); }
+    return ParticleRegionCSGShallowCopy{ region };
+  }
 
   // ---------------------------------------------------------------------------------------------------------
   // Reduction functor. Fields are read from the cells, depending on the grid's fields (compile time).
@@ -108,30 +147,49 @@ namespace exaStamp
     RIGIDMOL    // all entries
   };
 
-  template<class CellsT, bool HasType, bool HasEp, bool HasVirial, bool HasId, ThermoReduceMode Mode>
+  // number of ThermoSums entries filled in a mode
+  template<ThermoReduceMode Mode>
+  static inline constexpr int thermo_reduce_nsums = ( Mode == ThermoReduceMode::RIGIDMOL ) ? int(ThermoSums::COUNT)
+                                                  : ( ( Mode == ThermoReduceMode::ATOMS ) ? int(ThermoSums::ATOM_COUNT) : int(ThermoSums::PZ) + 1 );
+
+  template<class CellsT, bool HasType, bool HasEp, bool HasVirial, bool HasId, ThermoReduceMode Mode, int NT = 1>
   struct ThermoReduceFunctor
   {
+    static_assert( NT >= 1 && NT <= THERMO_MAX_TYPE_SLOTS );
     static inline constexpr bool Rigid = ( Mode == ThermoReduceMode::RIGIDMOL );
     static inline constexpr bool Full = ( Mode != ThermoReduceMode::MOMENTUM );
-    static inline constexpr int NSUMS = Rigid ? ThermoSums::COUNT : ( Full ? ThermoSums::ATOM_COUNT : ThermoSums::PZ + 1 );
+    static inline constexpr int NSUMS = thermo_reduce_nsums<Mode>;
+    using ResultT = ThermoSumsSlots<NT>;
 
     CellsT m_cells;
     const double * __restrict__ m_type_mass = nullptr;
     const Vec3d * __restrict__ m_type_minert = nullptr; // rigid molecules only
     ThermoParticleFilter m_filter = {};
     bool m_use_filter = false;
+    int m_type_base = 0; // NT>1: slot i sums the particles of type m_type_base+i, other types are skipped
 
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ThermoSums& l, IJK, size_t cell, unsigned int p, reduce_thread_local_t={} ) const
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ResultT& ls, IJK, size_t cell, unsigned int p, reduce_thread_local_t={} ) const
     {
       const auto & c = m_cells[cell];
       int t = 0;
       if constexpr ( HasType ) { t = c[field::type][p]; }
+      int slot = 0;
+      if constexpr ( NT > 1 )
+      {
+        slot = t - m_type_base;
+        if( slot < 0 || slot >= NT ) return;
+      }
       if( m_use_filter )
       {
         uint64_t id = 0;
         if constexpr ( HasId ) { id = c[field::id][p]; }
-        if( ! m_filter.accept( t , id ) ) return;
+        if( m_filter.m_use_region )
+        {
+          if( ! m_filter.accept( t , id , Vec3d{ c[field::rx][p] , c[field::ry][p] , c[field::rz][p] } ) ) return;
+        }
+        else if( ! m_filter.accept( t , id ) ) return;
       }
+      ThermoSums& l = ls.v[slot];
 
       const double m = m_type_mass[t];
       const double vx = c[field::vx][p];
@@ -181,16 +239,22 @@ namespace exaStamp
       }
     }
 
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ThermoSums& g, const ThermoSums& l, reduce_thread_block_t ) const { thermo_sums_atomic_add<NSUMS>(g,l); }
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ThermoSums& g, const ThermoSums& l, reduce_global_t ) const { thermo_sums_atomic_add<NSUMS>(g,l); }
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ResultT& g, const ResultT& l, reduce_thread_block_t ) const
+    {
+      for(int i=0;i<NT;i++) thermo_sums_atomic_add<NSUMS>( g.v[i] , l.v[i] );
+    }
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ResultT& g, const ResultT& l, reduce_global_t ) const
+    {
+      for(int i=0;i<NT;i++) thermo_sums_atomic_add<NSUMS>( g.v[i] , l.v[i] );
+    }
   };
 
 }
 
 namespace exanb
 {
-  template<class CellsT, bool HasType, bool HasEp, bool HasVirial, bool HasId, exaStamp::ThermoReduceMode Mode>
-  struct ReduceCellParticlesTraits< exaStamp::ThermoReduceFunctor<CellsT,HasType,HasEp,HasVirial,HasId,Mode> >
+  template<class CellsT, bool HasType, bool HasEp, bool HasVirial, bool HasId, exaStamp::ThermoReduceMode Mode, int NT>
+  struct ReduceCellParticlesTraits< exaStamp::ThermoReduceFunctor<CellsT,HasType,HasEp,HasVirial,HasId,Mode,NT> >
   {
     static inline constexpr bool RequiresBlockSynchronousCall = false;
     static inline constexpr bool RequiresCellParticleIndex = true;
@@ -259,12 +323,31 @@ namespace exaStamp
     }
   };
 
+  // Filter shared by the whole-system operators: drop the members of exclude_groups, keep only particles inside
+  // region (if not null). groups and regions may be null when unused.
+  inline ThermoParticleFilter thermo_make_filter( ThermoGroupIdCache& exclude_cache , const ParticleGroups* groups , const std::vector<std::string>& exclude_groups ,
+                                                  ParticleRegionCSG* region , const ParticleRegions* regions , const char* caller )
+  {
+    ThermoParticleFilter filter = {};
+    if( ! exclude_groups.empty() )
+    {
+      filter.m_use_exclude = true;
+      filter.m_exclude = exclude_cache.view( groups , exclude_groups , caller );
+    }
+    if( region != nullptr )
+    {
+      filter.m_use_region = true;
+      filter.m_region = thermo_region_view( *region , regions , caller );
+    }
+    return filter;
+  }
+
   // ---------------------------------------------------------------------------------------------------------
   // Local (sub-domain) reduction. RIGIDMOL adds rotational energy and rotational degrees of freedom.
   // ---------------------------------------------------------------------------------------------------------
-  template<ThermoReduceMode Mode, class GridT>
-  inline ThermoSums thermo_reduce_local( const GridT& grid , const ThermoTypeTables& tables , const ThermoParticleFilter& filter ,
-                                         onika::parallel::ParallelExecutionContext* exec_ctx , const char* caller )
+  template<ThermoReduceMode Mode, int NT, class GridT>
+  inline ThermoSumsSlots<NT> thermo_reduce_local_slots( const GridT& grid , const ThermoTypeTables& tables , const ThermoParticleFilter& filter ,
+                                                       int type_base , onika::parallel::ParallelExecutionContext* exec_ctx , const char* caller )
   {
     using CellParticles = typename GridT::CellParticles;
     static constexpr bool has_type   = CellParticles::template HasField<field::_type>::value;
@@ -272,7 +355,7 @@ namespace exaStamp
     static constexpr bool has_virial = CellParticles::template HasField<field::_virial>::value;
     static constexpr bool has_id     = CellParticles::template HasField<field::_id>::value;
     using CellsT = decltype( grid.cells() );
-    using FuncT = ThermoReduceFunctor<CellsT,has_type,has_ep,has_virial,has_id,Mode>;
+    using FuncT = ThermoReduceFunctor<CellsT,has_type,has_ep,has_virial,has_id,Mode,NT>;
 
     if( filter.needs_id() && ! has_id )
     {
@@ -283,20 +366,54 @@ namespace exaStamp
       fatal_error() << caller << ": particle type filter on a grid without type field" << std::endl;
     }
 
-    ThermoSums sums = {};
+    ThermoSumsSlots<NT> sums = {};
     if( grid.number_of_cells() == 0 ) return sums;
 
-    FuncT func = { grid.cells() , tables.m_mass.data() , tables.m_minert.data() , filter , filter.is_active() };
+    FuncT func = { grid.cells() , tables.m_mass.data() , tables.m_minert.data() , filter , filter.is_active() , type_base };
     reduce_cell_particles( grid , false , func , sums , FieldSet<>{} , exec_ctx );
     return sums;
   }
 
-  // MPI sum of the first n_sums entries of count ThermoSums (in place)
+  template<ThermoReduceMode Mode, class GridT>
+  inline ThermoSums thermo_reduce_local( const GridT& grid , const ThermoTypeTables& tables , const ThermoParticleFilter& filter ,
+                                         onika::parallel::ParallelExecutionContext* exec_ctx , const char* caller )
+  {
+    return thermo_reduce_local_slots<Mode,1>( grid , tables , filter , 0 , exec_ctx , caller ).v[0];
+  }
+
+  // Per-type sums of types [0,ntypes), THERMO_MAX_TYPE_SLOTS types per pass. out must hold ntypes entries.
+  // new_exec_ctx() returns a new execution context for each pass (an operator's parallel_execution_context()):
+  // a context schedules a single parallel operation.
+  template<ThermoReduceMode Mode, class GridT, class ExecCtxFuncT>
+  inline void thermo_reduce_local_per_type( const GridT& grid , const ThermoTypeTables& tables , const ThermoParticleFilter& filter ,
+                                            size_t ntypes , ThermoSums* out , ExecCtxFuncT new_exec_ctx , const char* caller )
+  {
+    static constexpr int NT = THERMO_MAX_TYPE_SLOTS;
+    for(size_t base=0; base<ntypes; base+=NT)
+    {
+      const auto slots = thermo_reduce_local_slots<Mode,NT>( grid , tables , filter , int(base) , new_exec_ctx() , caller );
+      for(size_t i=0; i<size_t(NT) && base+i<ntypes; i++) { out[base+i] = slots.v[i]; }
+    }
+  }
+
+  // MPI sum (in place) of count ThermoSums, only the entries filled in Mode are exchanged
+  template<ThermoReduceMode Mode>
   inline void thermo_sums_allreduce( ThermoSums* sums , size_t count , MPI_Comm comm )
   {
-    if( count == 0 ) return;
+    static constexpr int N = thermo_reduce_nsums<Mode>;
     static_assert( sizeof(ThermoSums) == ThermoSums::COUNT * sizeof(double) );
-    MPI_Allreduce( MPI_IN_PLACE , sums , int(count * ThermoSums::COUNT) , MPI_DOUBLE , MPI_SUM , comm );
+    if( count == 0 ) return;
+    if constexpr ( N == ThermoSums::COUNT )
+    {
+      MPI_Allreduce( MPI_IN_PLACE , sums , int(count * N) , MPI_DOUBLE , MPI_SUM , comm );
+    }
+    else
+    {
+      std::vector<double> buf( count * N );
+      for(size_t i=0;i<count;i++) for(int j=0;j<N;j++) buf[i*N+j] = sums[i].s[j];
+      MPI_Allreduce( MPI_IN_PLACE , buf.data() , int(buf.size()) , MPI_DOUBLE , MPI_SUM , comm );
+      for(size_t i=0;i<count;i++) for(int j=0;j<N;j++) sums[i].s[j] = buf[i*N+j];
+    }
   }
 
   inline double thermo_domain_volume( const Domain& domain )

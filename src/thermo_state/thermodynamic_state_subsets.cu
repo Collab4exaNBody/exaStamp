@@ -26,6 +26,7 @@ under the License.
 #include <exaStamp/thermo_state/thermodynamic_state_subsets.h>
 
 #include <mpi.h>
+#include <cctype>
 
 namespace exaStamp
 {
@@ -50,16 +51,29 @@ namespace exaStamp
     ADD_SLOT( bool               , per_species         , INPUT , false , DocString{"one subset per species"} );
     ADD_SLOT( std::vector<std::string> , groups        , INPUT , std::vector<std::string>{} , DocString{"one subset per particle group (see particle_group)"} );
     ADD_SLOT( std::vector<std::string> , exclude_groups , INPUT , std::vector<std::string>{} , DocString{"particle groups left out of every subset, e.g. frozen particles"} );
+    ADD_SLOT( ParticleRegions    , particle_regions    , INPUT , OPTIONAL );
+    ADD_SLOT( std::vector<ParticleRegionCSG> , regions , INPUT , std::vector<ParticleRegionCSG>{} , DocString{"one subset per region expression (see particle_regions)"} );
     ADD_SLOT( ThermodynamicStateSubsets , thermodynamic_state_subsets , OUTPUT );
 
     ThermoTypeTables m_tables;
     ThermoGroupIdCache m_exclude;
+
+    static constexpr ThermoReduceMode Mode = is_rigid_mol ? ThermoReduceMode::RIGIDMOL : ThermoReduceMode::ATOMS;
+
+    // subset name usable in a file name: region expressions may contain spaces and operators
+    static inline std::string subset_name( const std::string& s )
+    {
+      std::string n = s;
+      for(auto& c : n) { if( ! std::isalnum( static_cast<unsigned char>(c) ) && c != '-' && c != '_' ) c = '_'; }
+      return n;
+    }
 
     inline void execute () override final
     {
       static const char* caller = "thermodynamic_state_subsets";
       m_tables.update( *species );
       const ParticleGroups* pgroups = particle_groups.has_value() ? particle_groups.get_pointer() : nullptr;
+      const ParticleRegions* pregions = particle_regions.has_value() ? particle_regions.get_pointer() : nullptr;
 
       ThermoParticleFilter base = {};
       if( ! exclude_groups->empty() )
@@ -68,19 +82,11 @@ namespace exaStamp
         base.m_exclude = m_exclude.view( pgroups , *exclude_groups , caller );
       }
 
-      // subset list
+      // subset list: species first (summed THERMO_MAX_TYPE_SLOTS types per pass), then groups and regions (one pass each)
       std::vector<std::string> names;
       std::vector<ThermoParticleFilter> filters;
-      if( *per_species )
-      {
-        for(size_t t=0;t<species->size();t++)
-        {
-          ThermoParticleFilter f = base;
-          f.m_type = t;
-          names.push_back( species->at(t).name() );
-          filters.push_back( f );
-        }
-      }
+      const size_t n_species = *per_species ? species->size() : 0;
+      for(size_t t=0;t<n_species;t++) { names.push_back( species->at(t).name() ); }
       for(const auto& gname : *groups)
       {
         if( pgroups == nullptr || pgroups->find(gname) == pgroups->end() )
@@ -93,13 +99,25 @@ namespace exaStamp
         names.push_back( gname );
         filters.push_back( f );
       }
+      for(auto& r : *regions)
+      {
+        ThermoParticleFilter f = base;
+        f.m_use_region = true;
+        f.m_region = thermo_region_view( r , pregions , caller );
+        names.push_back( subset_name( r.m_user_expr ) );
+        filters.push_back( f );
+      }
 
-      std::vector<ThermoSums> sums( filters.size() );
+      std::vector<ThermoSums> sums( n_species + filters.size() );
+      if( n_species > 0 )
+      {
+        thermo_reduce_local_per_type<Mode>( *grid , m_tables , base , n_species , sums.data() , [this](){ return parallel_execution_context(); } , caller );
+      }
       for(size_t i=0;i<filters.size();i++)
       {
-        sums[i] = thermo_reduce_local< is_rigid_mol ? ThermoReduceMode::RIGIDMOL : ThermoReduceMode::ATOMS >( *grid , m_tables , filters[i] , parallel_execution_context() , caller );
+        sums[n_species+i] = thermo_reduce_local<Mode>( *grid , m_tables , filters[i] , parallel_execution_context() , caller );
       }
-      thermo_sums_allreduce( sums.data() , sums.size() , *mpi );
+      thermo_sums_allreduce<Mode>( sums.data() , sums.size() , *mpi );
 
       const double volume = thermo_domain_volume( *domain );
       thermodynamic_state_subsets->m_names = names;
@@ -115,8 +133,10 @@ namespace exaStamp
     {
       return R"EOF(
 Computes a thermodynamic state (same quantities as simulation_thermodynamic_state) for subsets of the particles:
-one per species (per_species: true) and/or one per particle group (groups, see particle_group). A particle in
-several groups counts in each of them. Runs on the GPU when available, one pass per subset.
+one per species (per_species: true), one per particle group (groups, see particle_group) and/or one per region
+expression (regions, see particle_regions). A particle in several groups or regions counts in each of them.
+Runs on the GPU when available: species are summed 3 per pass, groups and regions take one pass each.
+A region subset is named after its expression, characters other than letters, digits, '-' and '_' replaced by '_'.
 
 Conventions for a subset:
 - temperature: kinetic energy in the subset's own center of mass frame, N_subset-1 degrees of freedom per axis.
@@ -129,6 +149,7 @@ trigger of config_thermostate.msp (set simulation_thermostate_subsets_frequency)
 
 example:
   thermodynamic_state_subsets: { per_species: true , groups: [ PISTON , SAMPLE ] , exclude_groups: [ WALL ] }
+  thermodynamic_state_subsets: { regions: [ TOP , "BOX and not TOP" ] }   # subsets TOP and BOX_and_not_TOP
 )EOF";
     }
   };
