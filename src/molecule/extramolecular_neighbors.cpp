@@ -42,35 +42,11 @@ under the License.
 #include <exanb/particle_neighbors/chunk_neighbors_execute.h>
 #include <exaStamp/molecule/molecule_species.h>
 #include <exaStamp/molecule/molecule_compute_param.h>
+#include <exaStamp/molecule/extramolecular_neighbor_filter.h>
 
 namespace exaStamp
 {
   using namespace exanb;
-
-  template<class CellsT, class FieldIdAccT, class FieldIdMolAccT>
-  struct ExtraMolecularNeighborFilter
-  {
-    CellsT m_cells = {};
-    const ChemicalPairPotMap & chemPotMap;
-    FieldIdAccT m_field_id = {};
-    FieldIdMolAccT m_field_idmol = {};
-    inline bool operator () (double d2, double rcut2,size_t cell_a,size_t p_a,size_t cell_b,size_t p_b) const
-    {
-      if( !( d2 > 0.0 && d2 < rcut2 ) ) return false;
-      // intramolecular pairs (removed from the neighbor lists) join atoms of the same molecule, and all atoms of a molecule
-      // have the same idmol : atoms with different idmol need no lookup
-      if( m_cells[cell_a][m_field_idmol][p_a] != m_cells[cell_b][m_field_idmol][p_b] ) return true;
-      const uint64_t id_a = m_cells[cell_a][m_field_id][p_a];
-      const uint64_t id_b = m_cells[cell_b][m_field_id][p_b];
-      onika::oarray_t<uint64_t,2> pair = { id_a , id_b };
-      if( pair[0] > pair[1] )
-      {
-        pair = { id_b , id_a };
-      }
-      assert( pair[0] != pair[1] );
-      return chemPotMap.find( pair ) == chemPotMap.end();
-    }
-  };
 
   template<typename GridT >
   class ExtraMolecularNeighbors : public OperatorNode
