@@ -122,13 +122,20 @@ thermostate_average_if_triggered:
   body:
     - thermostate_average
 
+# The sample has its own slot (thermostate_average_sample): an extra thermodynamic_state output here would shadow
+# the state computed by thermostate_compute for the operators after it and for readers of the graph (pyexastamp).
 thermostate_average:
-  - default_thermostate_compute
+  - thermostate_average_sample
   - thermostate_average_accumulate
   - thermostate_average_output
 
+thermostate_average_sample:
+  rebind: { thermodynamic_state: thermostate_average_sample }
+  body:
+    - default_thermostate_compute
+
 thermostate_average_accumulate:
-  rebind: { samples: thermostate_average_samples }
+  rebind: { samples: thermostate_average_samples , thermodynamic_state: thermostate_average_sample }
   body:
     - average_thermodynamic_state
 
