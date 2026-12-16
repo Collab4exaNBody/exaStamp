@@ -16,3 +16,10 @@ numerical_scheme_parrinellorahman:
 
 numerical_scheme: numerical_scheme_parrinellorahman
 
+# thermostat variable stored in restart files (init_parrinellorahman runs before the restart file is read)
++init_epilog:
+  - restore_parrinellorahman_restart_state
+
++save_restart_extra_state:
+  - save_parrinellorahman_restart_state
+

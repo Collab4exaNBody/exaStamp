@@ -1,0 +1,26 @@
+# exaStamp write_xyz (id, force eV/ang, ep eV) vs LAMMPS dump (id fx fy fz c_pe): max force difference, energies.
+# usage: python3 -I compare_forces.py lammps/forces_lammps.dump forces_exastamp.xyz
+import sys, math
+L = open(sys.argv[1]).read().split('\n')
+ia = [k for k, l in enumerate(L) if l.startswith('ITEM: ATOMS')][0]
+cols = L[ia].split()[2:]; c = {n: k for k, n in enumerate(cols)}
+ref = {}
+for l in L[ia+1:]:
+    w = l.split()
+    if len(w) < len(cols): continue
+    ref[int(w[c['id']])] = ([float(w[c[a]]) for a in ('fx', 'fy', 'fz')], float(w[c['c_pe']]))
+X = open(sys.argv[2]).read().split('\n')
+n = int(X[0]); props = X[1].split('Properties=')[1].split()[0].split(':')
+off = {}; k = 0
+for t in range(0, len(props), 3):
+    off[props[t]] = k; k += int(props[t+2])
+maxdf = 0.0; sumf2 = 0.0; esum = 0.0; eref = 0.0; maxde = 0.0
+for l in X[2:2+n]:
+    w = l.split()
+    i = int(w[off['id']]) + 1
+    f = [float(w[off['force']+d]) for d in range(3)]
+    e = float(w[off['ep']])
+    fr, er = ref[i]
+    maxdf = max(maxdf, math.sqrt(sum((a-b)**2 for a, b in zip(f, fr)))); sumf2 += sum(b*b for b in fr)
+    esum += e; eref += er; maxde = max(maxde, abs(e-er))
+print(f"atoms {n}  max|df| {maxdf:.3e} eV/ang  rms|f| {math.sqrt(sumf2/n):.3e}  E {esum:.10f} (LAMMPS {eref:.10f}, diff {esum-eref:.3e})  max|de_atom| {maxde:.3e}")

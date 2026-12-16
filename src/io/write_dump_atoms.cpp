@@ -51,6 +51,7 @@ namespace exaStamp
     ADD_SLOT( long        , compression_level , INPUT , 6 , DocString{"Zlib compression level"} );
     ADD_SLOT( long        , max_part_size , INPUT , -1 , DocString{"Maximum file partition size. set -1 for system default value"} );
     ADD_SLOT( ParticleSpecies , species , INPUT , REQUIRED );
+    ADD_SLOT( RestartExtraState , restart_extra_state , INPUT , OPTIONAL , DocString{"integrator state (thermostat/barostat chains, ...) to store, entries saved at this timestep only"} );
 
   public:
     inline void execute () override final
@@ -58,7 +59,10 @@ namespace exaStamp
       using DumpFieldSet = FieldSet< field::_rx,field::_ry,field::_rz, field::_vx,field::_vy,field::_vz, field::_id, field::_type >;
       size_t mps = MpiIO::DEFAULT_MAX_FILE_SIZE;
       if( *max_part_size > 0 ) mps = *max_part_size;
-      exanb::write_dump( *mpi, ldbg, *grid, *domain, *physical_time, *timestep, *filename, *compression_level, DumpFieldSet{} , make_atom_dump_filter(*grid,*species,ldbg,DumpFieldSet{}) , mps );
+      auto dump_filter = make_atom_dump_filter(*grid,*species,ldbg,DumpFieldSet{});
+      dump_filter.restart_state_out = restart_extra_state.get_pointer();
+      dump_filter.restart_state_timestep = *timestep;
+      exanb::write_dump( *mpi, ldbg, *grid, *domain, *physical_time, *timestep, *filename, *compression_level, DumpFieldSet{} , dump_filter , mps );
     }
   };
 

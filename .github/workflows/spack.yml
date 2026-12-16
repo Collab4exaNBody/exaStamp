@@ -1,4 +1,4 @@
-name: Check Spack Installation
+name: Spack
 
 on:
   push:

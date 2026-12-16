@@ -29,8 +29,14 @@ set(CMAKE_CXX_EXTENSIONS NO)
 # === Project ===
 # ===============
 project(exaStamp VERSION 3.8 LANGUAGES C CXX)
-set(EXASTAMP_VERSION ${CMAKE_PROJECT_VERSION}) 
+set(EXASTAMP_VERSION ${CMAKE_PROJECT_VERSION})
 message(STATUS "Project version : ${EXASTAMP_VERSION}")
+
+# install rpath: macOS dyld ignores LD_LIBRARY_PATH
+set(CMAKE_SKIP_BUILD_RPATH FALSE)
+set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
+set(CMAKE_INSTALL_RPATH ${CMAKE_INSTALL_PREFIX}/lib)
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 # ===========================
 # === CMake customization ===
@@ -73,11 +79,11 @@ endif()
 message(STATUS "exaStamp data search path : ${exaStamp_DATA_DIRS}")
 
 
-# yaml-cpp installation directory (general onika variable, also used by the PACE build)
+# yaml-cpp installation directory (general onika variable)
 set(YAML_CPP_INSTALL_DIR "" CACHE PATH "yaml-cpp installation directory")
 
 # Machine-learning potential build options (EXASTAMP_MLIP_<NAME>_*) are defined in each
-# src/potential/mlip-<name>/CMakeLists.txt.
+# src/potential/mlips/<name>/CMakeLists.txt.
 
 option(USE_RSA "Add RSA Package" OFF)
 if(USE_RSA)
@@ -109,6 +115,14 @@ endif()
 option(EXASTAMP_BUILD_CONTRIBS "Build contrib tools" OFF)
 if(EXASTAMP_BUILD_CONTRIBS)
   add_subdirectory(contribs)
+endif()
+
+# ===================================
+# === Python package (pyexastamp) ===
+# ===================================
+option(EXASTAMP_BUILD_PYTHON "Build Python (pyexastamp) package" OFF)
+if(EXASTAMP_BUILD_PYTHON)
+  add_subdirectory(python)
 endif()
 
 # ===================================

@@ -42,7 +42,7 @@ namespace exaStamp
                                                            // Version 1.4 stores the unfolded anchor position of each molecule (continuous molecule_unfold)
   
     // since version 1.0
-    IntraFFtypes& m_ffnameVector = nullptr;
+    IntraFFtypes& m_ffnameVector;
     bool& m_rf_self_pairs;
     bool& m_long_range_correction;    
     

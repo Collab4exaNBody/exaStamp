@@ -53,6 +53,7 @@ namespace exaStamp
     ADD_SLOT( ParticleSpecies                  , species                  , INPUT_OUTPUT, REQUIRED );
     ADD_SLOT( long                             , timestep                 , INPUT       , DocString{"Iteration number"} );
     ADD_SLOT( double                           , physical_time            , INPUT       , DocString{"Physical time"} );
+    ADD_SLOT( RestartExtraState , restart_extra_state , OUTPUT , DocString{"integrator state (thermostat/barostat chains, ...) found in the file"} );
 
     ADD_SLOT( MoleculeSpeciesVector            , molecules                , INPUT_OUTPUT, MoleculeSpeciesVector{} , DocString{"Molecule descriptions"} );
     ADD_SLOT( BondsPotentialParameters         , potentials_for_bonds     , INPUT_OUTPUT, BondsPotentialParameters{} , DocString{"Bond potentials of the force field"} );
@@ -120,6 +121,7 @@ must be read with polymer: true.
 
       AtomDumpFilter<GridT,DumpFieldSet,decltype(ldbg),MolIOExt> dump_filter = { *species, ldbg , molecule_io };
       if( molecules.has_value() ) dump_filter.optional_header_io.m_molecules = molecules.get_pointer();
+      dump_filter.restart_state_in = restart_extra_state.get_pointer();
       
       if( scale_cell_size.has_value() )
       {

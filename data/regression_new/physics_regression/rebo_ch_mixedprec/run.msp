@@ -1,4 +1,4 @@
-# REBO C-H (rebo_manybody_mixedprec), hydrocarbon configuration CH216 replicated 2x2x2
+# REBO C-H (rebo_force, g(cos) splines in float), hydrocarbon configuration CH216 replicated 2x2x2
 includes:
   - ../common.yaml
 
@@ -16,15 +16,10 @@ compute_force_prolog:
   - zero_force_energy: { ghost: true }
 
 compute_force:
-  - rebo_bond_order
-  - ghost_update_opt: { opt_fields: [ "NijC", "NijH" ] }
-  - rebo_conjugation
-  - ghost_update_opt: { opt_fields: [ "Nconj" ] }
-  - rebo_pairwise_nobuffer
-  - rebo_manybody_mixedprec
+  - rebo_force: { mixed_precision: true }
 
 compute_force_epilog:
-  - update_force_from_ghost
+  - update_virial_force_energy_from_ghost
   - force_to_accel
 
 setup_system:
@@ -34,12 +29,14 @@ setup_system:
       expandable: false
   - read_xyz_file_with_xform:
       filename: CH216.xyz
-      pbc_adjust_xform: true
   - replicate_domain: [ 2, 2, 2 ]
   - physics_regression_noise
 
 +global:
   rcut_inc: 1.0 ang
   dt: 0.125e-3 ps
-  pr_acc_threshold: 1.e-4   # REBO: accelerations up to ~6e3 (H), seq/mt/par spread ~1.5e-5 (GPU accumulation order)
-  pr_vel_threshold: 5.e-8   # velocity spread ~4e-9
+  # fp32 splines, CPU references (1 thread). GPU vs these refs: pos 7.2e-8, vel 9.9e-5, acc 0.33, thermo 2.5e-9, virial 5.9e-8
+  pr_pos_threshold: 8.e-7
+  pr_vel_threshold: 1.2e-3
+  pr_acc_threshold: 1.5
+  pr_thermo_threshold: 2.e-7

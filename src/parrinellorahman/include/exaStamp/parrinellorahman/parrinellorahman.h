@@ -21,6 +21,9 @@ under the License.
 #include <onika/math/basic_types_operators.h>
 #include <exanb/core/domain.h>
 #include <onika/print_utils.h>
+#include <exaStamp/restart_extra_state.h>
+#include <string>
+#include <vector>
 
 namespace exaStamp
 {
@@ -51,6 +54,35 @@ namespace exaStamp
 
     // derived quantities, updated in updateMembers
     Mat3d hi, ht, Gi, Giht, GiGp, hpt, hpthp;
+
+    // Restart support. h is taken from the domain at each step, and first_push_parrinellorahman
+    // resets hp, hpp and m_gammaNVTp at each step: m_gammaNVT is the only value carried from one step
+    // to the next. hp, hpp and m_gammaNVTp are stored as well, so that the state stays complete if this changes.
+    static inline const std::string restart_entry_name = "parrinello_rahman";
+    static constexpr uint32_t restart_version = 1;
+
+    inline std::vector<uint8_t> pack_restart_state() const
+    {
+      RestartExtraState::Packer p;
+      p.put( restart_version );
+      p.put( m_gammaNVT ); p.put( m_gammaNVTp );
+      p.put( hp ); p.put( hpp );
+      return std::move( p.m_data );
+    }
+
+    // returns an empty string on success, otherwise why the state was not restored (this context is then unchanged)
+    inline std::string unpack_restart_state( const std::vector<uint8_t>& data )
+    {
+      RestartExtraState::Unpacker u { data };
+      const auto version = u.get<uint32_t>();
+      if( version != restart_version ) return "unsupported version "+std::to_string(version);
+      const double r_gammaNVT = u.get<double>(); const double r_gammaNVTp = u.get<double>();
+      const Mat3d r_hp = u.get<Mat3d>(); const Mat3d r_hpp = u.get<Mat3d>();
+      if( ! u.ok() ) return "corrupted data";
+      m_gammaNVT = r_gammaNVT; m_gammaNVTp = r_gammaNVTp; hp = r_hp; hpp = r_hpp;
+      updateMembers();
+      return {};
+    }
 
     template<class StreamT>
     inline void print(StreamT& out)

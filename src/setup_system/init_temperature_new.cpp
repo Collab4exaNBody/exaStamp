@@ -173,7 +173,7 @@ namespace exaStamp
             if( *deterministic_noise )
             {
               const auto domain_cell_idx =
-                  grid_ijk_to_index( grid->offset() + loc + gstart, dims );
+                  grid_ijk_to_index( domain->grid_dimension(), grid->offset() + loc + gstart ); // domain cell: same seed for any decomposition
               det_re.seed( static_cast<uint64_t>(domain_cell_idx) * 1023ULL );
             }
 
@@ -243,7 +243,7 @@ namespace exaStamp
           if( *deterministic_noise )
           {
             const auto domain_cell_idx =
-                grid_ijk_to_index( grid->offset() + loc + gstart, dims );
+                grid_ijk_to_index( domain->grid_dimension(), grid->offset() + loc + gstart ); // domain cell: same seed for any decomposition
             det_re.seed( static_cast<uint64_t>(domain_cell_idx) * 1023ULL );
           }
 
