@@ -43,11 +43,15 @@ namespace exaStamp
   static constexpr size_t LEGACY_MAX_RIGID_MOLECULE_ATOMS = 16; // WARNING, changing this constant will make the dump reader fail
   static constexpr size_t MAX_RIGID_MOLECULE_ATOMS = XSTAMP_MAX_RIGID_MOLECULE_ATOMS;
 
+  // ParticleSpecie (and so RigidMoleculeAtom) is written byte for byte in dump and restart files: every byte is
+  // a member with an initial value (explicit padding included), so that files hold no uninitialized memory.
   struct alignas(8) RigidMoleculeAtom
   {
     exanb::Vec3d m_pos {0.,0.,0.}; // relative position
     int m_atom_type = -1;
+    int m_padding = 0;
   };
+  static_assert( sizeof(RigidMoleculeAtom) == 32 , "RigidMoleculeAtom layout is part of the dump file format" );
 
   template<size_t _MaxRigidMolAtoms = MAX_RIGID_MOLECULE_ATOMS>
   struct ParticleSpecieTmpl
@@ -66,13 +70,14 @@ namespace exaStamp
     exanb::Vec3d m_minert {0.,0.,0.};
     RigidMoleculeAtom m_rigid_atoms[MaxRigidMolAtoms];
 
-    char m_rigid_atom_names[MaxRigidMolAtoms][MAX_STR_LEN];    
+    char m_rigid_atom_names[MaxRigidMolAtoms][MAX_STR_LEN] = {};
     char m_name[MAX_STR_LEN] = {'\0'};
     char m_FFname[MAX_STR_LEN] = {'\0'};
     char m_molecule_name[MAX_STR_LEN] = {'\0'};
     
     // intramolecular force field type
     int m_FFtypeId = 0;
+    int m_padding = 0;
 
     inline void set_name(const std::string& s)
     {
@@ -119,6 +124,8 @@ namespace exaStamp
   };
 
   using ParticleSpecie = ParticleSpecieTmpl<>;
+  static_assert( sizeof(ParticleSpecieTmpl<LEGACY_MAX_RIGID_MOLECULE_ATOMS>) == 872 , "ParticleSpecie layout is part of the dump file format" );
+  static_assert( sizeof(ParticleSpecieTmpl<4>) == 296 , "ParticleSpecie layout is part of the dump file format" );
   using ParticleSpecies = onika::memory::CudaMMVector<ParticleSpecie>;
 
   struct MinimalParticleSpecies

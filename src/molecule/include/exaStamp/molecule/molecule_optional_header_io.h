@@ -55,24 +55,24 @@ namespace exaStamp
     LJExp6RFMultiParms * m_potentials_for_pairs = nullptr;
     IntramolecularPairWeighting * m_mol_pair_weights = nullptr;
     
-    struct FFNameBuf { char name[32]; };
+    struct FFNameBuf { char name[32] = {}; };
 
     struct IntramolecularFunctionalIO
     {
-      char m_type[4][32];
+      char m_type[4][32] = {};
       MoleculeGenericFuncParam m_params = {};
     };
 
     struct IntramolecularPairIO
     {
-      char m_type_a[32];
-      char m_type_b[32];
+      char m_type_a[32] = {};
+      char m_type_b[32] = {};
       LJExp6RFParms m_params;
     };
     
     struct IntramolecularPairWeightIO
     {
-      char m_name[32];
+      char m_name[32] = {};
       MolecularPairWeight m_weights;
     };
 
