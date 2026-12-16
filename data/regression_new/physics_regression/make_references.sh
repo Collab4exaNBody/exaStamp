@@ -14,10 +14,10 @@ status=0
 for c in $cases ; do
   [ -f "$here/$c/run.msp" ] || { echo "$c: no run.msp" >&2 ; status=1 ; continue ; }
   tmp=$(mktemp -d)
-  cp -rL "$here/$c/." "$tmp/" && rm -f "$tmp/ref_values.dat" "$tmp"/ref_thermo*.yaml
+  cp -rL "$here/$c/." "$tmp/" && rm -f "$tmp/ref_values.dat" "$tmp"/ref_thermo*.yaml "$tmp"/ref_hist*.dat
   ln -s "$here/../../potentials" "$tmp/data"
   if ( cd "$tmp" && OMP_NUM_THREADS=1 mpirun -np 1 "$exe" "$here/$c/run.msp" "$here/create_references.msp" > log.txt 2>&1 ) ; then
-    cp "$tmp/ref_values.dat" "$tmp"/ref_thermo*.yaml "$here/$c/" && rm -rf "$tmp" && echo "$c: references written"
+    cp "$tmp/ref_values.dat" "$tmp"/ref_thermo*.yaml $(ls "$tmp"/ref_hist*.dat 2>/dev/null) "$here/$c/" && rm -rf "$tmp" && echo "$c: references written"
   else
     echo "$c: FAILED, see $tmp/log.txt" ; status=1
   fi
