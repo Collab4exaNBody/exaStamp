@@ -18,6 +18,6 @@
 # === micro-stamp core library  ===
 # =================================
 
-set(exaStampDebug_LINK_LIBRARIES exanbCore exanbDefBox exanbParticleNeighbors exaStampParticleSpecies exanbCompute)
+set(exaStampDebug_LINK_LIBRARIES exanbCore exanbGridCellParticles exanbDefBox exanbParticleNeighbors exaStampParticleSpecies exanbCompute exaStampThermoState)
 onika_add_plugin(exaStampDebug ${CMAKE_CURRENT_SOURCE_DIR})
 

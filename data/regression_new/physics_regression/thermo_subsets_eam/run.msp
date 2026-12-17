@@ -1,0 +1,61 @@
+# Thermodynamic state of particle subsets (thermodynamic_state_subsets, per species and per group) and of the
+# system without some groups (simulation_thermodynamic_state exclude_groups), Al-Cu EAM, 2 species.
+# Checked: whole system state with TOP excluded (ref_thermo.yaml), Cu species (ref_thermo_Cu.yaml),
+# TOP group (ref_thermo_TOP.yaml), and an empty group that must give zeros (ref_thermo_EMPTY.yaml).
+# simulation_thermodynamic_state with groups: [ TOP ] must give the TOP subset state (same reference file).
+includes:
+  - ../eam_alloy_multi_nosym/run.msp
+
+# grid with the virial field. Non symmetric EAM: with the symmetric kernel, per-particle virials depend on the
+# domain decomposition (ghost contributions are not folded back to their owners)
+grid_flavor: grid_flavor_atomic_full
+
+particle_regions:
+  - TOP:
+      bounds: [ [ -1 ang, -1 ang, 50 ang ], [ 100 ang, 100 ang, 100 ang ] ]
+  - BOTTOM:
+      bounds: [ [ -1 ang, -1 ang, -1 ang ], [ 100 ang, 100 ang, 20 ang ] ]
+  - NOWHERE:
+      bounds: [ [ 200 ang, 200 ang, 200 ang ], [ 300 ang, 300 ang, 300 ang ] ]
+
++setup_system:
+  - particle_group: { name: TOP, region: TOP }
+  - particle_group: { name: BOTTOM, region: BOTTOM }
+  - particle_group: { name: EMPTY, region: NOWHERE }
+
+simulation_thermodynamic_state: { exclude_groups: [ TOP ] }
+
++global:
+  simulation_thermostate_subsets_frequency: 5
+
+thermostate_subsets:
+  - thermodynamic_state_subsets: { per_species: true , groups: [ TOP , BOTTOM , EMPTY ] , exclude_groups: [ BOTTOM ] }
+  - print_thermodynamic_state_subsets: { log_mode: "stp;prt;mas;tmp;kie;poe;pre;vxx;vyz" }
+
+# common.yaml's checks (whole system, here without TOP) followed by the subsets' checks
+physics_regression_check:
+  rebind: { pos_threshold: pr_pos_threshold , vel_threshold: pr_vel_threshold , acc_threshold: pr_acc_threshold , rel_threshold: pr_thermo_threshold , create_if_missing: pr_create_reference }
+  body:
+    - check_values: { file: ref_values.dat , samples: 256 }
+    - check_thermodynamic_state: { file: ref_thermo.yaml }
+    - thermodynamic_state_subsets: { per_species: true , groups: [ TOP , BOTTOM , EMPTY ] , exclude_groups: [ BOTTOM ] }
+    - check_subset_Cu:
+        rebind: { thermodynamic_state: thermodynamic_state_Cu }
+        body:
+          - select_thermodynamic_state_subset: { subset: Cu }
+          - check_thermodynamic_state: { file: ref_thermo_Cu.yaml }
+    - check_subset_TOP:
+        rebind: { thermodynamic_state: thermodynamic_state_TOP }
+        body:
+          - select_thermodynamic_state_subset: { subset: TOP }
+          - check_thermodynamic_state: { file: ref_thermo_TOP.yaml }
+    - check_subset_EMPTY:
+        rebind: { thermodynamic_state: thermodynamic_state_EMPTY }
+        body:
+          - select_thermodynamic_state_subset: { subset: EMPTY }
+          - check_thermodynamic_state: { file: ref_thermo_EMPTY.yaml }
+    - check_group_TOP:
+        rebind: { thermodynamic_state: thermodynamic_state_group_TOP }
+        body:
+          - simulation_thermodynamic_state: { groups: [ TOP ] , exclude_groups: [] }
+          - check_thermodynamic_state: { file: ref_thermo_TOP.yaml }
