@@ -39,7 +39,7 @@ class SnapConfig
     inline const std::vector<SnapMaterial>& materials() const { return m_materials; }
 
   private:
-    double m_rfac0 = 1.;
+    double m_rfac0 = 0.99363; // LAMMPS default
     double m_rmin0 = 0.;
     double m_rcutfac = 0.;
     size_t m_twojmax = 6;

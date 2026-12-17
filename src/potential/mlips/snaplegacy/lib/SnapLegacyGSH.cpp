@@ -27,7 +27,7 @@ under the License.
 //Computes all the gsh and dgsh coefficients
 
 
-int SnapLegacyGSH::compute_gsh(double3d const &ran, double rcut) {
+int SnapLegacyGSH::compute_gsh(double3d const &ran, double rcut, double rfac0, double rmin0) {
 
   cout.precision(12);
   // Initialize constants.
@@ -36,26 +36,22 @@ int SnapLegacyGSH::compute_gsh(double3d const &ran, double rcut) {
   double const r = sqrt(x*x + y*y + z*z);
   double3d     dr;
   double const PI=3.14159265359; // For Fortran exact comparison
+  // theta0 and its derivative with respect to r (dtheta0)
 #ifdef LAMMPS
-//We could do as Lammps sna.cpp l.334
-//theta0=(r-rmin0)*rfac0*PI/(rcut-rmin0)
-//then
-//r0=r/theta0
-//Strictly equivalent
-//These parameters should be an input of the class in the future
-  double const rmin0 = 0.;
-  //  double const rfac0 = 1.0;
-  double const rfac0 = 0.99363;  
-  double const r0 = (r*(rcut-rmin0))/(rfac0*PI*(r-rmin0));
+  // as LAMMPS sna.cpp: rfac0 and rmin0 are the SNAP parameters of the potential file
+  double const dtheta0 = rfac0*PI/(rcut-rmin0);
+  double const theta0 = (r-rmin0)*dtheta0;
 #else
+  (void) rfac0; (void) rmin0;
   double const r0 = rcut/(PI-0.020);                             // Bartok PhD (2.57)
-#endif
+  double const dtheta0 = 1./r0;
   double const theta0 = r/r0; // Bartok PhD (2.57)
+#endif
   double const l0 = r/sin(theta0);
   double const z0 = l0*cos(theta0);
   double const l0i = sin(theta0)/r;
-  double const dz=1./tan(theta0)-theta0/pow(sin(theta0),2);
-  double const dil0=(cos(theta0)/r0 - l0i)/r;
+  double const dz=1./tan(theta0)-r*dtheta0/pow(sin(theta0),2);   // d(z0)/dr, z0 = r/tan(theta0)
+  double const dil0=(cos(theta0)*dtheta0 - l0i)/r;                 // d(l0i)/dr
   complex<double> imag(0., 1.);
 //
   dr=ran/r;
