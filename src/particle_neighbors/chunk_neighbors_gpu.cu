@@ -85,6 +85,7 @@ namespace exaStamp
     ssize_t m_max_gap = 1;
     double m_rcut2 = 0.0;
     Mat3d m_xform = {};
+    bool m_xform_identity = false;                // skip the xform product (exact: x*1+y*0+z*0 = x), saves 15 fp64 ops per test
     bool m_half_symmetric = false;
     bool m_skip_ghosts = false;
     bool m_dual_offset = false;
@@ -233,7 +234,8 @@ namespace exaStamp
           {
             if( cell_a == cell_b && p_a == p_b ) continue;
             if( m_half_symmetric && ( cell_a < cell_b || ( cell_a == cell_b && p_a < p_b ) ) ) continue;
-            const Vec3d dr = m_xform * Vec3d{ xa - rx_b[p_b] , ya - ry_b[p_b] , za - rz_b[p_b] };
+            const Vec3d d = { xa - rx_b[p_b] , ya - ry_b[p_b] , za - rz_b[p_b] };
+            const Vec3d dr = m_xform_identity ? d : m_xform * d;
             const double d2 = dr.x*dr.x + dr.y*dr.y + dr.z*dr.z;
             if( !( d2 > 0.0 && d2 <= m_rcut2 ) ) continue;
             if( cnt == 0 )
@@ -453,6 +455,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       count_func.m_max_gap = amr_grid_pairs->cell_layers();
       count_func.m_rcut2 = (*nbh_dist_lab) * (*nbh_dist_lab);
       count_func.m_xform = domain->xform();
+      count_func.m_xform_identity = is_identity( domain->xform() ); // exact test on the matrix used, not the cached domain flag
       count_func.m_half_symmetric = config->half_symmetric;
       count_func.m_skip_ghosts = config->skip_ghosts;
       count_func.m_dual_offset = config->dual_particle_offset;
@@ -540,6 +543,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       fill_func.m_max_gap = count_func.m_max_gap;
       fill_func.m_rcut2 = count_func.m_rcut2;
       fill_func.m_xform = count_func.m_xform;
+      fill_func.m_xform_identity = count_func.m_xform_identity;
       fill_func.m_half_symmetric = count_func.m_half_symmetric;
       fill_func.m_skip_ghosts = count_func.m_skip_ghosts;
       fill_func.m_dual_offset = count_func.m_dual_offset;
