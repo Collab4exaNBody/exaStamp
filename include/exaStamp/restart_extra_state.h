@@ -55,9 +55,9 @@ namespace exaStamp
       template<class T> inline void put( const T& value )
       {
         static_assert( std::is_trivially_copyable_v<T> , "only trivially copyable values can be packed" );
-        const size_t pos = m_data.size();
-        m_data.resize( pos + sizeof(T) );
-        std::memcpy( m_data.data() + pos , &value , sizeof(T) );
+        // insert, not resize + memcpy: GCC 13 -Warray-bounds false positive on the zero fill of resize
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>( &value );
+        m_data.insert( m_data.end() , bytes , bytes + sizeof(T) );
       }
 
       template<class T> inline void put_vector( const std::vector<T>& values )

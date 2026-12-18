@@ -1,6 +1,8 @@
 [![Linux CPU GCC](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_cpu_gcc.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_cpu_gcc.yml)
-[![macOS CPU Clang](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/macos_cpu_clang.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/macos_cpu_clang.yml)
-[![Spack](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml/badge.svg)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml)
+[![macOS CPU Clang](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/macos_cpu_clang.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/macos_cpu_clang.yml)
+[![Linux GPU CUDA](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_gpu_cuda.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_gpu_cuda.yml)
+[![Linux GPU HIP](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_gpu_hip.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/linux_gpu_hip.yml)
+[![Spack](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaStamp/actions/workflows/spack.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 <p align="center">
