@@ -1,143 +1,95 @@
 /*
-exaDEMLicensed to the Apache Software Foundation (ASF) under one
-or more contributor license agreements.  See the NOTICE file
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements. See the NOTICE file
 distributed with this work for additional information
-regarding copyright ownership.  The ASF licenses this file
+regarding copyright ownership. The ASF licenses this file
 to you under the Apache License, Version 2.0 (the
 "License"); you may not use this file except in compliance
-with the License.  You may obtain a copy of the License at
-
+with the License. You may obtain a copy of the License at
   http://www.apache.org/licenses/LICENSE-2.0
-
 Unless required by applicable law or agreed to in writing,
 software distributed under the License is distributed on an
 "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-KIND, either express or implied.  See the License for the
+KIND, either express or implied. See the License for the
 specific language governing permissions and limitations
 under the License.
 */
+
 #include <mpi.h>
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
 #include <exanb/core/grid.h>
 #include <exanb/core/make_grid_variant_operator.h>
-#include <exanb/compute/reduce_cell_particles.h>
-#include <memory>
-#include <exanb/core/particle_type_properties.h>
+#include <exaStamp/thermo_reduce.h>
 
-namespace exaStamp {
-  
-  ONIKA_HOST_DEVICE_FUNC inline void ATOMIC_ADD(Vec3d& a, const Vec3d& b) {
-    ONIKA_CU_ATOMIC_ADD(a.x, b.x);
-    ONIKA_CU_ATOMIC_ADD(a.y, b.y);
-    ONIKA_CU_ATOMIC_ADD(a.z, b.z);
-  }
-
-  struct ParticleVelMassValue {
-    double m_tot;   // total mass
-    Vec3d v_m_tot;  // sum of the v_i * m_i
-    void print() { lout << "{mass tot: " << m_tot << ", velocity * mass tot: " << v_m_tot << "}" << std::endl; }
-  };
-  
-  struct ReduceParticleVelMassFunctor {
-    
-    const double * __restrict__ m_type_mass = nullptr;
-    
-    ONIKA_HOST_DEVICE_FUNC inline void operator()(ParticleVelMassValue& local, const double vx, const double vy, const double vz, const size_t type, reduce_thread_local_t = {}) const {
-      Vec3d v = {vx, vy, vz};
-      
-      double mass = m_type_mass[ type ];
-      local.v_m_tot += v * mass;
-      local.m_tot += mass;
-    }
-    
-    ONIKA_HOST_DEVICE_FUNC inline void operator()(ParticleVelMassValue& global, const ParticleVelMassValue& local, reduce_thread_block_t) const {
-      ONIKA_CU_ATOMIC_ADD(global.m_tot, local.m_tot);
-      ATOMIC_ADD(global.v_m_tot, local.v_m_tot);
-    }
-    
-    ONIKA_HOST_DEVICE_FUNC inline void operator()(ParticleVelMassValue& global, const ParticleVelMassValue& local, reduce_global_t) const {
-      ONIKA_CU_ATOMIC_ADD(global.m_tot, local.m_tot);
-      ATOMIC_ADD(global.v_m_tot, local.v_m_tot);
-    }
-  };
-  
-}
-
-namespace exanb
+namespace exaStamp
 {
-  
-  template <>
-  struct ReduceCellParticlesTraits< exaStamp::ReduceParticleVelMassFunctor >
-  {
-    static inline constexpr bool CudaCompatible = true;
-    static inline constexpr bool RequiresBlockSynchronousCall = false;
-    static inline constexpr bool RequiresCellParticleIndex = false;
-  };
-  
-}
-
-namespace exaStamp {
-  
   using namespace exanb;
 
   template <
     typename GridT,
-    class = AssertGridHasFields<GridT, field::_vx, field::_vy, field::_vz, field::_type>
+    class = AssertGridHasFields<GridT, field::_vx, field::_vy, field::_vz>
     >
   class GetAvgVelMass : public OperatorNode
   {
-    using ReduceFields = FieldSet<field::_vx, field::_vy, field::_vz, field::_type>;
-    static constexpr ReduceFields reduce_field_set{};
-    
-    ADD_SLOT(MPI_Comm, mpi, INPUT, MPI_COMM_WORLD);
-    ADD_SLOT(GridT, grid, INPUT, REQUIRED);
-    ADD_SLOT(Vec3d, out, OUTPUT, DocString("Sum[v_i*m_i] / mass_{systeme}"));
-    ADD_SLOT( ParticleTypeMap           , particle_type_map , INPUT        , ParticleTypeMap{ {} } );
-    ADD_SLOT( ParticleTypeProperties    , particle_type_properties , INPUT , ParticleTypeProperties{ {} } );
-    
-    inline std::string documentation() const final {
-      return R"EOF(
-        This operator returns out = Sum_{particles p}(v_p*m_p) / mass_{systeme}.
-        Remark: do not hesite to use rebind to rename the output variable
+    ADD_SLOT( MPI_Comm        , mpi     , INPUT , MPI_COMM_WORLD );
+    ADD_SLOT( GridT           , grid    , INPUT , REQUIRED );
+    ADD_SLOT( ParticleSpecies , species , INPUT , REQUIRED );
+    ADD_SLOT( ParticleGroups  , particle_groups , INPUT , OPTIONAL );
+    ADD_SLOT( std::vector<std::string> , groups , INPUT , std::vector<std::string>{} , DocString{"if not empty, only the members of these particle groups (see particle_group) are counted"} );
+    ADD_SLOT( std::vector<std::string> , exclude_groups , INPUT , std::vector<std::string>{} , DocString{"particle groups (see particle_group) left out of the sums, e.g. frozen particles"} );
+    ADD_SLOT( ParticleRegions   , particle_regions , INPUT , OPTIONAL );
+    ADD_SLOT( ParticleRegionCSG , region           , INPUT , OPTIONAL , DocString{"keep only the particles inside this region expression (see particle_regions)"} );
+    ADD_SLOT( Vec3d           , out     , OUTPUT , DocString("-Sum[v_i*m_i] / mass_{system}") );
 
-        YAML example [no option]:
+    ThermoTypeTables m_tables;
+    ThermoGroupIdCache m_include;
+    ThermoGroupIdCache m_exclude;
 
-          opex:
-            rebind:
-              out: output_name
-            body:
-              - avg_v_m
-        )EOF";
-    }
-    
   public:
-    inline void execute() final {
-      
-      // Reduce over the subdomain
-      ParticleVelMassValue value = {0.0, Vec3d{0.0, 0.0, 0.0}};
-      ReduceParticleVelMassFunctor func = { particle_type_properties->scalar_property("mass") };
-      reduce_cell_particles(*grid, false, func, value, reduce_field_set, parallel_execution_context() );
-      
-      // Reduce over MPI processes
-      double local[4] = {value.m_tot, value.v_m_tot.x, value.v_m_tot.y, value.v_m_tot.z};
-      double global[4] = {0.0, 0.0, 0.0, 0.0};
-      MPI_Allreduce(&local, &global, 4, MPI_DOUBLE, MPI_SUM, *mpi);
-      assert(global[0] != 0.0);
-      Vec3d v_m = {global[1] / global[0], global[2] / global[0], global[3] / global[0]};
-      
-      // Set the result into the output slot
-      *out = -v_m;  //
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+This operator returns out = - Sum_{particles p}(v_p*m_p) / mass_{system}, i.e. the opposite of the center of mass
+velocity (to be used with shift_v to remove it). Runs on the GPU when available.
+groups, exclude_groups (see particle_group) and region (see particle_regions) restrict the sums to a subset of the
+particles, e.g. to remove the drift of a sample but not of frozen walls (give the same region to shift_v).
+Remark: do not hesitate to use rebind to rename the output variable
+YAML example [no option]:
+  opex:
+    rebind:
+      out: output_name
+    body:
+      - avg_v_m
+YAML example [region]:
+  - avg_v_m: { region: "not WALL" , rebind: { out: vshift } }
+  - shift_v: { region: "not WALL" , rebind: { value: vshift } }
+)EOF";
+    }
+
+    inline void execute() override final
+    {
+      static const char* caller = "avg_v_m";
+      m_tables.update( *species );
+      const ThermoParticleFilter filter = thermo_make_filter( m_include , *groups , m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
+                                                              region.has_value() ? region.get_pointer() : nullptr ,
+                                                              particle_regions.has_value() ? particle_regions.get_pointer() : nullptr , caller );
+      ThermoSums sums = thermo_reduce_local<ThermoReduceMode::MOMENTUM>( *grid , m_tables , filter , parallel_execution_context() , caller );
+      thermo_sums_allreduce<ThermoReduceMode::MOMENTUM>( &sums , 1 , *mpi );
+      const double mass = sums.s[ThermoSums::MASS];
+      if( mass <= 0.0 ) { *out = Vec3d{0.,0.,0.}; return; }
+      *out = - Vec3d{ sums.s[ThermoSums::PX] / mass , sums.s[ThermoSums::PY] / mass , sums.s[ThermoSums::PZ] / mass };
     }
   };
-  
+
   // make_grid_variant_operator expects a template<class> class (the defaulted 2nd parameter is not matched by clang)
   template<class GridT> using GetAvgVelMassTmpl = GetAvgVelMass<GridT>;
 
   // === register factories ===
-  ONIKA_AUTORUN_INIT(avg_vel_m) {
+  ONIKA_AUTORUN_INIT(avg_vel_m)
+  {
     OperatorNodeFactory::instance()->register_factory("avg_v_m", make_grid_variant_operator<GetAvgVelMassTmpl>);
   }
-  
-}  // namespace exaDEM
+
+}

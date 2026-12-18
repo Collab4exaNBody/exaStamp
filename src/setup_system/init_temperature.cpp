@@ -211,7 +211,7 @@ namespace exaStamp
       double temp_scale = ( conv_temperature * ( temp.x + temp.y + temp.z ) / 3. ) / ( total_particles > 1 ? total_particles - 1. : 1. ); // COM-removed KE -> 3N-3 dof
       temp_scale = (*T) / temp_scale;
       double vel_scale = std::sqrt( temp_scale );
-      Vec3d momentum_shift = momentum / total_mass;
+      const Vec3d v_cm = momentum / total_mass;
 
 #     pragma omp parallel
       {
@@ -244,10 +244,10 @@ namespace exaStamp
               const Vec3d r { rx[j], ry[j], rz[j] };
               if( prcsg.contains(r,id) )
               {
-                const double pmass = atom_masses[type];
-                vx[j] -= momentum_shift.x * pmass;
-                vy[j] -= momentum_shift.y * pmass;
-                vz[j] -= momentum_shift.z * pmass;
+                // remove the center of mass velocity of the selected particles
+                vx[j] -= v_cm.x;
+                vy[j] -= v_cm.y;
+                vz[j] -= v_cm.z;
                 vx[j] *= vel_scale;
                 vy[j] *= vel_scale;
                 vz[j] *= vel_scale;

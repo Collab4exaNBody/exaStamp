@@ -1,0 +1,48 @@
+# histogram_* operators: quantities, particle filters (species, groups, excluded groups, region), weights,
+# center of mass frame and per-species histograms, Al-Cu EAM, 2 species. Each histogram is compared to its
+# reference ref_hist_<name>.dat (check_histogram), after common.yaml's checks.
+includes:
+  - ../eam_alloy_multi_nosym/run.msp
+
+# grid with the virial field (per-particle virial quantities). Non symmetric EAM (see thermo_subsets_eam)
+grid_flavor: grid_flavor_atomic_full
+
+particle_regions:
+  - TOP:
+      bounds: [ [ -1 ang, -1 ang, 50 ang ], [ 100 ang, 100 ang, 100 ang ] ]
+  - BOTTOM:
+      bounds: [ [ -1 ang, -1 ang, -1 ang ], [ 100 ang, 100 ang, 20 ang ] ]
+
++setup_system:
+  - particle_group: { name: TOP, region: TOP }
+
+physics_regression_check:
+  rebind: { pos_threshold: pr_pos_threshold , vel_threshold: pr_vel_threshold , acc_threshold: pr_acc_threshold , rel_threshold: pr_thermo_threshold , create_if_missing: pr_create_reference }
+  body:
+    - check_values: { file: ref_values.dat , samples: 256 }
+    - check_thermodynamic_state: { file: ref_thermo.yaml }
+    # potential energy, all particles, interval from the data
+    - histogram_energy: { samples: 20 }
+    - check_histogram: { file: ref_hist_ep.dat }
+    # per species (one pass): Cu histogram selected from the set; the species filter gives the same histogram
+    - histogram_generic: { field: ep , samples: 20 , hist_min: -3.5 eV , hist_max: -2.5 eV , per_species: true }
+    - select_histogram: { name: Cu }
+    - check_histogram: { file: ref_hist_ep_Cu.dat }
+    - histogram_generic: { field: ep , samples: 20 , hist_min: -3.5 eV , hist_max: -2.5 eV , specie: Cu }
+    - check_histogram: { file: ref_hist_ep_Cu.dat }
+    # per-particle virial quantities, group and region filters
+    - histogram_generic: { field: vir_p , samples: 20 , groups: [ TOP ] }
+    - check_histogram: { file: ref_hist_vir_p_TOP.dat }
+    - histogram_generic: { field: vir_vm , samples: 20 , region: BOTTOM }
+    - check_histogram: { file: ref_hist_vir_vm_BOTTOM.dat }
+    - histogram_generic: { field: stress_p , samples: 20 , exclude_groups: [ TOP ] }
+    - check_histogram: { file: ref_hist_stress_p_noTOP.dat }
+    # temperature in the center of mass frame of the selection, fixed interval
+    - histogram_generic: { field: temperature , samples: 25 , hist_min: 0. , hist_max: 1500. , com_frame: true , groups: [ TOP ] }
+    - check_histogram: { file: ref_hist_temperature_TOP.dat }
+    # mass-weighted velocity distribution of Al
+    - histogram_vx: { samples: 20 , weight: mass , specie: Al }
+    - check_histogram: { file: ref_hist_vx_mass_Al.dat }
+    # force norm
+    - histogram_f: { samples: 20 }
+    - check_histogram: { file: ref_hist_fnorm.dat }
