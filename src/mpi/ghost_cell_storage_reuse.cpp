@@ -29,7 +29,8 @@ under the License.
  *    every ghost cell into a cache. Ghost cells are then really empty, as migrate_cell_particles expects (its clear() of
  *    an empty cell does nothing); nothing in between reads them (move_particles only visits inner cells).
  *  - restore_ghost_cells, between ghost_comm_scheme* and ghost_update_all_impl: for every ghost cell the new
- *    communication scheme receives, moves the parked storage back and resizes it to the received particle count, so the
+ *    communication scheme receives, moves in the parked storage whose capacity fits the received particle count best
+ *    (any parked cell's, so neither a grow nor a shrink reallocates) and resizes it to that count, so the
  *    ghost update's own resize is a no-op and its unpack (on the GPU with gpu_buffer_pack) writes pages already on the
  *    GPU. Parked storage that no receive uses is freed, so no stale ghost particle survives.
  * Grid dimension, offset or ghost layer changes between the two (load balancing): everything parked is freed.
@@ -48,6 +49,7 @@ under the License.
 #include <exanb/core/grid_algorithm.h>
 #include <exanb/mpi/ghosts_comm_scheme.h>
 
+#include <map>
 #include <memory>
 #include <vector>
 #include <utility>
@@ -147,24 +149,43 @@ namespace exaStamp
       if( st.m_parked_cells.empty() ) return;
       const bool same_grid = ( grid->dimension() == st.m_dims ) && ( grid->offset() == st.m_offset ) && ( ssize_t(grid->ghost_layers()) == st.m_gl )
                           && ( st.m_parked.size() == grid->number_of_cells() );
-      size_t reused = 0;
+      size_t reused = 0, fresh = 0;
       if( same_grid )
       {
         auto * cells = grid->cells();
         const auto & alloc = grid->cell_allocator();
+        // Parked storage is not given back to its own cell but to the received cell it fits best: ghost contents are
+        // overwritten by the unpack, only the capacity matters. onika's default strategy (ChunkLogAllocationStrategy)
+        // reallocates when a cell grows past its capacity and also when it shrinks to half of it or less, so a ghost
+        // cell whose received count oscillates around a power of two was reallocated at almost every rebuild.
+        // A storage of capacity C holds n particles without reallocation iff C/2 < n <= C.
+        std::multimap<size_t,size_t> by_capacity;   // capacity -> parked cell index
+        for( size_t c : st.m_parked_cells ) { if( st.m_parked[c].capacity() > 0 ) by_capacity.emplace( st.m_parked[c].capacity() , c ); }
         for( const auto & partner : ghost_comm_scheme->m_partner )
         {
           for( const auto r : partner.m_receives )
           {
             const auto info = ghost_cell_receive_info( r );
             const size_t c = info.m_cell_i;
-            if( c < st.m_parked.size() && st.m_parked[c].capacity() > 0 && cells[c].empty() && cells[c].capacity() == 0 )
+            const size_t n = info.m_n_particles;
+            if( n == 0 || c >= st.m_parked.size() || ! cells[c].empty() || cells[c].capacity() != 0 ) continue;
+            auto it = by_capacity.lower_bound( n );   // smallest parked capacity >= n
+            if( it != by_capacity.end() && n > it->first / 2 )
             {
-              cells[c] = std::move( st.m_parked[c] );
-              const size_t n = info.m_n_particles;
-              if( n > cells[c].capacity() ) cells[c].resize( n + cells[c].chunksize() , alloc );   // outgrown: reallocate once, with one chunk of headroom
-              cells[c].resize( n , alloc );   // keeps the capacity (onika shrinks only with >= 2 spare chunks)
+              cells[c] = std::move( st.m_parked[ it->second ] );
+              by_capacity.erase( it );
+              cells[c].resize( n , alloc );   // C/2 < n <= C : no reallocation
               ++ reused;
+            }
+            else
+            {
+              // no fitting storage: allocate once with 25% headroom, unless chunk rounding would then put n at half the
+              // capacity or below (small cells), where the second resize would shrink it again
+              const size_t cs = cells[c].chunksize();
+              const size_t cap = ( ( n + n/4 + cs - 1 ) / cs ) * cs;
+              if( n > cap / 2 ) cells[c].resize( n + n/4 , alloc );
+              cells[c].resize( n , alloc );
+              ++ fresh;
             }
           }
         }
@@ -172,7 +193,7 @@ namespace exaStamp
       st.m_nb_reused += reused;
       const size_t parked = st.m_parked_cells.size();
       st.free_all();   // parked storage no receive used (or all of it if the grid changed)
-      ldbg << "restore_ghost_cells: reused "<<reused<<" of "<<parked<<" parked ghost cells"<< ( same_grid ? "" : " (grid changed: all freed)" )
+      ldbg << "restore_ghost_cells: reused "<<reused<<" of "<<parked<<" parked ghost cells, "<<fresh<<" allocated"<< ( same_grid ? "" : " (grid changed: all freed)" )
            <<" (total parked="<<st.m_nb_parked<<" reused="<<st.m_nb_reused<<" freed="<<st.m_nb_freed<<")"<<std::endl;
     }
   };
