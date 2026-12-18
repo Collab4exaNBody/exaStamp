@@ -33,7 +33,8 @@ under the License.
  *    (any parked cell's, so neither a grow nor a shrink reallocates) and resizes it to that count, so the
  *    ghost update's own resize is a no-op and its unpack (on the GPU with gpu_buffer_pack) writes pages already on the
  *    GPU. Parked storage that no receive uses is freed, so no stale ghost particle survives.
- * Grid dimension, offset or ghost layer changes between the two (load balancing): everything parked is freed.
+ * The matching is by capacity only, so it also works when the grid dimension, offset or ghost layers changed in
+ * between (load balancing): parked storage is a plain list, received cell indices refer to the new grid.
  *
  * Release builds only: in a Debug exaNBody, UnpackGhostFunctor::resize_received_cells asserts that received cells are
  * empty before resizing them, which restored cells are not.
@@ -150,8 +151,8 @@ namespace exaStamp
       const bool same_grid = ( grid->dimension() == st.m_dims ) && ( grid->offset() == st.m_offset ) && ( ssize_t(grid->ghost_layers()) == st.m_gl )
                           && ( st.m_parked.size() == grid->number_of_cells() );
       size_t reused = 0, fresh = 0;
-      if( same_grid )
       {
+        const size_t n_cells = grid->number_of_cells();
         auto * cells = grid->cells();
         const auto & alloc = grid->cell_allocator();
         // Parked storage is not given back to its own cell but to the received cell it fits best: ghost contents are
@@ -168,7 +169,7 @@ namespace exaStamp
             const auto info = ghost_cell_receive_info( r );
             const size_t c = info.m_cell_i;
             const size_t n = info.m_n_particles;
-            if( n == 0 || c >= st.m_parked.size() || ! cells[c].empty() || cells[c].capacity() != 0 ) continue;
+            if( n == 0 || c >= n_cells || ! cells[c].empty() || cells[c].capacity() != 0 ) continue;
             auto it = by_capacity.lower_bound( n );   // smallest parked capacity >= n
             if( it != by_capacity.end() && n > it->first / 2 )
             {
@@ -193,7 +194,7 @@ namespace exaStamp
       st.m_nb_reused += reused;
       const size_t parked = st.m_parked_cells.size();
       st.free_all();   // parked storage no receive used (or all of it if the grid changed)
-      ldbg << "restore_ghost_cells: reused "<<reused<<" of "<<parked<<" parked ghost cells, "<<fresh<<" allocated"<< ( same_grid ? "" : " (grid changed: all freed)" )
+      ldbg << "restore_ghost_cells: reused "<<reused<<" of "<<parked<<" parked ghost cells, "<<fresh<<" allocated"<< ( same_grid ? "" : " (grid changed)" )
            <<" (total parked="<<st.m_nb_parked<<" reused="<<st.m_nb_reused<<" freed="<<st.m_nb_freed<<")"<<std::endl;
     }
   };

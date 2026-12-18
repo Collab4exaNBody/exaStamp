@@ -97,7 +97,7 @@ ghost_full_update:
 # (in ghost_full_update) hands it back: no managed free/allocation of ~all ghost cells at each rebuild
 parallel_update_particles:
   - park_ghost_cells
-  - migrate_cell_particles
+  - migrate_cell_particles_prealloc
   - rebuild_amr
   - backup_r_prealloc
   - ghost_full_update
