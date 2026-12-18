@@ -67,7 +67,6 @@ under the License.
 #include <exanb/particle_neighbors/chunk_neighbors_scratch.h>
 #include <exanb/particle_neighbors/chunk_neighbors_host_write_accessor.h>
 #include <exanb/particle_neighbors/chunk_neighbors_execute.h>
-#include <exaStamp/ell_neighbors.h>   // EllBuffer: grow-only managed buffer, never initialized on the host
 
 #include <chrono>
 #include <cstring>
@@ -77,14 +76,9 @@ namespace exaStamp
 {
   using namespace exanb;
 
-  // pass of ChunkNeighborsGpuFunctor : count stream sizes, fill the final streams, or (single pass) fill fixed-width
-  // per-particle slots while counting, copied into the final streams afterwards by ChunkNeighborsSlotCopyFunctor
-  enum : int { NBH_COUNT = 0 , NBH_FILL = 1 , NBH_SLOT = 2 };
-
-  template<class CellT, int Mode>
+  template<class CellT, bool Fill>
   struct ChunkNeighborsGpuFunctor
   {
-    static inline constexpr bool Write = ( Mode != NBH_COUNT );
     const CellT * m_cells = nullptr;
     IJK m_dims = {0,0,0};
     ssize_t m_ghost_layers = 0;
@@ -105,10 +99,6 @@ namespace exaStamp
     uint32_t * m_warp_tests = nullptr;            // count pass, optional : distance tests executed by the particle's warp (statistics)
     const uint32_t * m_stream_pos = nullptr;      // fill pass : particle stream start, after offset tables
     uint16_t * const * m_cell_streams = nullptr;  // fill pass : per cell output streams
-    uint16_t * m_slots = nullptr;                 // slot pass : word w of particle gp at m_slots[ w * m_slot_stride + gp ]
-    size_t m_slot_stride = 0;                     // slot pass : number of particles
-    uint32_t m_slot_width = 0;                    // slot pass : words per particle
-    unsigned int * m_slot_overflow = nullptr;     // slot pass : number of particles whose stream did not fit
 
     // sub-cell pruning (AMR sub-cells : contiguous, increasing particle ranges inside each cell)
     const size_t * m_sg_start = nullptr;          // amr.sub_grid_start() or nullptr (one sub-cell per cell)
@@ -143,13 +133,6 @@ namespace exaStamp
 #     endif
     }
 
-    // writes word w of the stream of particle gp (fill: out[w], slot: transposed slot, if it fits)
-    ONIKA_HOST_DEVICE_FUNC inline void put( uint16_t * out , uint64_t gp , uint32_t w , uint16_t v ) const
-    {
-      if constexpr ( Mode == NBH_FILL ) { out[w] = v; }
-      if constexpr ( Mode == NBH_SLOT ) { if( w < m_slot_width ) m_slots[ size_t(w) * m_slot_stride + gp ] = v; }
-    }
-
     ONIKA_HOST_DEVICE_FUNC inline bool is_ghost(const IJK& l) const
     {
       return l.i < m_ghost_layers || l.i >= m_dims.i - m_ghost_layers
@@ -176,7 +159,7 @@ namespace exaStamp
 
       const size_t offset_table_words = ( m_num_offset_tables >= 1 ) ? ( ( n_a + 1 ) * 2 + ( m_dual_offset ? n_a * 2 : 0 ) ) : 0 ;
       uint16_t * cell_stream = nullptr;
-      if constexpr ( Mode == NBH_FILL ) { cell_stream = m_cell_streams[cell_a]; }
+      if constexpr ( Fill ) { cell_stream = m_cell_streams[cell_a]; }
 
       for( unsigned int p_a = ONIKA_CU_THREAD_IDX ; p_a < n_a ; p_a += ONIKA_CU_BLOCK_SIZE )
       {
@@ -187,7 +170,7 @@ namespace exaStamp
 
         uint16_t * out = nullptr;
         uint32_t pos = 1; // word 0 holds the neighbor cell counter
-        if constexpr ( Mode == NBH_FILL ) { out = cell_stream + offset_table_words + m_stream_pos[gp]; }
+        if constexpr ( Fill ) { out = cell_stream + offset_table_words + m_stream_pos[gp]; }
 
         uint32_t n_cells_b = 0;
         uint32_t n_nbh = 0;
@@ -258,22 +241,22 @@ namespace exaStamp
             if( cnt == 0 )
             {
               ++ n_cells_b;
-              if constexpr ( Write ) { put( out , gp , pos , cell_b_enc ); cnt_pos = pos + 1; }
+              if constexpr ( Fill ) { out[pos] = cell_b_enc; cnt_pos = pos + 1; }
               pos += 2;
             }
             ++ cnt;
-            if constexpr ( Write ) { put( out , gp , pos , p_b ); }
+            if constexpr ( Fill ) { out[pos] = p_b; }
             ++ pos;
             if( cell_b < cell_a || ( cell_b == cell_a && p_b < p_a ) ) ++ n_sym;
           }
           }
-          if constexpr ( Write ) { if( cnt > 0 ) put( out , gp , cnt_pos , cnt ); }
+          if constexpr ( Fill ) { if( cnt > 0 ) out[cnt_pos] = cnt; }
           n_nbh += cnt;
         }
 
-        if constexpr ( Write ) { put( out , gp , 0 , n_cells_b ); }
-        if constexpr ( Mode == NBH_FILL )
+        if constexpr ( Fill )
         {
+          out[0] = n_cells_b;
           if( m_num_offset_tables >= 1 )
           {
             const uint32_t offset = m_stream_pos[gp] + m_num_offset_tables;
@@ -292,62 +275,12 @@ namespace exaStamp
             }
           }
         }
-        if constexpr ( Mode != NBH_FILL )
+        else
         {
           m_stream_words[gp] = pos;
           m_nbh_count[gp] = n_nbh;
           m_sym_count[gp] = n_sym;
           if( m_pair_tests != nullptr ) { m_pair_tests[gp] = n_pair_tests; m_box_tests[gp] = n_box_tests; m_warp_tests[gp] = n_warp_tests; }
-          if constexpr ( Mode == NBH_SLOT ) { if( pos > m_slot_width ) ONIKA_CU_ATOMIC_ADD( *m_slot_overflow , 1u ); }
-        }
-      }
-    }
-  };
-
-  // single pass : copies each particle's slot into its final stream and writes the offset tables (same words as the fill pass)
-  template<class CellT>
-  struct ChunkNeighborsSlotCopyFunctor
-  {
-    const CellT * m_cells = nullptr;
-    bool m_dual_offset = false;
-    unsigned int m_num_offset_tables = 0;
-    const uint64_t * m_particle_start = nullptr;
-    const uint32_t * m_stream_words = nullptr;
-    const uint32_t * m_sym_count = nullptr;
-    const uint32_t * m_stream_pos = nullptr;
-    uint16_t * const * m_cell_streams = nullptr;
-    const uint16_t * m_slots = nullptr;
-    size_t m_slot_stride = 0;
-
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t cell_a ) const
-    {
-      const unsigned int n_a = m_cells[cell_a].size();
-      if( n_a == 0 ) return;
-      const size_t offset_table_words = ( m_num_offset_tables >= 1 ) ? ( ( n_a + 1 ) * 2 + ( m_dual_offset ? n_a * 2 : 0 ) ) : 0 ;
-      uint16_t * cell_stream = m_cell_streams[cell_a];
-      for( unsigned int p_a = ONIKA_CU_THREAD_IDX ; p_a < n_a ; p_a += ONIKA_CU_BLOCK_SIZE )
-      {
-        const uint64_t gp = m_particle_start[cell_a] + p_a;
-        const uint32_t words = m_stream_words[gp];
-        uint16_t * out = cell_stream + offset_table_words + m_stream_pos[gp];
-        for( uint32_t w = 0 ; w < words ; w++ ) out[w] = m_slots[ size_t(w) * m_slot_stride + gp ];
-        if( m_num_offset_tables >= 1 )
-        {
-          const uint32_t offset = m_stream_pos[gp] + m_num_offset_tables;
-          cell_stream[ p_a*2 + 0 ] = offset;
-          cell_stream[ p_a*2 + 1 ] = offset >> 16;
-          if( p_a == n_a - 1 ) // close main offset table with total stream size
-          {
-            const uint32_t end_offset = offset + words;
-            cell_stream[ n_a*2 + 0 ] = end_offset;
-            cell_stream[ n_a*2 + 1 ] = end_offset >> 16;
-          }
-          if( m_dual_offset )
-          {
-            const uint32_t n_sym = m_sym_count[gp];
-            cell_stream[ ( n_a + 1 + p_a ) * 2 + 0 ] = n_sym;
-            cell_stream[ ( n_a + 1 + p_a ) * 2 + 1 ] = n_sym >> 16;
-          }
         }
       }
     }
@@ -433,13 +366,8 @@ namespace onika
 {
   namespace parallel
   {
-    template<class CellT, int Mode>
-    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<CellT,Mode> >
-    {
-      static inline constexpr bool CudaCompatible = true;
-    };
-    template<class CellT>
-    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsSlotCopyFunctor<CellT> >
+    template<class CellT, bool Fill>
+    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<CellT,Fill> >
     {
       static inline constexpr bool CudaCompatible = true;
     };
@@ -470,7 +398,6 @@ namespace exaStamp
     ADD_SLOT( bool                , verify          , INPUT , false , DocString{"also build the list with the CPU builder and compare streams word for word (slow, for validation)"} );
     ADD_SLOT( bool                , subcell_pruning , INPUT , true  , DocString{"skip AMR sub-cells whose particle bounding box is out of range (same lists, fewer distance tests)"} );
     ADD_SLOT( bool                , statistics      , INPUT , false , DocString{"print the mean number of distance and box tests per particle (debug output)"} );
-    ADD_SLOT( bool                , single_pass     , INPUT , true  , DocString{"from the second build on, compute the lists once into fixed-width per-particle slots sized from the previous build, then copy them, instead of a count pass and a fill pass (same lists; falls back to the fill pass if a particle does not fit)"} );
     ADD_SLOT( bool                , chunk_neighbors_on_gpu , INPUT_OUTPUT , false , DocString{"true if the streams were written by the GPU: ELL kernels then decode them in place (include/exaStamp/ell_neighbors.h)"} );
     ADD_SLOT( ChunkNeighborsScratchStorage, chunk_neighbors_scratch, PRIVATE );
 
@@ -485,11 +412,6 @@ namespace exaStamp
     onika::memory::CudaMMVector<uint32_t> m_warp_tests;
     onika::memory::CudaMMVector<double> m_sub_bbox;
     size_t m_pool_reused = 0;        // builds that kept the stream pool
-    EllBuffer<uint16_t> m_slots;               // single pass : transposed per-particle slots
-    EllBuffer<unsigned int> m_slot_overflow;   // single pass : particles that did not fit
-    uint32_t m_slot_width = 0;                 // single pass : slot words per particle, from the previous build (0: count + fill)
-    size_t m_single_builds = 0;                // builds done in a single pass
-    size_t m_slot_overflows = 0;               // single-pass builds that fell back to the fill pass
     size_t m_pool_reallocated = 0;   // builds that reallocated it
 
     inline std::string documentation() const override final
@@ -530,7 +452,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       m_sym_count.resize( n_particles );
       m_stream_pos.resize( n_particles );
 
-      ChunkNeighborsGpuFunctor<CellT,NBH_COUNT> count_func = {};
+      ChunkNeighborsGpuFunctor<CellT,false> count_func = {};
       count_func.m_cells = cells;
       count_func.m_dims = dims;
       count_func.m_ghost_layers = grid->ghost_layers();
@@ -574,45 +496,8 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       }
       const auto tb = clk::now();
 
-      // copies the settings shared by every pass (count_func is fully set up at this point)
-      auto copy_common = [&]( auto & f )
-      {
-        f.m_cells = count_func.m_cells; f.m_dims = count_func.m_dims; f.m_ghost_layers = count_func.m_ghost_layers;
-        f.m_max_gap = count_func.m_max_gap; f.m_rcut2 = count_func.m_rcut2; f.m_xform = count_func.m_xform;
-        f.m_xform_identity = count_func.m_xform_identity; f.m_half_symmetric = count_func.m_half_symmetric;
-        f.m_skip_ghosts = count_func.m_skip_ghosts; f.m_dual_offset = count_func.m_dual_offset;
-        f.m_num_offset_tables = count_func.m_num_offset_tables; f.m_particle_start = count_func.m_particle_start;
-        f.m_sg_start = count_func.m_sg_start; f.m_sg_cells = count_func.m_sg_cells; f.m_cell_bbox = count_func.m_cell_bbox;
-        f.m_sub_bbox = count_func.m_sub_bbox; f.m_sigma2 = count_func.m_sigma2; f.m_prune_rcut2 = count_func.m_prune_rcut2;
-        f.m_prune = count_func.m_prune;
-      };
-
-      // pass 1 : single pass into slots (from the 2nd build), or count (wrapper destructor waits for completion)
-      const bool single = *single_pass && ! stats && m_slot_width > 0;
-      bool slots_ok = false;
-      if( single )
-      {
-        m_slots.reserve( size_t(m_slot_width) * n_particles , gpu_enabled );
-        m_slot_overflow.reserve( 1 , false );
-        m_slot_overflow.data()[0] = 0;
-        ChunkNeighborsGpuFunctor<CellT,NBH_SLOT> slot_func = {};
-        copy_common( slot_func );
-        slot_func.m_stream_words = m_stream_words.data();
-        slot_func.m_nbh_count = m_nbh_count.data();
-        slot_func.m_sym_count = m_sym_count.data();
-        slot_func.m_slots = m_slots.data();
-        slot_func.m_slot_stride = n_particles;
-        slot_func.m_slot_width = m_slot_width;
-        slot_func.m_slot_overflow = m_slot_overflow.data();
-        onika::parallel::block_parallel_for( n_cells , slot_func , parallel_execution_context("chunk_nbh_slot") );
-        slots_ok = ( m_slot_overflow.data()[0] == 0 );
-        ++ m_single_builds;
-        if( ! slots_ok ) ++ m_slot_overflows;   // counts are complete anyway: the fill pass below writes the streams
-      }
-      else
-      {
-        onika::parallel::block_parallel_for( n_cells , count_func , parallel_execution_context("chunk_nbh_count") );
-      }
+      // pass 1 : count (wrapper destructor waits for completion)
+      onika::parallel::block_parallel_for( n_cells , count_func , parallel_execution_context("chunk_nbh_count") );
       const auto t1 = clk::now();
 
       // host : per cell sizes, per particle positions, max neighbors, allocation
@@ -626,7 +511,6 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       std::vector<size_t> cell_words( n_cells , 0 );
       size_t pool_bytes = 0;
       unsigned int max_nbh = 0;
-      uint32_t max_words = 0;
       for(size_t c=0;c<n_cells;c++)
       {
         const size_t n = cells[c].size();
@@ -639,7 +523,6 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
           m_stream_pos[gp] = pos;
           pos += m_stream_words[gp];
           max_nbh = std::max( max_nbh , m_nbh_count[gp] );
-          max_words = std::max( max_words , m_stream_words[gp] );
         }
         words += pos;
         cell_words[c] = words;
@@ -670,25 +553,31 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       }
       const auto t2 = clk::now();
 
-      // pass 2 : copy the slots into the streams, or fill them (first build, overflow, single_pass false)
-      if( slots_ok )
-      {
-        ChunkNeighborsSlotCopyFunctor<CellT> copy_func = { cells, config->dual_particle_offset, num_offset_tables, m_particle_start.data(),
-                                                          m_stream_words.data(), m_sym_count.data(), m_stream_pos.data(),
-                                                          chunk_neighbors->m_cell_stream.data(), m_slots.data(), n_particles };
-        onika::parallel::block_parallel_for( n_cells , copy_func , parallel_execution_context("chunk_nbh_copy") );
-      }
-      else
-      {
-        ChunkNeighborsGpuFunctor<CellT,NBH_FILL> fill_func = {};
-        copy_common( fill_func );
-        fill_func.m_stream_pos = m_stream_pos.data();
-        fill_func.m_cell_streams = chunk_neighbors->m_cell_stream.data();
-        onika::parallel::block_parallel_for( n_cells , fill_func , parallel_execution_context("chunk_nbh_fill") );
-      }
+      // pass 2 : fill
+      ChunkNeighborsGpuFunctor<CellT,true> fill_func = {};
+      fill_func.m_cells = count_func.m_cells;
+      fill_func.m_dims = count_func.m_dims;
+      fill_func.m_ghost_layers = count_func.m_ghost_layers;
+      fill_func.m_max_gap = count_func.m_max_gap;
+      fill_func.m_rcut2 = count_func.m_rcut2;
+      fill_func.m_xform = count_func.m_xform;
+      fill_func.m_xform_identity = count_func.m_xform_identity;
+      fill_func.m_half_symmetric = count_func.m_half_symmetric;
+      fill_func.m_skip_ghosts = count_func.m_skip_ghosts;
+      fill_func.m_dual_offset = count_func.m_dual_offset;
+      fill_func.m_num_offset_tables = num_offset_tables;
+      fill_func.m_particle_start = m_particle_start.data();
+      fill_func.m_stream_pos = m_stream_pos.data();
+      fill_func.m_cell_streams = chunk_neighbors->m_cell_stream.data();
+      fill_func.m_sg_start = count_func.m_sg_start;
+      fill_func.m_sg_cells = count_func.m_sg_cells;
+      fill_func.m_cell_bbox = count_func.m_cell_bbox;
+      fill_func.m_sub_bbox = count_func.m_sub_bbox;
+      fill_func.m_sigma2 = count_func.m_sigma2;
+      fill_func.m_prune_rcut2 = count_func.m_prune_rcut2;
+      fill_func.m_prune = count_func.m_prune;
+      onika::parallel::block_parallel_for( n_cells , fill_func , parallel_execution_context("chunk_nbh_fill") );
       const auto t3 = clk::now();
-      // slot width for the next build: longest stream of this one plus 15% and 8 words (lists change little between rebuilds)
-      m_slot_width = *single_pass ? ( max_words + max_words * 15 / 100 + 8 ) : 0;
 
       chunk_neighbors->update_stream_pool_hint();
 
@@ -700,14 +589,12 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
              <<" neighbors="<<double(nb)/n_particles<<" (hit rate "<< ( pt>0 ? 100.0*nb/pt : 0.0 ) <<"%), executed by warp="<<double(wt)/n_particles<<std::endl;
       }
 
-      ldbg << "chunk_neighbors_gpu: "<<( slots_ok ? "single pass" : ( single ? "single pass overflow, fill pass" : "count + fill" ) )
-           <<" (single-pass builds "<<m_single_builds<<", overflows "<<m_slot_overflows<<", next slot width "<<m_slot_width<<" words)"
-           <<", particles="<<n_particles<<" pool="<<pool_bytes<<" bytes (pool kept "<<m_pool_reused<<", reallocated "<<m_pool_reallocated<<"), dyn_alloc="<<chunk_neighbors->m_nb_dyn_alloc
+      ldbg << "chunk_neighbors_gpu: particles="<<n_particles<<" pool="<<pool_bytes<<" bytes (pool kept "<<m_pool_reused<<", reallocated "<<m_pool_reallocated<<"), dyn_alloc="<<chunk_neighbors->m_nb_dyn_alloc
            <<", max_nbh="<<max_nbh<<", prune="<<count_func.m_prune<<" sigma2="<<count_func.m_sigma2<<" n_sub="<<n_sub_total
            <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count()
-           <<" ms, "<<( single ? "slot" : "count" )<<"="<<std::chrono::duration<double,std::milli>(t1-tb).count()
+           <<" ms, count="<<std::chrono::duration<double,std::milli>(t1-tb).count()
            <<" ms, host="<<std::chrono::duration<double,std::milli>(t2-t1).count()
-           <<" ms, "<<( slots_ok ? "copy" : "fill" )<<"="<<std::chrono::duration<double,std::milli>(t3-t2).count()<<" ms"<<std::endl;
+           <<" ms, fill="<<std::chrono::duration<double,std::milli>(t3-t2).count()<<" ms"<<std::endl;
 
       if( *verify ) verify_against_cpu( std::chrono::duration<double,std::milli>(t3-t0).count() );
     }
