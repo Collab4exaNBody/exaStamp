@@ -28,7 +28,8 @@ class SnapLegacyGSH {
   public:
 //    SnapLegacyGSH(double const &jmax=0.) : m_jmax(jmax), ran(), rcut(0.), gsh() {};	//constructor
     SnapLegacyGSH(double const &jmax=0.) : m_jmax(jmax) {};	//constructor
-    int compute_gsh(double3d const &ran, double rcut);	//computes all gsh and dgsh coefficients; rcut could be transformed in const double input of the class?
+    // computes all gsh and dgsh coefficients. rfac0 and rmin0 are the SNAP parameters (LAMMPS mode only, defaults are the LAMMPS ones)
+    int compute_gsh(double3d const &ran, double rcut, double rfac0 = 0.99363, double rmin0 = 0.);
     complex<double> gsh_val(int j, int m1, int m2) {	// returns gsh value for (j,m1,m2)
        return m_gsh[idx(j,m1,m2)];
     }

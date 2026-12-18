@@ -21,6 +21,7 @@ under the License.
 #include <fstream> // ifstream.
 #include <cmath> // fabs.
 #include <complex>
+#include <algorithm> // std::max.
 
 #include <exaStamp/potential/snaplegacy/SnapLegacyGSH.h>
 
@@ -110,7 +111,8 @@ int main (int argc , char ** argv) {
  
       for(int k=0;k<6;k++)
       {
-        double diff = abs( (ref[k]-val[k]) / ref[k] );
+        // relative difference, absolute below 1e-6 (some reference values are exactly 0)
+        double diff = abs( ref[k]-val[k] ) / std::max( abs(ref[k]) , 1.0e-6 );
         if( diff > crit )
         {
           std::cerr << "snap-compute-gsh: cmp KO - diff_"<<labels[k]<< "\t " <<j << "\t " << m1 << "\t " << m2 << "\t " <<diff << "\t" << ref[k] << "\t" << val[k] << std::endl;
@@ -118,7 +120,7 @@ int main (int argc , char ** argv) {
         }
       }
 
-      double diff_gsh = abs((gsh_ref[gsh.idx(j, m1, m2)]-gsh.gsh_val(j, m1, m2))/gsh_ref[gsh.idx(j, m1, m2)]);
+      double diff_gsh = abs(gsh_ref[gsh.idx(j, m1, m2)]-gsh.gsh_val(j, m1, m2)) / std::max( abs(gsh_ref[gsh.idx(j, m1, m2)]) , 1.0e-6 );
       if (diff_gsh>crit)   {cerr << "snap-compute-gsh: cmp KO - diff_gsh   j,m1,m2" << "\t " <<j << "\t " << m1 << "\t " << m2 << "\t " <<diff_gsh   << endl; std::abort();}
       }
     }
