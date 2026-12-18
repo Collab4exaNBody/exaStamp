@@ -184,7 +184,7 @@ namespace exaStamp
         for(size_t i=old_nt;i<nt;i++)
         {
           assert( m_thread_ctx[i].m_snapbs == nullptr );
-          m_thread_ctx[i].m_snapbs = std::make_shared<SnapLegacyBS>( m_cg->get_jmax(), m_coefs.data(), m_factor.data() );
+          m_thread_ctx[i].m_snapbs = std::make_shared<SnapLegacyBS>( m_cg->get_jmax(), m_coefs.data(), m_factor.data(), m_config.rfac0(), m_config.rmin0() );
         }
       }
       ForceOp force_op { *m_cg , & m_thread_ctx, m_rcut, *symmetric_forces };

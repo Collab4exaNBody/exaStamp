@@ -35,9 +35,11 @@ static inline complex3d conj(complex3d const &c) {
 	return r;
 }
 
-SnapLegacyBS::SnapLegacyBS(double const jmax /*, double const rcut*/ /*, int myspecy*/, double const *coefs, double const *factor)
+SnapLegacyBS::SnapLegacyBS(double const jmax /*, double const rcut*/ /*, int myspecy*/, double const *coefs, double const *factor, double const rfac0, double const rmin0)
   : m_nidx(n_idx_bs(floor(2*jmax)))
   , m_jmax(jmax)
+  , m_rfac0(rfac0)
+  , m_rmin0(rmin0)
   , m_coefs(coefs)
   , m_factor(factor)
   , m_two_jmax(floor(2*jmax))
@@ -155,7 +157,7 @@ int SnapLegacyBS::compute_cmm( double rcut )
   }
   
  double const PI=3.14159265359;
- double const rmin0=0.;
+ double const rmin0=m_rmin0;
  m_N_neigh=0;
  for (int i=0; i<m_N_atom; ++i)
  { //loop on neighbours
@@ -166,10 +168,18 @@ int SnapLegacyBS::compute_cmm( double rcut )
 #endif
       continue;}
    m_N_neigh+=1;
-   m_vec_gsh[i].compute_gsh(m_r_vec[i],rcut); //Compute the gsh for atom i
+   m_vec_gsh[i].compute_gsh(m_r_vec[i],rcut,m_rfac0,m_rmin0); //Compute the gsh for atom i
 #ifdef LAMMPS
-   fcut=0.5*(cos(PI*(m_radius[i]-rmin0)/(rcut-rmin0))+1.)*m_factor[m_species[i]];
-   dfcut=-0.5*PI/(rcut-rmin0)*sin(PI*(m_radius[i]-rmin0)/(rcut-rmin0))*m_factor[m_species[i]];
+   if( m_radius[i] <= rmin0 ) // as LAMMPS sna.cpp compute_sfac / compute_dsfac
+   {
+     fcut=m_factor[m_species[i]];
+     dfcut=0.;
+   }
+   else
+   {
+     fcut=0.5*(cos(PI*(m_radius[i]-rmin0)/(rcut-rmin0))+1.)*m_factor[m_species[i]];
+     dfcut=-0.5*PI/(rcut-rmin0)*sin(PI*(m_radius[i]-rmin0)/(rcut-rmin0))*m_factor[m_species[i]];
+   }
 #else    
    fcut=0.5*(cos(PI*m_radius[i]/rcut)+1.)*m_factor[m_species[i]];
    dfcut=-0.5*PI/rcut*sin(PI*m_radius[i]/rcut)*m_factor[m_species[i]];

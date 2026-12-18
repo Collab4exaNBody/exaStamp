@@ -28,7 +28,8 @@ void snap_legacy_read_lammps(const std::string& paramFileName, const std::string
 //  std::cout << "snap_legacy_read_lammps( "<<paramFileName<<" , "<<coefFileName<<" )" std::endl;
 
   std::map< std::string , double > values;
-  values["rfac0"] = 1.0;
+  // defaults of LAMMPS pair_style snap
+  values["rfac0"] = 0.99363;
   values["rmin0"] = 0.0;
   values["rcutfac"] = 1.0;
   values["twojmax"] = 6;
