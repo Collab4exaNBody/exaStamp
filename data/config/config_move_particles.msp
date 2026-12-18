@@ -64,6 +64,7 @@ chunk_neighbors_impl: chunk_neighbors
 update_particle_neighbors:
   - amr_grid_pairs
   - chunk_neighbors_impl
+  - chunk_neighbors_build_counter # chunk_neighbors_build_id: tells ELL pair kernels (*_compute_force_ell) the lists changed
   - resize_particle_locks
 
 ######################################################################################################

@@ -1,0 +1,451 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+*/
+#pragma once
+
+// =====================================================================================================
+// ELL (fixed-width, transposed) neighbor lists decoded from exanb::GridChunkNeighbors, for GPU pair kernels.
+//
+// exaStamp copy of exaNBody branch hip-optim-lj src/particle_neighbors/include/exanb/particle_neighbors/
+// chunk_neighbors_ell.h (commit 206a4c9), so that exaStamp can use it with released exaNBody (v2.2.0).
+// Differences with the exaNBody version:
+//  - rebuild detection: exaNBody v2.2.0 has no GridChunkNeighbors::m_build_id. The caller passes the value of
+//    the exaStamp slot 'chunk_neighbors_build_id', incremented by operator chunk_neighbors_build_counter right
+//    after the list builder (data/config/config_move_particles.msp, update_particle_neighbors). Without that
+//    slot (nullptr), the ELL list is rebuilt at every call: slower, never stale.
+//  - streams written by chunk_neighbors_gpu (slot chunk_neighbors_on_gpu) are already on the device: they are
+//    decoded in place, without the copy through pinned host memory (which would pull the pages back to the host).
+// Remove this copy once exaNBody has the ELL lists and m_build_id.
+//
+// The compressed chunk neighbor stream is decoded only when the lists are rebuilt, into
+// nbh[j*stride+i] = index of the j-th neighbor of particle i, where particle indices are the grid's particle
+// offsets (grid.cell_particle_offset_data()[cell] + p, ghosts included). The decode keeps the stream order, so a
+// kernel looping j = 0..count-1 visits the neighbors in the same order as compute_cell_particle_pairs.
+// Consecutive threads of a block (consecutive particles of a cell) read consecutive addresses.
+// Suited to full lists (no symmetry) without pair weights, chunk size 1 (GPU default).
+// =====================================================================================================
+
+#include <onika/log.h>
+#include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_error.h>
+#include <onika/memory/allocator.h>
+#include <onika/parallel/block_parallel_for.h>
+#include <onika/parallel/parallel_execution_context.h>
+#include <onika/math/basic_types.h>
+#include <exanb/core/grid_algorithm.h>
+#include <exanb/particle_neighbors/chunk_neighbors.h>
+
+#include <chrono>
+#include <cstdint>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <vector>
+
+namespace exaStamp
+{
+  using exanb::IJK;
+  using exanb::GridChunkNeighbors;
+
+  // Device buffer: managed memory, allocated but never initialized on the host, so no page goes from the
+  // host to the GPU; on AMD GPUs the new pages are prefetched to the device right after allocation. Grow only.
+  template<class T>
+  struct EllBuffer
+  {
+    T * m_ptr = nullptr;
+    size_t m_capacity = 0;
+    size_t m_nb_alloc = 0;   // number of (re)allocations, for diagnostics
+    EllBuffer() = default;
+    EllBuffer(const EllBuffer&) = delete;
+    EllBuffer& operator = (const EllBuffer&) = delete;
+    ~EllBuffer() { release(); }
+    inline void release()
+    {
+      if( m_ptr != nullptr ) onika::memory::CudaManagedAllocator<T>{}.deallocate( m_ptr , m_capacity );
+      m_ptr = nullptr; m_capacity = 0;
+    }
+    inline void reserve( size_t n , bool on_gpu )
+    {
+      if( n <= m_capacity ) return;
+      release();
+      ++ m_nb_alloc;
+      m_capacity = n + n / 16;
+      m_ptr = onika::memory::CudaManagedAllocator<T>{}.allocate( m_capacity );
+#     ifdef ONIKA_HIP_VERSION
+      // only a hint: where the driver refuses it (e.g. HSA_XNACK=0), pages are placed at first GPU touch
+      int dev = 0;
+      if( on_gpu && hipGetDevice( &dev ) == hipSuccess
+       && hipMemPrefetchAsync( m_ptr , m_capacity * sizeof(T) , dev , 0 ) == hipSuccess )
+      {
+        ONIKA_CU_CHECK_ERRORS( hipStreamSynchronize( 0 ) );
+      }
+      else
+      {
+        (void) hipGetLastError();   // do not leave the refused prefetch as the last error
+      }
+#     else
+      (void) on_gpu;
+#     endif
+    }
+    inline T * data() const { return m_ptr; }
+    inline size_t capacity() const { return m_capacity; }
+  };
+
+  // decode the chunk neighbor stream of a cell into the ELL list: block = cell, one thread per particle.
+  // Each particle's part of the stream starts at the per-particle offset table of the stream
+  // (chunk_neighbors config build_particle_offset: true). Without that table, one thread walks the whole cell's stream.
+  template<class CellsT>
+  struct EllDecodeFunctor
+  {
+    CellsT m_cells;
+    const size_t * m_offset = nullptr;
+    const uint16_t * const * m_streams = nullptr;
+    IJK m_dims = {0,0,0};
+    uint32_t * m_nbh = nullptr;    // [width][stride]
+    uint32_t * m_count = nullptr;  // [stride]
+    size_t m_stride = 0;
+    unsigned int m_width = 0;
+    unsigned int * m_overflow = nullptr;
+
+    // decodes the neighbors of particle i (in cell_a) starting at stream, returns the end of its part of the stream
+    ONIKA_HOST_DEVICE_FUNC inline const uint16_t * decode_particle( size_t cell_a, size_t i, const uint16_t * __restrict__ stream ) const
+    {
+      unsigned int n = 0;
+      unsigned int cell_groups = *(stream++);
+      for(; cell_groups>0 ; --cell_groups)
+      {
+        const uint16_t cell_b_enc = *(stream++);
+        const unsigned int nchunks = *(stream++);
+        const int rel_i = int( cell_b_enc & 31 ) - 16;
+        const int rel_j = int( (cell_b_enc>>5) & 31 ) - 16;
+        const int rel_k = int( (cell_b_enc>>10) & 31 ) - 16;
+        const size_t cell_b = cell_a + ( ( ( rel_k * int(m_dims.j) ) + rel_j ) * int(m_dims.i) + rel_i );
+        const size_t base_b = m_offset[cell_b];
+        for(unsigned int c=0;c<nchunks;c++)
+        {
+          const unsigned int p_b = *(stream++);   // chunk size is always 1
+          if( n < m_width ) m_nbh[ size_t(n) * m_stride + i ] = static_cast<uint32_t>( base_b + p_b );
+          ++ n;
+        }
+      }
+      if( n > m_width ) { ONIKA_CU_ATOMIC_ADD( *m_overflow , 1u ); n = m_width; }
+      m_count[i] = n;
+      return stream;
+    }
+
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
+    {
+      const size_t cell_a = exanb::grid_ijk_to_index( m_dims , IJK{ c.x , c.y , c.z } );
+      const unsigned int np = m_cells[cell_a].size();
+      if( np == 0 ) return;
+      const auto sinfo = exanb::chunknbh_stream_info( m_streams[cell_a] , np );
+      const size_t base_a = m_offset[cell_a];
+      if( sinfo.stream == nullptr )
+      {
+        for(unsigned int p=ONIKA_CU_THREAD_IDX; p<np; p+=ONIKA_CU_BLOCK_SIZE) m_count[base_a+p] = 0;
+      }
+      else if( sinfo.offset != nullptr )
+      {
+        // particle 0 starts at the stream base, particle p>0 at base + offset[p] + shift (as compute_cell_particle_pairs)
+        for(unsigned int p=ONIKA_CU_THREAD_IDX; p<np; p+=ONIKA_CU_BLOCK_SIZE)
+        {
+          decode_particle( cell_a , base_a + p , ( p == 0 ) ? sinfo.stream : ( sinfo.stream + sinfo.offset[p] + sinfo.shift ) );
+        }
+      }
+      else if( ONIKA_CU_THREAD_IDX == 0 )
+      {
+        const uint16_t * stream = sinfo.stream;
+        for(unsigned int p=0; p<np; p++) stream = decode_particle( cell_a , base_a + p , stream );
+      }
+    }
+  };
+
+}
+
+// GPU compatibility of the functor: must be declared before block_parallel_for is instantiated
+namespace onika
+{
+  namespace parallel
+  {
+    template<class CellsT> struct BlockParallelForFunctorTraits< exaStamp::EllDecodeFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
+  }
+}
+
+namespace exaStamp
+{
+
+  // Plain device memory (not managed), grow only. Without GPU support it is never allocated.
+  struct EllDeviceBytes
+  {
+    uint8_t * m_ptr = nullptr;
+    size_t m_capacity = 0;
+    size_t m_nb_alloc = 0;
+    EllDeviceBytes() = default;
+    EllDeviceBytes(const EllDeviceBytes&) = delete;
+    EllDeviceBytes& operator = (const EllDeviceBytes&) = delete;
+    ~EllDeviceBytes() { release(); }
+    inline void release()
+    {
+#     ifdef ONIKA_CUDA_VERSION
+      if( m_ptr != nullptr ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_FREE( m_ptr ) );
+#     endif
+      m_ptr = nullptr; m_capacity = 0;
+    }
+    inline void reserve( size_t n )
+    {
+      if( n <= m_capacity ) return;
+      release();
+      ++ m_nb_alloc;
+      m_capacity = n + n / 16;
+#     ifdef ONIKA_CUDA_VERSION
+      void * p = nullptr;
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MALLOC( &p , m_capacity ) );
+      m_ptr = static_cast<uint8_t*>( p );
+#     endif
+    }
+  };
+
+  // Pinned (page-locked) host memory, grow only : the source of fast host to GPU DMA copies. Without GPU support,
+  // plain host memory (never used).
+  struct EllPinnedBytes
+  {
+    uint8_t * m_ptr = nullptr;
+    size_t m_capacity = 0;
+    EllPinnedBytes() = default;
+    EllPinnedBytes(const EllPinnedBytes&) = delete;
+    EllPinnedBytes& operator = (const EllPinnedBytes&) = delete;
+    ~EllPinnedBytes() { release(); }
+    inline void release()
+    {
+      if( m_ptr != nullptr )
+      {
+#       if defined(ONIKA_HIP_VERSION)
+        ONIKA_CU_CHECK_ERRORS( hipHostFree( m_ptr ) );
+#       elif defined(ONIKA_CUDA_VERSION)
+        ONIKA_CU_CHECK_ERRORS( cudaFreeHost( m_ptr ) );
+#       else
+        std::free( m_ptr );
+#       endif
+      }
+      m_ptr = nullptr; m_capacity = 0;
+    }
+    inline void reserve( size_t n )
+    {
+      if( n <= m_capacity ) return;
+      release();
+      m_capacity = n + n / 16;
+      void * p = nullptr;
+#     if defined(ONIKA_HIP_VERSION)
+      ONIKA_CU_CHECK_ERRORS( hipHostMalloc( &p , m_capacity , hipHostMallocDefault ) );
+#     elif defined(ONIKA_CUDA_VERSION)
+      ONIKA_CU_CHECK_ERRORS( cudaMallocHost( &p , m_capacity ) );
+#     else
+      p = std::malloc( m_capacity );
+#     endif
+      m_ptr = static_cast<uint8_t*>( p );
+    }
+  };
+
+  // Device copy of chunk neighbor streams written on the host (CPU list builder), in managed memory: read by the
+  // GPU, they would migrate page by page (on faults or by prefetch), at ~1.5-2 GB/s on MI250X, and back to the host
+  // at the next build. A copy from managed memory is no faster (0.5 GB/s on MI250X: not a direct DMA). So the host
+  // threads first copy the streams into a pinned buffer (host memory speed), then one DMA moves it to the device
+  // (host-GPU link speed); the managed pages stay on the host. The stream pool is copied as a whole (offsets kept),
+  // the few cell streams allocated outside of it are appended; the per cell pointer table is rebased on the device copy.
+  struct EllStreamCopy
+  {
+    EllDeviceBytes m_data;
+    EllDeviceBytes m_table;
+    EllPinnedBytes m_staging;
+    std::vector<const uint16_t *> m_host_table;
+    size_t m_bytes = 0;    // bytes copied by the last stage()
+    size_t m_n_dyn = 0;    // cell streams outside of the pool in the last stage()
+    double m_host_ms = 0.; // last stage() : copy to the pinned buffer
+    double m_dma_ms = 0.;  // last stage() : DMA to the device (and pointer table)
+
+    // parallel memcpy (host threads), by blocks of 1 MiB
+    static inline void parallel_copy( uint8_t * dst , const uint8_t * src , size_t bytes )
+    {
+      static constexpr size_t B = size_t(1) << 20;
+      const ssize_t nb = ( bytes + B - 1 ) / B;
+#     pragma omp parallel for schedule(static)
+      for(ssize_t i=0;i<nb;i++)
+      {
+        const size_t o = size_t(i) * B;
+        std::memcpy( dst + o , src + o , std::min( B , bytes - o ) );
+      }
+    }
+
+    inline const uint16_t * const * stage( const GridChunkNeighbors& cn )
+    {
+      static constexpr size_t AL = 256;
+      auto align = []( size_t x ) { return ( x + AL - 1 ) / AL * AL; };
+      const auto& pool = cn.m_fixed_stream_pool;
+      const size_t n = cn.m_cell_stream.size();
+      const size_t pool_bytes = align( pool.capacity() > 0 ? pool.memory_bytes() : 0 );
+      size_t dyn_bytes = 0;
+      m_n_dyn = 0;
+      for(size_t c=0;c<n;c++)
+      {
+        const uint16_t * st = cn.m_cell_stream[c];
+        if( st != nullptr && ! pool.contains( st ) ) { dyn_bytes += align( cn.m_cell_stream_size[c] ); ++ m_n_dyn; }
+      }
+      m_bytes = pool_bytes + dyn_bytes;
+      m_data.reserve( m_bytes );
+      m_table.reserve( n * sizeof(const uint16_t *) );
+      m_host_table.assign( n , nullptr );
+#     ifdef ONIKA_CUDA_VERSION
+      using ms_t = std::chrono::duration<double,std::milli>;
+      const auto t0 = std::chrono::steady_clock::now();
+      m_staging.reserve( m_bytes );
+      if( pool_bytes > 0 ) parallel_copy( m_staging.m_ptr , pool.base_ptr() , pool.memory_bytes() );
+      size_t off = pool_bytes;
+      for(size_t c=0;c<n;c++)
+      {
+        const uint16_t * st = cn.m_cell_stream[c];
+        if( st == nullptr ) continue;
+        if( pool.contains( st ) )
+        {
+          m_host_table[c] = reinterpret_cast<const uint16_t *>( m_data.m_ptr + ( reinterpret_cast<const uint8_t *>(st) - pool.base_ptr() ) );
+        }
+        else
+        {
+          const size_t sz = cn.m_cell_stream_size[c];
+          std::memcpy( m_staging.m_ptr + off , st , sz );
+          m_host_table[c] = reinterpret_cast<const uint16_t *>( m_data.m_ptr + off );
+          off += align( sz );
+        }
+      }
+      const auto t1 = std::chrono::steady_clock::now();
+      if( m_bytes > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr , m_staging.m_ptr , m_bytes , 0 ) );
+      if( n > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_table.m_ptr , m_host_table.data() , n * sizeof(const uint16_t *) , 0 ) );
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
+      const auto t2 = std::chrono::steady_clock::now();
+      m_host_ms = ms_t(t1-t0).count();
+      m_dma_ms = ms_t(t2-t1).count();
+#     endif
+      return reinterpret_cast<const uint16_t * const *>( m_table.m_ptr );
+    }
+  };
+
+  // ELL list state. Only particles of the cells [gl, dims-gl) get a count; ghosts are only neighbors.
+  struct EllNeighbors
+  {
+    EllBuffer<uint32_t> m_nbh;
+    EllBuffer<uint32_t> m_count;
+    EllBuffer<unsigned int> m_overflow;
+    EllStreamCopy m_streams;     // device copy of host-written chunk neighbor streams
+    uint64_t m_build_id = std::numeric_limits<uint64_t>::max();
+    const void * m_chunk_neighbors = nullptr;   // the lists the ELL list was decoded from
+    size_t m_ncells = 0;
+    size_t m_stride = 0;
+    unsigned int m_width = 0;
+    ssize_t m_gl = -1;
+    uint64_t m_nb_builds = 0;
+
+    inline const uint32_t * nbh() const { return m_nbh.data(); }
+    inline const uint32_t * count() const { return m_count.data(); }
+    inline size_t stride() const { return m_stride; }
+    inline unsigned int width() const { return m_width; }
+
+    // Rebuilds the ELL list if the chunk neighbor lists changed (build id, cell count or list object), and in that
+    // case first refreshes the grid's particle offsets, which the ELL indices refer to (the particle layout only
+    // changes together with the neighbor lists). Returns true if it rebuilt.
+    // build_id: value of slot chunk_neighbors_build_id, or nullptr if absent (then it always rebuilds).
+    // streams_on_gpu: the streams were written by the GPU (chunk_neighbors_gpu), decode them in place.
+    // gl: ghost layers excluded from the build (0 to build ghost cells' lists as well).
+    // make_pec: callable returning the ParallelExecutionContext* of the build, only called when it rebuilds (an
+    // operator's parallel_execution_context() that no parallel operation consumes is reported as a leak).
+    template<class GridT, class MakePecT>
+    inline bool update( GridT& grid, const GridChunkNeighbors& chunk_neighbors, const uint64_t * build_id, bool streams_on_gpu,
+                        ssize_t gl, bool on_gpu, MakePecT && make_pec, const char* caller )
+    {
+      using onika::parallel::block_parallel_for;
+      using onika::parallel::ParallelExecutionSpace;
+
+      const size_t ncells = grid.number_of_cells();
+      const bool rebuild = ( build_id == nullptr ) || ( *build_id != m_build_id ) || ( ncells != m_ncells ) || ( gl != m_gl )
+                        || ( m_chunk_neighbors != static_cast<const void*>( &chunk_neighbors ) );
+      if( ! rebuild ) return false;
+      const auto t0 = std::chrono::steady_clock::now();
+
+      if( chunk_neighbors.m_chunk_size != 1 )
+      {
+        onika::fatal_error() << caller << ": ELL lists need chunk size 1, got "<<chunk_neighbors.m_chunk_size << std::endl;
+      }
+      grid.rebuild_particle_offsets();
+      const size_t nall = grid.number_of_particles();
+      const IJK dims = grid.dimension();
+      auto cells = grid.cells();
+      using CellsT = decltype(cells);
+
+      m_width = chunk_neighbors.m_max_neighbors;
+      m_stride = nall;
+      // no initialization needed: the build kernel writes the count of every particle it processes and
+      // only the first count entries of a particle are ever read
+      m_nbh.reserve( m_stride * size_t(m_width) , on_gpu );
+      m_count.reserve( m_stride , on_gpu );
+      m_overflow.reserve( 1 , false );
+      m_overflow.data()[0] = 0;
+      if( on_gpu ) grid.check_cells_are_gpu_addressable();
+      const bool stage = on_gpu && ! streams_on_gpu;
+      const uint16_t * const * streams = stage ? m_streams.stage( chunk_neighbors ) : chunk_neighbors.m_cell_stream.data();
+      const auto t1 = std::chrono::steady_clock::now();
+      ParallelExecutionSpace<3> build_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
+      block_parallel_for( build_cells,
+                          EllDecodeFunctor<CellsT>{ cells, grid.cell_particle_offset_data(), streams, dims,
+                                                    m_nbh.data(), m_count.data(), m_stride, m_width, m_overflow.data() },
+                          make_pec() );
+      if( m_overflow.data()[0] != 0 )
+      {
+        onika::fatal_error() << caller << ": "<<m_overflow.data()[0]<<" particles have more than m_max_neighbors="<<m_width<<" neighbors" << std::endl;
+      }
+      m_build_id = ( build_id != nullptr ) ? *build_id : std::numeric_limits<uint64_t>::max();
+      m_chunk_neighbors = &chunk_neighbors;
+      m_ncells = ncells;
+      m_gl = gl;
+      ++ m_nb_builds;
+      using ms_t = std::chrono::duration<double,std::milli>;
+      const auto t2 = std::chrono::steady_clock::now();
+      onika::ldbg << caller << ": ELL list rebuilt (#"<<m_nb_builds<<"), "<<nall<<" particles x "<<m_width<<" neighbors max ("
+           << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB), "<<ms_t(t2-t0).count()<<" ms (";
+      if( stage ) onika::ldbg << "copy of the streams to the GPU "<<ms_t(t1-t0).count()<<" ms for "<<m_streams.m_bytes/(1024*1024)
+                              <<" MiB : to pinned memory "<<m_streams.m_host_ms<<" ms, DMA "<<m_streams.m_dma_ms<<" ms, "
+                              <<m_streams.m_n_dyn<<" streams outside of the pool ; ";
+      else onika::ldbg << ( on_gpu ? "streams already on the GPU ; " : "host ; " );
+      onika::ldbg << "decode "<< ms_t(t2-t1).count()<<" ms), allocations nbh="<<m_nbh.m_nb_alloc<<" count="<<m_count.m_nb_alloc
+                  <<" streams="<<m_streams.m_data.m_nb_alloc<<", build_id "<< ( build_id != nullptr ? "from chunk_neighbors_build_counter" : "absent: rebuilt at every call" ) << std::endl;
+      return true;
+    }
+  };
+
+  // shared by every instance of a kernel operator in the simulation graph (the operator is instantiated once
+  // per place it appears: first iteration, time loop, ...), and by all ELL kernels, so that all reuse the same list
+  struct EllNeighborsCache
+  {
+    std::shared_ptr<EllNeighbors> m_state;
+    inline EllNeighbors & state()
+    {
+      if( m_state == nullptr ) m_state = std::make_shared<EllNeighbors>();
+      return *m_state;
+    }
+  };
+
+}

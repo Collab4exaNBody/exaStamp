@@ -398,6 +398,7 @@ namespace exaStamp
     ADD_SLOT( bool                , verify          , INPUT , false , DocString{"also build the list with the CPU builder and compare streams word for word (slow, for validation)"} );
     ADD_SLOT( bool                , subcell_pruning , INPUT , true  , DocString{"skip AMR sub-cells whose particle bounding box is out of range (same lists, fewer distance tests)"} );
     ADD_SLOT( bool                , statistics      , INPUT , false , DocString{"print the mean number of distance and box tests per particle (debug output)"} );
+    ADD_SLOT( bool                , chunk_neighbors_on_gpu , INPUT_OUTPUT , false , DocString{"true if the streams were written by the GPU: ELL kernels then decode them in place (include/exaStamp/ell_neighbors.h)"} );
     ADD_SLOT( ChunkNeighborsScratchStorage, chunk_neighbors_scratch, PRIVATE );
 
     onika::memory::CudaMMVector<uint64_t> m_particle_start;
@@ -433,6 +434,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       }
 
       const bool gpu_enabled = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
+      *chunk_neighbors_on_gpu = gpu_enabled;
       const IJK dims = grid->dimension();
       const size_t n_cells = grid->number_of_cells();
       const auto * cells = grid->cells();

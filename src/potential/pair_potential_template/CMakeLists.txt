@@ -33,6 +33,7 @@ if(EXASTAMP_ENABLE_PAIR_WEIGHTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_multiparam.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_rigidmol.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_simple.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_ell.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_plot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_singlemat_symetric.cpp 
     PARENT_SCOPE )
@@ -46,6 +47,7 @@ else()
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_multiparam.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_rigidmol.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_simple.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_impl_ell.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_plot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/pair_potential_singlemat_symetric.cpp 
     PARENT_SCOPE )
