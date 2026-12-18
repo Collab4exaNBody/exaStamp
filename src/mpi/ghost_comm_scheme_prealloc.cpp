@@ -42,6 +42,12 @@ under the License.
  * push_back. m_particle_i is CUDA managed memory, so each regrowth costs a cudaMallocManaged + copy + cudaFree
  * (18974 -> 2405 managed allocations per rebuild on 1M LJ atoms). Same comm scheme, same results.
  *
+ * In addition (2026-12-18), the per-cell send lists are kept across rebuilds instead of being freed with the previous
+ * scheme and allocated again: they are harvested into a spare pool per partner (m_spare), handed back to the send
+ * entries by index, and refilled in place (clear() keeps the capacity; reserve with some headroom only when too small).
+ * On MI250X a managed array freed after GPU use and a fresh one cost ~60 + ~20 us (Benchmarking/alloc_bench): this was
+ * ~4800 such calls per rebuild at 1M atoms. Same comm scheme content and order as before.
+ *
  * Selected in data/config/config_move_particles.msp (ghost_full_update). Registered under a new name and defined in
  * namespace exaStamp: an operator registered twice under the same name is resolved by plugin load order, and a
  * class with the same name as exaNBody's could bind to exaNBody's instantiation. Remove this file once exaNBody
@@ -93,6 +99,9 @@ namespace exaStamp
     // declared IN/OUT so that it is connected to the one created during init.
     // if no particle movement is triggered, the originally computed comunication scheme is used
     ADD_SLOT( GhostCommunicationScheme , ghost_comm_scheme , INPUT_OUTPUT);
+
+    // spare per-cell send lists (managed memory) of previous schemes, per partner, reused by the next build
+    std::vector< std::vector< onika::memory::CudaMMVector<uint32_t> > > m_spare;
 
     inline void execute () override final
     {
@@ -163,7 +172,16 @@ namespace exaStamp
       assert( all_blocks[rank] == my_block );
 
       // send buffers
-      comm_scheme.m_partner.clear();
+      // keep the previous scheme's send lists: harvested here, handed back to the new send entries below
+      if( m_spare.size() < size_t(nprocs) ) m_spare.resize( nprocs );
+      for(size_t p=0;p<comm_scheme.m_partner.size() && p<size_t(nprocs);p++)
+      {
+        for(auto & snd : comm_scheme.m_partner[p].m_sends)
+        {
+          if( snd.m_particle_i.capacity() > 0 ) m_spare[p].push_back( std::move( snd.m_particle_i ) );
+          snd.m_particle_i = onika::memory::CudaMMVector<uint32_t>{};
+        }
+      }
       comm_scheme.m_partner.resize( nprocs );
       std::vector< std::vector<uint64_t> > send_buffer( nprocs ); // send buffer contains an array of encoded pairs (partner cell, number of particles), for each proc ()     
 
@@ -193,6 +211,11 @@ namespace exaStamp
 
           // ldbg << "P"<<p<<" : nb_intersecting_cells="<< nb_intersecting_cells <<std::endl;
           comm_scheme.m_partner[p].m_sends.resize( nb_intersecting_cells );
+          for(size_t si=0; si<nb_intersecting_cells && ! m_spare[p].empty(); si++)
+          {
+            auto & dst = comm_scheme.m_partner[p].m_sends[si].m_particle_i;
+            if( dst.capacity() == 0 ) { dst = std::move( m_spare[p].back() ); m_spare[p].pop_back(); }
+          }
           send_buffer[p].resize( nb_intersecting_cells );
           size_t cur_send_item = 0;
           
@@ -235,7 +258,7 @@ namespace exaStamp
               {
                 -- send_buf_size ;
                 send_buffer[p][i] = send_buffer[p][send_buf_size];
-                comm_scheme.m_partner[p].m_sends[i] = std::move( comm_scheme.m_partner[p].m_sends[send_buf_size] );
+                std::swap( comm_scheme.m_partner[p].m_sends[i] , comm_scheme.m_partner[p].m_sends[send_buf_size] );   // swap: the empty entry's list is kept
               }
               else
               {
@@ -244,6 +267,11 @@ namespace exaStamp
             }
             // ldbg<<"P"<<p<<" : send_buf_size = "<<send_buffer[p].size()<<" -> "<<send_buf_size<<std::endl;
             send_buffer[p].resize( send_buf_size );
+            for(size_t si=send_buf_size; si<comm_scheme.m_partner[p].m_sends.size(); si++)
+            {
+              auto & tail = comm_scheme.m_partner[p].m_sends[si].m_particle_i;
+              if( tail.capacity() > 0 ) m_spare[p].push_back( std::move( tail ) );
+            }
             comm_scheme.m_partner[p].m_sends.resize( send_buf_size );
           }
         }
@@ -467,10 +495,13 @@ namespace exaStamp
             const auto* __restrict__ ry = cells[my_cell_i][field::ry];
             const auto* __restrict__ rz = cells[my_cell_i][field::rz];
 
-            GhostCellSendScheme send_scheme; 
+            assert( cur_send_item < comm_scheme.m_sends.size() );
+            GhostCellSendScheme & send_scheme = comm_scheme.m_sends[ cur_send_item ];   // filled in place: keeps a reused list's capacity
             send_scheme.m_cell_i = my_cell_i;
             send_scheme.m_partner_cell_i = partner_cell_i;
+            send_scheme.m_send_buffer_offset = -1;
             send_scheme.m_flags = cell_boundary_flags;
+            send_scheme.m_particle_i.clear();
 
             // count first, then allocate once (m_particle_i is CUDA managed memory: each regrowth is a cudaMallocManaged)
             size_t n_send = 0;
@@ -479,7 +510,7 @@ namespace exaStamp
               const Vec3d r{ rx[p_i], ry[p_i], rz[p_i] };
               if( is_inside( partner_outter_bounds, boundary.apply_r_modifier(r,cell_boundary_flags) ) ) ++ n_send;
             }
-            send_scheme.m_particle_i.reserve( n_send );
+            if( send_scheme.m_particle_i.capacity() < n_send ) send_scheme.m_particle_i.reserve( n_send + n_send / 8 + 8 );   // headroom: fewer reallocations at the next rebuilds
             for(size_t p_i=0;p_i<n_particles && send_scheme.m_particle_i.size()<n_send;p_i++)
             {
               const Vec3d r{ rx[p_i], ry[p_i], rz[p_i] };
@@ -492,7 +523,6 @@ namespace exaStamp
             size_t n_particles_to_send = send_scheme.m_particle_i.size();
             assert( cur_send_item < comm_scheme.m_sends.size() );
             assert( cur_send_item < send_buffer.size() );
-            comm_scheme.m_sends[ cur_send_item ] = std::move(send_scheme);
             send_buffer[ cur_send_item ] = encode_cell_particle( partner_cell_i , n_particles_to_send );
             // ldbg_stream() << "send_buffer["<<cur_send_item<<"] = "<<partner_cell_i<<","<<n_particles_to_send /*send_buffer[ cur_send_item ]*/ <<std::endl;
             ++ n_intersecting_cells;

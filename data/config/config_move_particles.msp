@@ -90,9 +90,13 @@ ghost_update_all_impl: ghost_update_all_no_fv
 ghost_full_update:
   - ghost_comm_scheme_prealloc
   - profile_ghost_comm_scheme
+  - restore_ghost_cells      # gives ghost cells back the storage park_ghost_cells kept (see parallel_update_particles)
   - ghost_update_all_impl
 
+# park_ghost_cells keeps the ghost cells' storage, which migrate_cell_particles would free, until restore_ghost_cells
+# (in ghost_full_update) hands it back: no managed free/allocation of ~all ghost cells at each rebuild
 parallel_update_particles:
+  - park_ghost_cells
   - migrate_cell_particles
   - rebuild_amr
   - backup_r_prealloc
