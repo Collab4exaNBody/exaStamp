@@ -27,7 +27,7 @@ chunk_neighbors_impl: extramolecular_neighbors
 parallel_update_particles:
   - migrate_cell_particles
   - rebuild_amr
-  - backup_r
+  - backup_r_prealloc
   - ghost_full_update
   - grid_post_processing
   - id_map
