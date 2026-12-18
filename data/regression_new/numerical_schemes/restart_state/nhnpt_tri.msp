@@ -1,0 +1,22 @@
+# Restart continuity: Nose-Hoover NPT, triclinic.
+# Steps 0 -> 20, writes the restart file of step 10. See common.yaml.
+includes:
+  - common.yaml
+  - config_nose_hoover.msp
+numerical_scheme: verlet_nhnpt
+init_nose_hoover:
+  algo: NPT
+  Tstart: 150. K
+  Tdamp:  0.05 ps
+  tchain: 3
+  Pstart: 1.0e9
+  Pend:   1.0e9
+  Pdamp:  0.5 ps
+  pchain: 3
+  Pmode:  TRI
+write_restart:
+  - timestep_file: "nhnpt_tri_%09d.MpiIO"
+  - write_dump_atoms
+restart_state_check_files:
+  - check_values: { file: ref_nhnpt_tri.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_nhnpt_tri_thermo.yaml }

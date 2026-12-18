@@ -43,9 +43,17 @@ global:
   fire_loop_continue: true        # needed for fire_trajectory_loop to start (mirrors md_loop_continue)
   fire_sim_continue_ok: true      # sim_continue only ever writes false explicitly, never true -
                                   # this seeds it so the very first check doesn't default to false
+  fire_state_restored: false      # set by restore_fire_restart_state when continuing from a restart file
 
 fire_loop_prolog: nop
 fire_loop_epilog: nop
+
+# adaptive dt/alpha and counters stored in restart files
++init_epilog:
+  - restore_fire_restart_state
+
++save_restart_extra_state:
+  - save_fire_restart_state
 
 ######################################################################################################
 ################################## Per-iteration progress print #######################################
@@ -194,18 +202,22 @@ fire_trajectory_loop:
 ################################## FIRE-flavored simulation scenario #####################################
 
 # Same as cg_first_iteration, minus nose_hoover_additional_step: sets v(t)=0 (Algorithm line 2)
-# before the first progress print.
+# before the first progress print, unless a FIRE state was read from a restart file (see
+# restore_fire_restart_state): the minimization then continues with the velocities of the file.
 fire_first_iteration:
   - init_particles
   - compute_all_forces_energy
   - default_thermostate_compute
-  - fire_zero_velocity
+  - fire_zero_velocity_unless_restart:
+      condition: not fire_state_restored
+      body: [ fire_zero_velocity ]
   - cg_force_stats
   - fire_snapshot_ref_energy:
       rebind: { value: ref_energy }
       body: [ thermo_potential_energy ]
   - fire_progress_screen
   - default_thermostate_file
+  - record_completed_step
   - fire_next_iteration:
       rebind: { dt: fire_dt }
       body: [ next_time_step ]

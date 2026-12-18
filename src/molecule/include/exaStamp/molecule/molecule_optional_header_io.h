@@ -42,7 +42,7 @@ namespace exaStamp
                                                            // Version 1.4 stores the unfolded anchor position of each molecule (continuous molecule_unfold)
   
     // since version 1.0
-    IntraFFtypes& m_ffnameVector = nullptr;
+    IntraFFtypes& m_ffnameVector;
     bool& m_rf_self_pairs;
     bool& m_long_range_correction;    
     
@@ -60,11 +60,11 @@ namespace exaStamp
     LJExp6RFMultiParms * m_potentials_for_pairs = nullptr;
     IntramolecularPairWeighting * m_mol_pair_weights = nullptr;
     
-    struct FFNameBuf { char name[32]; };
+    struct FFNameBuf { char name[32] = {}; };
 
     struct IntramolecularFunctionalIO
     {
-      char m_type[4][32];
+      char m_type[4][32] = {};
       MoleculeGenericFuncParam m_params = {};
     };
 
@@ -124,14 +124,14 @@ namespace exaStamp
 
     struct IntramolecularPairIO
     {
-      char m_type_a[32];
-      char m_type_b[32];
+      char m_type_a[32] = {};
+      char m_type_b[32] = {};
       LJExp6RFParmsIO m_params;
     };
     
     struct IntramolecularPairWeightIO
     {
-      char m_name[32];
+      char m_name[32] = {};
       MolecularPairWeight m_weights;
     };
 

@@ -203,8 +203,7 @@ namespace exaStamp
     IntramolecularParameterIndexListsRO() = default;
     IntramolecularParameterIndexListsRO(const IntramolecularParameterIndexListsRO&) = default;
     IntramolecularParameterIndexListsRO(IntramolecularParameterIndexListsRO&&) = default;
-    IntramolecularParameterIndexListsRO& operator = (const IntramolecularParameterIndexListsRO&) = default;
-    IntramolecularParameterIndexListsRO& operator = (IntramolecularParameterIndexListsRO&&) = default;
+    // no assignment operators: members are const pointers
 
     inline IntramolecularParameterIndexListsRO( const IntramolecularParameterIndexLists& ipil )
       : m_bond_param_idx( ipil.m_bond_param_idx.data() )

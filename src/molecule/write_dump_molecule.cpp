@@ -70,6 +70,7 @@ namespace exaStamp
     ADD_SLOT(double , bond_max_dist     , INPUT , 0.0 , DocString{"molecule bond max distance, in physical space"} );
     ADD_SLOT(double , bond_max_stretch  , INPUT , 0.0 , DocString{"fraction of bond_max_dist."} );
     ADD_SLOT(bool   , polymer           , INPUT , false , DocString{"also write the polymerisation state of atoms (read back with polymer: true)"} );
+    ADD_SLOT( RestartExtraState , restart_extra_state , INPUT , OPTIONAL , DocString{"integrator state (thermostat/barostat chains, ...) to store, entries saved at this timestep only"} );
 
   public:
     inline std::string documentation() const override final
@@ -116,7 +117,9 @@ its header. Read it back with read_dump_molecule. With polymer: true, the polyme
       AtomDumpFilter<GridT,DumpFieldSet,decltype(ldbg),MolIOExt> dump_filter = { *species, ldbg , molecule_io };
       
       if( molecules.has_value() ) dump_filter.optional_header_io.m_molecules = molecules.get_pointer();
-      
+      dump_filter.restart_state_out = restart_extra_state.get_pointer();
+      dump_filter.restart_state_timestep = *timestep;
+
       exanb::write_dump( *mpi, ldbg, *grid, *domain, *physical_time, *timestep, *filename, *compression_level, DumpFieldSet{} , dump_filter , mps );
     }
   };

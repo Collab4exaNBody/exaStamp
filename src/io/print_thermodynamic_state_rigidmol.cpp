@@ -51,9 +51,9 @@ namespace exaStamp
     {
       double conv_temperature = 1.e4 * onika::physics::atomicMass / onika::physics::boltzmann ;
       double conv_energy = 1.e4 * onika::physics::atomicMass / onika::physics::elementaryCharge;
-      double conv_pressure = onika::physics::atomicMass * 1e20;
+      double conv_pressure = 1.e4 * onika::physics::atomicMass * 1e30; // internal units to Pascal
       
-      static const std::string header = "     Step     Time (ps)     Particles   Mv/Ext/Imb.  Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)      T. (K)     Tkin (K)    Trot (K) Pressure    sMises    Volume       Mass";
+      static const std::string header = "     Step     Time (ps)     Particles   Mv/Ext/Imb.  Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)      T. (K)     Tkin (K)    Trot (K) P (Pa)      sMises (Pa) Volume       Mass";
       
       
       if( *internal_units )

@@ -65,6 +65,18 @@ namespace exaStamp
   static constexpr size_t MAX_MOLECULE_IMPROPERS = XSTAMP_MAX_MOLECULE_IMPROPERS;
   static constexpr size_t MAX_MOLECULE_PAIRS = 256; //XSTAMP_MAX_MOLECULE_PAIRS;
 
+  namespace molecule_species_details
+  {
+    // MoleculeSpecies is written byte for byte in dump and restart files: its tail padding (which depends on the
+    // XSTAMP_MAX_MOLECULE_* sizes) is an explicit, zero-initialized member, so that files hold no uninitialized memory.
+    static constexpr size_t member_bytes = 5 * sizeof(unsigned int) + MAX_MOLECULE_ATOMS * 4 + MAX_MOLECULE_TORSIONS * 4
+                                         + MAX_MOLECULE_IMPROPERS * 4 + MAX_MOLECULE_BONDS * 2 + MAX_MOLECULE_BENDS * 3
+                                         + MAX_MOLECULE_ATOMS + MAX_ATOM_NAME_LEN;
+    static constexpr size_t padding_bytes = ( 8 - member_bytes % 8 ) % 8;
+    template<size_t N> struct Padding { uint8_t m_bytes[N] = {}; };
+    template<> struct Padding<0> {};
+  }
+
   struct alignas(8) MoleculeSpecies
   {
     unsigned int m_nb_atoms = 0;
@@ -73,14 +85,16 @@ namespace exaStamp
     unsigned int m_nb_torsions = 0;
     unsigned int m_nb_impropers = 0;
 
-    int8_t m_atom_connectivity[MAX_MOLECULE_ATOMS][4]; // -1 for empty slots
-    uint8_t m_torsions[MAX_MOLECULE_TORSIONS][4];
-    uint8_t m_impropers[MAX_MOLECULE_IMPROPERS][4];
-    uint8_t m_bonds[MAX_MOLECULE_BONDS][2];
-    uint8_t m_bends[MAX_MOLECULE_BENDS][3];
-    uint8_t m_atom_type[MAX_MOLECULE_ATOMS];
+    int8_t m_atom_connectivity[MAX_MOLECULE_ATOMS][4] = {}; // -1 for empty slots
+    uint8_t m_torsions[MAX_MOLECULE_TORSIONS][4] = {};
+    uint8_t m_impropers[MAX_MOLECULE_IMPROPERS][4] = {};
+    uint8_t m_bonds[MAX_MOLECULE_BONDS][2] = {};
+    uint8_t m_bends[MAX_MOLECULE_BENDS][3] = {};
+    uint8_t m_atom_type[MAX_MOLECULE_ATOMS] = {};
     
     char m_name[MAX_ATOM_NAME_LEN] = {'\0'};
+
+    [[no_unique_address]] molecule_species_details::Padding<molecule_species_details::padding_bytes> m_padding;
 
     inline void set_name(const std::string& s)
     {
@@ -124,6 +138,9 @@ namespace exaStamp
       out<<std::endl;
     }
   };
+
+  static_assert( sizeof(MoleculeSpecies) == molecule_species_details::member_bytes + molecule_species_details::padding_bytes ,
+                 "MoleculeSpecies must have no implicit padding (it is written byte for byte in dump files)" );
 
   struct MoleculeSpeciesVector
   {

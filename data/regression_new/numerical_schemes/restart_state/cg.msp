@@ -1,0 +1,16 @@
+# Restart continuity: conjugate gradient minimizer: step length, previous force norm, restart counter.
+# Steps 0 -> 20, writes the restart file of step 10. See common.yaml.
+includes:
+  - common.yaml
+  - config_conjugate_gradient.msp
++global:
+  cg_tolerance: 1.0e-9
+  alpha: 0.02 ang
+  alpha_max: 0.2 ang
+  rs_vel_threshold: 1.e-9      # restart vs continuous: velocity L2 error 3e-10 (round-off, as acc_threshold)
+write_restart:
+  - timestep_file: "cg_%09d.MpiIO"
+  - write_dump_atoms
+restart_state_check_files:
+  - check_values: { file: ref_cg.dat , samples: 256 }
+  - check_thermodynamic_state: { file: ref_cg_thermo.yaml }

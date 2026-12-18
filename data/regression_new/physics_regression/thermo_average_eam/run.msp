@@ -1,0 +1,29 @@
+# Time-averaged thermodynamic state (thermostate_average hook, average_thermodynamic_state) and block-accumulated
+# histogram (accumulate_histogram), Al-Cu EAM, 2 species: 5 samples every 2 steps, one block completed at step 10.
+# Checked: the averaged state (ref_thermo_average.yaml) and the accumulated temperature distribution
+# (ref_hist_temperature_pdf.dat), after common.yaml's checks.
+includes:
+  - ../eam_alloy_multi_nosym/run.msp
+
++global:
+  simulation_thermostate_average_frequency: 2
+  thermostate_average_samples: 5
+
+# also accumulate a histogram at each sample
++thermostate_average:
+  - histogram_generic: { field: temperature , samples: 25 , hist_min: 0. , hist_max: 1500. , com_frame: true }
+  - accumulate_histogram: { samples: 5 , normalize: pdf }
+
+physics_regression_check:
+  rebind: { pos_threshold: pr_pos_threshold , vel_threshold: pr_vel_threshold , acc_threshold: pr_acc_threshold , rel_threshold: pr_thermo_threshold , create_if_missing: pr_create_reference }
+  body:
+    - check_values: { file: ref_values.dat , samples: 256 }
+    - check_thermodynamic_state: { file: ref_thermo.yaml }
+    - check_average:
+        rebind: { thermodynamic_state: thermodynamic_state_average }
+        body:
+          - check_thermodynamic_state: { file: ref_thermo_average.yaml }
+    - check_average_histogram:
+        rebind: { histogram: histogram_average }
+        body:
+          - check_histogram: { file: ref_hist_temperature_pdf.dat }

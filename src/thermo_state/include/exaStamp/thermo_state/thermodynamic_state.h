@@ -46,7 +46,9 @@ namespace exaStamp
     inline const Vec3d& deviator() const { return m_deviator; }
     inline double pressure_scal() const
     {
-      double kinetic_pressure = temperature_scal() / volume();
+      // kinetic part from the kinetic tensor (center of mass frame), so that it also holds for rigid molecules,
+      // whose temperature() is per degree of freedom (for atoms, the diagonal of ke_tensor() equals temperature())
+      double kinetic_pressure = ( m_ke_tensor.m11 + m_ke_tensor.m22 + m_ke_tensor.m33 ) / ( 3. * volume() );
       Vec3d virdiag = { m_virial.m11 , m_virial.m22, m_virial.m33 };
       double potential_pressure = ( virdiag.x + virdiag.y + virdiag.z ) / ( 3. * volume() );
 //double conv_P=1.e4 * onika::physics::atomicMass * 1e30; //NICO

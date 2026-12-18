@@ -1,0 +1,41 @@
+# Tapered ReaxFF (Furman & Wales 2019), fixed charges, RDX crystal x27 (567 atoms)
+includes:
+  - ../common.yaml
+
+species:
+  - C: { z: 6, mass: 12.0000 Da, charge:  0.3 e- }
+  - H: { z: 1, mass: 1.0080 Da, charge:  0.1 e- }
+  - O: { z: 8, mass: 15.9990 Da, charge: -0.25 e- }
+  - N: { z: 7, mass: 14.0000 Da, charge: -0.1 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: ffield.reax.rdx, tapered: true }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - reaxff_nonbonded
+  - reaxff_bonded
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 6.5 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: rdx27.xyz
+  - copy_charge_species_to_particle
+  - physics_regression_noise
+
++global:
+  rcut_inc: 0.5 ang
+  dt: 0.1e-3 ps
+  # accelerations up to ~5e4; seq/mt/par and GPU spread: acc 3.6e-8, vel 1.3e-10 (QEq case), energies and virial 5e-14
+  pr_acc_threshold: 1.e-6
+  pr_vel_threshold: 5.e-9

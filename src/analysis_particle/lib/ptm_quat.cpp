@@ -439,6 +439,7 @@ double quat_disorientation_hexagonal_to_cubic(double* qfcc, double* qhcp)
                                     +sqrt(+sqrt(6)/6 + sqrt(3)/3 + 1)/2,
                                     -sqrt(-sqrt(3)/3 - sqrt(6)/6 + 1)/2}   };
     double closest[4];
+    memcpy(closest, qhcp, 4 * sizeof(double)); // unchanged if no candidate is found (NaN input)
 
     double min_disorientation = INFINITY;
     for (int i=0;i<2;i++) {
@@ -468,6 +469,7 @@ double quat_disorientation_cubic_to_hexagonal(double* qhcp, double* qfcc)
                                     +sqrt(+sqrt(6)/6 + sqrt(3)/3 + 1)/2,
                                     -sqrt(-sqrt(3)/3 - sqrt(6)/6 + 1)/2}   };
     double closest[4];
+    memcpy(closest, qfcc, 4 * sizeof(double)); // unchanged if no candidate is found (NaN input)
 
     double min_disorientation = INFINITY;
     for (int j=0;j<24;j++) {

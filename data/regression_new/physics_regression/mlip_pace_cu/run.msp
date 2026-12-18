@@ -40,7 +40,8 @@ setup_system:
 +global:
   rcut_inc: 1.0 ang
   dt: 1.0e-3 ps
-  # PACE (accelerations ~40): seq/mt/par spread 7e-10 (AVX2 build); an SSE2 build differs from the (AVX2-made)
-  # references by 1.1e-7 on accelerations and 3.3e-10 on velocities (L2)
+  # PACE (accelerations ~40): references made with the ML-PACE library (exaStamp_mlip_pace, AVX2 build); the native
+  # ACE engine differs from them by 2.9e-8 on accelerations and 9e-11 on velocities (L2), an SSE2 build of the library
+  # by 1.1e-7 and 3.3e-10
   pr_acc_threshold: 1.e-6
   pr_vel_threshold: 2.e-9

@@ -173,14 +173,10 @@ namespace exaStamp
           }
           npt_ctx->t_freq = 1./(*Tdamp);
         npt_ctx->mtchain=*tchain;
-        npt_ctx->eta = new double[npt_ctx->mtchain];
-        npt_ctx->eta_dot = new double[npt_ctx->mtchain+1];
-        npt_ctx->eta_dot[npt_ctx->mtchain] = 0.0;
-        npt_ctx->eta_dotdot = new double[npt_ctx->mtchain];
-        for (int ich = 0; ich < npt_ctx->mtchain; ich++) {
-          npt_ctx->eta[ich] = npt_ctx->eta_dot[ich] = npt_ctx->eta_dotdot[ich] = 0.0;
-        }
-        npt_ctx->eta_mass = new double[npt_ctx->mtchain];
+        npt_ctx->eta.assign( npt_ctx->mtchain , 0.0 );
+        npt_ctx->eta_dot.assign( npt_ctx->mtchain+1 , 0.0 );
+        npt_ctx->eta_dotdot.assign( npt_ctx->mtchain , 0.0 );
+        npt_ctx->eta_mass.assign( npt_ctx->mtchain , 0.0 );
         size_vector += 2*2*npt_ctx->mtchain;
         npt_ctx->tdrag_factor = 1.0;
       }
@@ -372,15 +368,10 @@ namespace exaStamp
 
         npt_ctx->mpchain=*pchain;
         if (npt_ctx->mpchain) {
-          int ich;
-          npt_ctx->etap = new double[npt_ctx->mpchain];
-          npt_ctx->etap_dot = new double[npt_ctx->mpchain+1];
-          npt_ctx->etap_dot[npt_ctx->mpchain] = 0.0;
-          npt_ctx->etap_dotdot = new double[npt_ctx->mpchain];
-          for (ich = 0; ich < npt_ctx->mpchain; ich++) {
-            npt_ctx->etap[ich] = npt_ctx->etap_dot[ich] = npt_ctx->etap_dotdot[ich] = 0.0;
-          }
-          npt_ctx->etap_mass = new double[npt_ctx->mpchain];
+          npt_ctx->etap.assign( npt_ctx->mpchain , 0.0 );
+          npt_ctx->etap_dot.assign( npt_ctx->mpchain+1 , 0.0 );
+          npt_ctx->etap_dotdot.assign( npt_ctx->mpchain , 0.0 );
+          npt_ctx->etap_mass.assign( npt_ctx->mpchain , 0.0 );
           size_vector += 2*2*npt_ctx->mpchain;
         }
 

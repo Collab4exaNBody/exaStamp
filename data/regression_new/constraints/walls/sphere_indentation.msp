@@ -16,6 +16,8 @@ confinement_wall:
   - sphere_wall
 
 +compute_force:
-  - set_velocity: { value: [ 0. ang/ps , 0. ang/ps , 0. ang/ps ] , region: BOTTOM }
-  - set_force: { value: [ 0. eV/ang , 0. eV/ang , 0. eV/ang ] , region: BOTTOM }
   - confinement_wall
+
+# frozen substrate: applied once forces are final (after any ghost force reduction)
++particle_constraints:
+  - freeze_particles: BOTTOM
