@@ -1,0 +1,29 @@
+# NaCl (111) polar slab, Cl at the bottom face (termination: Cl), 8 ang of vacuum, no force field
+species:
+  - Na: { mass: 22.99 Da, z: 11, charge: 0 e- }
+  - Cl: { mass: 35.45 Da, z: 17, charge: 0 e- }
+
+compute_force: nop
+
+setup_system:
+  - domain: { cell_size: 6 ang, periodic: [ true, true, true ], expandable: false }
+  - oriented_lattice:
+      crystal: { structure: ROCKSALT, a: 5.64 ang, types: [ Na, Cl ] }
+      orientation: { plane: [ 1, 1, 1 ], x_direction: [ 1, -1, 0 ] }
+      repeat: [ 6, 6, 8 ]
+      termination: Cl
+      extension: 8 ang
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: oriented_nacl111_cl.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
