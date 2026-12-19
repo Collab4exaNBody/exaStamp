@@ -1,6 +1,16 @@
+# enable-if-EXASTAMP_MLIP_PACE_BUILD
 configuration:
   profiling:
     summary: true
+
+# Zero force and energy everywhere and in the ghosts as well
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+# Update forces of non-ghost particles from their ghosts before pushing total force to acceleration
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
 
 species:
   - C: { z: 12, mass: 12.0107 Da, charge: 0.0 e- }
@@ -24,7 +34,6 @@ setup_system:
       expandable: false
   - read_xyz_file_with_xform:
       filename: CH216.xyz
-      pbc_adjust_xform: true
   - replicate_domain: [ 2, 2, 2 ]
 
 write_snapshot:

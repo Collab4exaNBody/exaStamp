@@ -16,6 +16,7 @@ under the License.
 */
 
 #include "eam_alloy.h"
+#include <exaStamp/yaml_check_keys.h>
 #include <onika/file_utils.h>
 #include <onika/log.h>
 #include <onika/physics/constants.h>
@@ -77,6 +78,7 @@ namespace YAML
     else
     {
       if( !node.IsMap() ) { return false; }
+      exaStamp::check_yaml_keys( node , { "file" } , "eam_alloy parameters" );
       if( node["file"] )
       {
         file_to_load = onika::data_file_path( node["file"].as<std::string>() );
@@ -85,6 +87,7 @@ namespace YAML
 
     std::string line;
     std::ifstream file( file_to_load );
+    if( ! file.good() ) { onika::fatal_error() << "EAM alloy: cannot open potential file '" << file_to_load << "'" << std::endl; }
 
     // Ignore first 3 lines (always considered as comments in input file)
     for (int i = 1; i < 4; ++i)

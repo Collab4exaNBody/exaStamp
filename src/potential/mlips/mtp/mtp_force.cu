@@ -1,0 +1,108 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements. See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership. The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License. You may obtain a copy of the License at
+  http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied. See the License for the
+specific language governing permissions and limitations
+under the License.
+*/
+
+#include <exanb/core/domain.h>
+#include <exanb/core/grid.h>
+#include <exanb/core/grid_fields.h>
+#include <exanb/core/make_grid_variant_operator.h>
+#include <exanb/particle_neighbors/chunk_neighbors.h>
+#include <exaStamp/mlip_mtp/mtp_driver.h>
+#include <exaStamp/mlip_utils/mlip_flat_bonds.h>
+#include <exaStamp/mlip_utils/mlip_onika_launch.h>
+
+#include <onika/log.h>
+#include <onika/scg/operator.h>
+#include <onika/scg/operator_factory.h>
+#include <onika/scg/operator_slot.h>
+
+#include <omp.h>
+
+#include "include/mtp_config.h"
+
+namespace exaStamp
+{
+  using namespace exanb;
+
+  template <class GridT, class = AssertGridHasFields<GridT, field::_ep, field::_fx, field::_fy, field::_fz, field::_type>>
+  class MtpForce : public OperatorNode
+  {
+    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list (full, not symmetric)"} );
+    ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
+    ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED );
+    ADD_SLOT( MtpContext                , mtp_ctx         , INPUT_OUTPUT , REQUIRED , DocString{"model built by mtp_init"} );
+
+    static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
+
+  public:
+
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+
+Moment Tensor Potential (MLIP-3 .mtp / .almtp) forces, energies and virial, native onika kernels: GPU if available,
+else OpenMP. The model comes from mtp_init. Central atoms and their ghost neighbours are gathered into flat arrays,
+the kernels give forces on every atom, ghosts included, so forces and energies must be zeroed in the ghost layer
+before and ghost contributions folded back afterwards:
+
+init_parameters:
+  - species
+  - mtp_init:
+      parameters: { mtp_file: "pot.almtp" }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+compute_force_epilog:
+  - update_force_energy_from_ghost
+  - force_to_accel
+
+compute_force:
+  - mtp_force
+
+Per-atom energy: the site energy E_i of the model. Per-atom virial: the whole virial of each bond on its central atom.
+
+)EOF";
+    }
+
+    inline void execute() override final
+    {
+      MtpContext& ctx = *mtp_ctx;
+      if( ctx.tables == nullptr ) fatal_error() << "mtp_force: no model, mtp_init must run first" << std::endl;
+      if( grid->number_of_cells() == 0 ) return;
+      assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
+      const mlip_mtp::MtpTables& T = *ctx.tables;
+      const int nth = omp_get_max_threads();
+      mlip_utils::BondsView bv;
+      mlip_utils::OutputsView out;
+      // GPU: gather, kernels and scatter on the device; else everything on the host (OpenMP)
+      const mlip_utils::OnikaLauncher<MtpForce> pec{ this };
+      const bool gpu = onika::parallel::functor_gpu_support_v< mlip_mtp::mtp_onika::BasisFunctor<false> > && pec.gpu();
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.type_map, T.nsp, T.rmax, has_virial_field, ctx.flat, bv, out, pec );
+      else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.type_map, T.rmax, has_virial_field, ctx.flat, bv, out, nth );
+      mlip_mtp::mtp_onika_compute( T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
+    }
+  };
+
+  template<class GridT> using MtpForceTmpl = MtpForce<GridT>;
+
+  ONIKA_AUTORUN_INIT(mtp_force)
+  {
+    OperatorNodeFactory::instance()->register_factory( "mtp_force", make_grid_variant_operator<MtpForceTmpl> );
+  }
+
+}

@@ -18,6 +18,6 @@
 # === exaStamp core library  ===
 # ==============================
 
-set(exaStampThermoState_LINK_LIBRARIES exanbCore exaStampParticleSpecies)
+set(exaStampThermoState_LINK_LIBRARIES exanbCore exanbGridCellParticles exaStampParticleSpecies)
 onika_add_plugin(exaStampThermoState ${CMAKE_CURRENT_SOURCE_DIR})
 

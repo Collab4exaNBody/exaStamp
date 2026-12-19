@@ -169,7 +169,7 @@ namespace exaStamp
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED , DocString{"Simulation domain"} );
     ADD_SLOT( PositionLongTermBackup    , backup_r_lt     , INPUT        , REQUIRED , DocString{"Reference configuration position/xform backup (see backup_r_lt), used here only for its m_xform"} );
     ADD_SLOT( double                    , rcut            , INPUT        , REQUIRED , DocString{"Cutoff distance, in the reference configuration, for the neighbors contributing to the local deformation gradient"} );
-    ADD_SLOT( DoubleVector               , weight_function , INPUT        , DoubleVector{ {1.0} } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n, applied to the reference-frame neighbor distance"} );
+    ADD_SLOT( DoubleVector               , weight_function , INPUT        , DoubleVector{ 1.0 } , DocString{"List of [a0,...,an] coefficients for the polynomial distance weighting function : a0*x^0 + a1*x^1 + ... +an*x^n, applied to the reference-frame neighbor distance"} );
     ADD_SLOT( std::string               , defgrad_field   , INPUT        , std::string("defgrad") , DocString{"Name of the resulting per-particle deformation gradient tensor field"} );
     ADD_SLOT( std::string               , slip_field      , INPUT        , std::string("slip") , DocString{"Name of the resulting per-particle slip vector field (Zimmerman et al. PRL 87, 165507 (2001))"} );
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );

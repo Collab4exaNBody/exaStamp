@@ -25,6 +25,7 @@ under the License.
 #include <string>
 
 #include <yaml-cpp/yaml.h>
+#include <exaStamp/yaml_check_keys.h>
 #include <onika/physics/units.h>
 #include <onika/math/basic_types_yaml.h>
 #include <onika/math/basic_types_operators.h>
@@ -62,6 +63,7 @@ namespace exaStamp
     Vec3d mol_atom_ra[MAX_RIGID_MOLECULE_ATOMS];
     Vec3d force;
     Vec3d couple;
+    Mat3d virial; // molecular virial, sum over neighbor molecules B of -0.5 F_AB (x) R_AB
     double ep;
     uint16_t type_a;
     uint16_t n_atoms_a;
@@ -93,6 +95,10 @@ namespace exaStamp
       
       unsigned int m_nb_pair_params = 0;
       UserPotParams * m_user_pot_parameters = nullptr;
+      // owning storage of the pair parameters : p above may be a read-only shallow copy (pointers into owning
+      // containers, e.g. tabulated splines), it must not point into a temporary
+      using UserPotOwners = std::map< std::pair<std::string,std::string> , USTAMP_POTENTIAL_PARAMS >;
+      UserPotOwners * m_user_pot_owners = nullptr;
     };
   
     // helper functor, with templated call operator (with/without weights)
@@ -123,6 +129,7 @@ namespace exaStamp
           cpbuf.ext.couple = Vec3d{ 0. , 0. , 0. };
         }
         cpbuf.ext.force = Vec3d{ 0. , 0. , 0. };
+        cpbuf.ext.virial = Mat3d{};
         cpbuf.ext.ep = 0.0;
       }
 
@@ -134,6 +141,14 @@ namespace exaStamp
         CellParticlesT cells,size_t cell_b,size_t p_b,
         double weight
         ) const
+      {
+        const Vec3d force_before = cpbuf.ext.force; // force of molecule B on A = force increment of this call
+        pair_sites( cpbuf, mol_b_r, cells, cell_b, p_b, weight );
+        cpbuf.ext.virial += tensor( cpbuf.ext.force - force_before , mol_b_r ) * -0.5;
+      }
+
+      template<class CPBufferT, class CellParticlesT>
+      ONIKA_HOST_DEVICE_FUNC inline void pair_sites( CPBufferT& cpbuf, const Vec3d& mol_b_r, CellParticlesT cells, size_t cell_b, size_t p_b, double weight ) const
       {
         const auto & p = *(this->p);
 
@@ -266,6 +281,8 @@ namespace exaStamp
         cells[cell_a][field::fz][p_a]     += cpbuf.ext.force.z;
         cells[cell_a][field::ep][p_a]     += cpbuf.ext.ep;
         cells[cell_a][field::couple][p_a] += cpbuf.ext.couple;
+        using CellT = std::remove_cv_t< std::remove_reference_t<decltype(cells[cell_a])> >;
+        if constexpr ( CellT::template HasField<field::_virial>::value ) { cells[cell_a][field::virial][p_a] += cpbuf.ext.virial; }
       }
 
     };
@@ -318,6 +335,7 @@ namespace YAML
           lerr << "RigidMolPotentialParameters item is not a map as expected"<<std::endl;
           return false;
         }
+        exaStamp::check_yaml_keys( pp , { "type_a", "type_b", "rcut", "parameters" } , "rigid molecule pair parameters" );
         if( ! pp["type_a"] || ! pp["type_b"] || ! pp["rcut"] || ! pp["parameters"] )
         {
           lerr << "RigidMolPotentialParameters : missing informations. required information keys are : type_a, type_b, rcut and parameters."<<std::endl;
@@ -327,7 +345,10 @@ namespace YAML
         auto type_b =  pp["type_b"].as<std::string>();
         if( rmpp.m_user_pot_parameters == nullptr ) rmpp.m_user_pot_parameters = new /*( rmpp.m_user_pot_data )*/ UserPotParams {};
         auto & pair_pot = (* rmpp.m_user_pot_parameters) [ std::make_pair(type_a,type_b) ];
-        pair_pot.p = pp["parameters"].as<USTAMP_POTENTIAL_PARAMS>();
+        if( rmpp.m_user_pot_owners == nullptr ) rmpp.m_user_pot_owners = new typename std::remove_reference_t<decltype(rmpp)>::UserPotOwners {};
+        auto & owner = (* rmpp.m_user_pot_owners) [ std::make_pair(type_a,type_b) ];
+        owner = pp["parameters"].as<USTAMP_POTENTIAL_PARAMS>();
+        pair_pot.p = owner; // read-only view on persistent storage (map nodes never move)
         pair_pot.rcut = pp["rcut"].as<Quantity>().convert();
       }
       return true;

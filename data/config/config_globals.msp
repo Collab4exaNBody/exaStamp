@@ -17,6 +17,10 @@ global:
   simulation_thermostate_file_frequency: 10      # thermostate to file frequency
   thermostate_file: "thermodynamic_state.csv"    # default name of .csv thermostate file
   simulation_thermostate_screen_frequency: 10    # thermostate to screen frequency
+  simulation_thermostate_subsets_frequency: -1   # per-species/per-group thermostate frequency (thermostate_subsets hook, off)
+  simulation_thermostate_average_frequency: -1   # time-averaged thermostate sampling frequency (off)
+  thermostate_average_samples: 10                # samples per time-averaged thermostate block
+  thermostate_average_file: "thermodynamic_state_average.csv" # file of the time-averaged thermostate
   
   simulation_load_balance_frequency: 100         # load balancing frequency
   enable_load_balance: true                      # enable load balancing
@@ -26,7 +30,8 @@ global:
   init_temperature: -1.0
   scale_temperature: -1.0
   md_loop_continue: true                         # needed for the computation loop to start
-  trigger_thermo_state: true                     # needed to get the initial thermo state
+  trigger_thermo_state: true                     # needed to get the initial thermo state (updated at each iteration, see config_thermostate.msp)
+  thermo_state_every_step: false                 # force operators compute energies and virial at every step, not only when used
 
 ######################################################################################################
 ######################################################################################################

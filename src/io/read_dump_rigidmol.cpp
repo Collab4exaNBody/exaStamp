@@ -61,6 +61,7 @@ namespace exaStamp
     ADD_SLOT( ParticleSpecies , species , INPUT_OUTPUT , REQUIRED );
     ADD_SLOT( long        , timestep      , INPUT_OUTPUT , DocString{"Iteration number"} );
     ADD_SLOT( double      , physical_time , INPUT_OUTPUT , DocString{"Physical time"} );
+    ADD_SLOT( RestartExtraState , restart_extra_state , OUTPUT , DocString{"integrator state (thermostat/barostat chains, ...) found in the file"} );
 
   public:
     inline void execute () override final
@@ -69,6 +70,7 @@ namespace exaStamp
       static constexpr DumpFieldSet dump_field_set={};
       std::string file_name = onika::data_file_path( *filename );
       auto dump_filter = make_atom_dump_filter(*grid,*species,ldbg,dump_field_set);
+      dump_filter.restart_state_in = restart_extra_state.get_pointer();
 
       if( scale_cell_size.has_value() )
       {

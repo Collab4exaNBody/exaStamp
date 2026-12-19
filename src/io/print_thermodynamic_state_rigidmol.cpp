@@ -45,15 +45,15 @@ namespace exaStamp
     ADD_SLOT( double             , lb_inbalance_max    , INPUT_OUTPUT );
 
     // optional physics quantities
-    ADD_SLOT( double             , electronic_energy   , INPUT, OPTIONAL );
+    ADD_SLOT( double             , total_electronic_energy   , INPUT, OPTIONAL );
 
     inline void execute () override final
     {
       double conv_temperature = 1.e4 * onika::physics::atomicMass / onika::physics::boltzmann ;
       double conv_energy = 1.e4 * onika::physics::atomicMass / onika::physics::elementaryCharge;
-      double conv_pressure = onika::physics::atomicMass * 1e20;
+      double conv_pressure = 1.e4 * onika::physics::atomicMass * 1e30; // internal units to Pascal
       
-      static const std::string header = "     Step     Time (ps)     Particles   Mv/Ext/Imb.  Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)      T. (K)     Tkin (K)    Trot (K) Pressure    sMises    Volume       Mass";
+      static const std::string header = "     Step     Time (ps)     Particles   Mv/Ext/Imb.  Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)      T. (K)     Tkin (K)    Trot (K) P (Pa)      sMises (Pa) Volume       Mass";
       
       
       if( *internal_units )
@@ -107,15 +107,15 @@ namespace exaStamp
       }
 
       double total_energy_int_unit = sim_info.total_energy_rigidmol();
-      if( electronic_energy.has_value() )
+      if( total_electronic_energy.has_value() )
       {
-        total_energy_int_unit += *electronic_energy;
+        total_energy_int_unit += *total_electronic_energy;
       }
 
       if( *print_header )
       {
         lout << header;
-        if( electronic_energy.has_value() ) { lout << "  Elect. Energy"; }
+        if( total_electronic_energy.has_value() ) { lout << "  Elect. Energy"; }
         lout << std::endl;
       }
 
@@ -136,9 +136,9 @@ namespace exaStamp
         sim_info.volume(),
         sim_info.mass()) ;
       
-      if( electronic_energy.has_value() )
+      if( total_electronic_energy.has_value() )
       {
-        lout << onika::format_string(" % .7e",(*electronic_energy) * conv_energy / sim_info.particle_count() );
+        lout << onika::format_string(" % .7e",(*total_electronic_energy) * conv_energy / sim_info.particle_count() );
       }
       lout << std::endl;
     }

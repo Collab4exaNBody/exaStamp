@@ -16,8 +16,10 @@ under the License.
 */
 
 #include "tabulated_eam.h"
+#include <exaStamp/yaml_check_keys.h>
 
 #include <onika/file_utils.h>
+#include <onika/yaml/yaml_utils.h>
 #include <onika/log.h>
 
 #include <onika/physics/units.h>
@@ -46,6 +48,7 @@ namespace YAML
     else
     {
       if( !node.IsMap() ) { return false; }
+      exaStamp::check_yaml_keys( node , { "file", "format", "r", "rho", "f", "df", "phi", "dphi", "drho", "rhof" } , "tabulated eam parameters" );
       if( node["file"] )
       {
         file_to_load = node["file"].as<std::string>();
@@ -56,7 +59,7 @@ namespace YAML
     {
       file_to_load = onika::data_file_path(file_to_load);
       ldbg << "tabulated EAM data from "<<file_to_load<<std::endl;
-      node = LoadFile(file_to_load);
+      node = onika::yaml::yaml_load_file_abort_on_except(file_to_load); // clean fatal error if the file is missing
     }
 
     double dphis = 1.0;

@@ -69,3 +69,124 @@ default_thermostate_compute: simulation_thermodynamic_state
 
 ######################################################################################################
 ######################################################################################################
+
+######################################################################################################
+############################ Thermodynamic state of particle subsets (hook) ##########################
+
+# Per-species and/or per-group thermodynamic states, off by default. To enable, set a frequency and fill the
+# thermostate_subsets hook, e.g.:
+#   simulation_thermostate_subsets_frequency: 100
+#   thermostate_subsets:
+#     - thermodynamic_state_subsets: { per_species: true , groups: [ PISTON ] }
+#     - print_thermodynamic_state_subsets
+#     - dump_thermodynamic_state_subsets: { thermostate_subsets_file: "thermo" }   # thermo_<subset>.csv
+
+# Trigger function
+trigger_thermostate_subsets:
+  rebind: { freq: simulation_thermostate_subsets_frequency , result: trigger_thermostate_subsets }
+  body:
+    - nth_timestep: { first: false }
+
+# Compute/print/write function
+thermostate_subsets_if_triggered:
+  condition: trigger_thermostate_subsets
+  body:
+    - thermostate_subsets
+
+# Hook (does nothing by default)
+thermostate_subsets: nop
+
+######################################################################################################
+######################################################################################################
+
+######################################################################################################
+########################### Time-averaged thermodynamic state (block average) ########################
+
+# Off by default. Samples the thermodynamic state every simulation_thermostate_average_frequency steps and
+# writes the mean of each block of thermostate_average_samples samples to thermostate_average_file. Samples are
+# taken at the steps that are multiples of the frequency, the first iteration of a run excepted, e.g.:
+#   global:
+#     simulation_thermostate_average_frequency: 10
+#     thermostate_average_samples: 100        # one line every 1000 steps
+# Override thermostate_average_output to print or write the average differently.
+
+# Trigger function
+trigger_thermostate_average:
+  rebind: { freq: simulation_thermostate_average_frequency , result: trigger_thermostate_average }
+  body:
+    - nth_timestep: { first: false }
+
+# Sample/average/output function
+thermostate_average_if_triggered:
+  condition: trigger_thermostate_average
+  body:
+    - thermostate_average
+
+# The sample has its own slot (thermostate_average_sample): an extra thermodynamic_state output here would shadow
+# the state computed by thermostate_compute for the operators after it and for readers of the graph (pyexastamp).
+thermostate_average:
+  - thermostate_average_sample
+  - thermostate_average_accumulate
+  - thermostate_average_output
+
+thermostate_average_sample:
+  rebind: { thermodynamic_state: thermostate_average_sample }
+  body:
+    - default_thermostate_compute
+
+thermostate_average_accumulate:
+  rebind: { samples: thermostate_average_samples , thermodynamic_state: thermostate_average_sample }
+  body:
+    - average_thermodynamic_state
+
+# Output of a completed block (default: csv file, header on the first block)
+thermostate_average_output:
+  condition: thermodynamic_state_average_ready
+  rebind: { thermodynamic_state: thermodynamic_state_average , print_header: thermodynamic_state_average_first , thermostate_file: thermostate_average_file }
+  body:
+    - default_thermostate_file
+
+######################################################################################################
+######################################################################################################
+
+######################################################################################################
+################################# Energy / virial computation trigger ################################
+
+# Force operators compute per particle energies and virial only when trigger_thermo_state is true.
+# It is set at each iteration (begin_iteration) when the thermodynamic state, the subsets' states, an averaging sample, a restart,
+# a snapshot or an analysis is due, or when thermo_state_every_step is true. Schemes that need energies or virial at every
+# step (NPT, Parrinello-Rahman, FIRE, CG) call force_thermo_state.
+trigger_thermo_state_compute:
+  - thermo_state_or1:
+      rebind: { in1: trigger_thermostate_compute , in2: trigger_snapshot , result: thermo_state_tmp1 }
+      body:
+        - boolean_or
+  - thermo_state_or2:
+      rebind: { in1: thermo_state_tmp1 , in2: trigger_analysis , result: thermo_state_tmp2 }
+      body:
+        - boolean_or
+  - thermo_state_or3:
+      rebind: { in1: thermo_state_tmp2 , in2: trigger_restart , result: thermo_state_tmp3 }
+      body:
+        - boolean_or
+  - thermo_state_or4:
+      rebind: { in1: thermo_state_tmp3 , in2: thermo_state_every_step , result: thermo_state_tmp4 }
+      body:
+        - boolean_or
+  - thermo_state_or5:
+      rebind: { in1: thermo_state_tmp4 , in2: trigger_thermostate_subsets , result: thermo_state_tmp5 }
+      body:
+        - boolean_or
+  - thermo_state_or6:
+      rebind: { in1: thermo_state_tmp5 , in2: trigger_thermostate_average , result: trigger_thermo_state }
+      body:
+        - boolean_or
+
+# Energies and virial needed by the next force computations, whatever the triggers
+force_thermo_state:
+  rebind: { value: trigger_thermo_state }
+  body:
+    - boolean_set: { set: true }
+
+######################################################################################################
+######################################################################################################

@@ -38,7 +38,7 @@ namespace exaStamp
     ADD_SLOT( double             , physical_time       , INPUT );
     ADD_SLOT( bool               , print_header        , INPUT, true );
     ADD_SLOT( ThermodynamicState , thermodynamic_state , INPUT, REQUIRED);
-    ADD_SLOT( double             , electronic_energy   , INPUT, OPTIONAL );
+    ADD_SLOT( double             , total_electronic_energy   , INPUT, OPTIONAL );
     ADD_SLOT( std::string        , file                , INPUT , "thermodynamic_state.csv" );
     ADD_SLOT( bool               , force_flush_file    , INPUT , false );
     ADD_SLOT( bool               , force_append_thermo , INPUT , false );
@@ -47,8 +47,8 @@ namespace exaStamp
     {
       static const double conv_temperature = 1.e4 * onika::physics::atomicMass / onika::physics::boltzmann ;
       static const double conv_energy = 1.e4 * onika::physics::atomicMass / onika::physics::elementaryCharge;
-      static const double conv_pressure = onika::physics::atomicMass * 1e20;
-      static const std::string header = "#     Step     Time (ps)     Particles   Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)  Temperature   Pressure     sMises     Volume       Mass  Kin. Tx  Kin. Ty  Kin. Tz  Rot. Tx  Rot. Ty  Rot. Tz ";
+      static const double conv_pressure = 1.e4 * onika::physics::atomicMass * 1e30; // internal units to Pascal
+      static const std::string header = "#     Step     Time (ps)     Particles   Tot. E. (eV/part)  Kin. E. (eV/part)  Rot. E. (eV/part)  Pot. E. (eV/part)  Temperature  P (Pa)       sMises (Pa) Volume       Mass  Kin. Tx  Kin. Ty  Kin. Tz  Rot. Tx  Rot. Ty  Rot. Tz ";
 
       // MPI Initialization
       int rank = 0;
@@ -64,14 +64,14 @@ namespace exaStamp
       if( *print_header )
       {
         oss << header;
-        if( electronic_energy.has_value() ) { oss << "  Elect. Energy"; }
+        if( total_electronic_energy.has_value() ) { oss << "  Elect. Energy"; }
         oss << '\n';
       }
 
       double total_energy_int_unit = sim_info.total_energy_rigidmol();
-      if( electronic_energy.has_value() )
+      if( total_electronic_energy.has_value() )
       {
-        total_energy_int_unit += *electronic_energy;
+        total_energy_int_unit += *total_electronic_energy;
       }
 
       oss << onika::format_string("%9ld % .6e %13ld  % .10e  % .10e  % .10e  % .10e  % 11.3f % .3e % .3e % .3e % .3e % 11.3f % 11.3f % 11.3f % 11.3f % 11.3f % 11.3f ",
@@ -94,9 +94,9 @@ namespace exaStamp
                              sim_info.rotational_temperature_y() * conv_temperature,
                              sim_info.rotational_temperature_z() * conv_temperature);
                              
-      if( electronic_energy.has_value() )
+      if( total_electronic_energy.has_value() )
       {
-        oss << onika::format_string(" % .7e",(*electronic_energy) * conv_energy / sim_info.particle_count() );
+        oss << onika::format_string(" % .7e",(*total_electronic_energy) * conv_energy / sim_info.particle_count() );
       }
       
       oss << "\n";

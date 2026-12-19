@@ -52,7 +52,6 @@ species:
      charge: -0.4680 e-
 
 LCHBOP_inits:
-   flag_vmr: true
 #   parameters
 #   nbclist
 #   LCHBOP_rc_perf         : [8e-10, 1.2e-10] 
@@ -93,7 +92,7 @@ domain:
 #   cell_size: 2.2138777985714286 ang
 
 dump_data:
-#  - write_xyz_file
+#  - write_xyz
 
 #init_rcut_max: nbh_dist        # change for less updates
 init_rcut_max:

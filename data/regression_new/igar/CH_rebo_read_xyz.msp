@@ -17,25 +17,30 @@ langevin_thermostat:
 
 numerical_scheme: verlet_lnvt
 
+rebo_compute_force:
+  - rebo_force
+
 compute_force:
-  - rebo_bond_order
-  - ghost_update_opt: { opt_fields: [ "NijC", "NijH" ] }
-  - rebo_conjugation
-  - ghost_update_opt: { opt_fields: [ "Nconj" ] }
-  - rebo_pairwise
-  - rebo_manybody
+  - rebo_compute_force
   - igar_force_interp: { energy_factor: 50000.0 }
+
+# rcut_max is computed before the IGAR field is read: igar_force_interp cannot run there
+preinit_rcut_max:
+  profiling: false
+  rebind: { grid: null_grid, chunk_neighbors: null_neighbors, domain: empty_domain }
+  body:
+    - domain:
+        cell_size: 0.0 ang
+        grid_dims: [ 0 , 0 , 0 ]
+        periodic: [ true , true , true ]
+    - rebo_compute_force
+    - nbh_dist
 
 # Update forces of non-ghost particles from their ghosts
 # before pushing total force to acceleration
-# Do not upate the gcv that needs to stay constant
 compute_force_epilog:
-  - update_force_from_ghost_no_gcv
+  - update_virial_force_energy_from_ghost
   - force_to_accel
-
-check_and_update_particles:
-  - trigger_move_particles
-  - update_particles_full_body
 
 setup_system:
   - domain:
@@ -47,13 +52,10 @@ setup_system:
       bounds_mode: FILE
   - init_temperature_new:
       T: 5000. K
-  - read_cell_values:
-      field_name: "igar_ep"
-      field_dim: 1
-      grid_subdiv: 64
-      file_name: "igar_test.vtk"
-# Uncomment for 2nd method      
-#  - igar_compute_gradient
+  - igar_read_field:
+      file_name: "igar_test.vtk"   # 128^3 8-bit field (BINARY) written by generate_vtk_grid.py
+      storage: uint8
+      value_scale: 0.00392156862745098   # 1/255: levels 0-255 -> field in [0,1]
 
 write_snapshot:
   - timestep_file: "Paraview/test_%09d"

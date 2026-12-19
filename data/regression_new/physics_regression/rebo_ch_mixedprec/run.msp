@@ -1,0 +1,42 @@
+# REBO C-H (rebo_force, g(cos) splines in float), hydrocarbon configuration CH216 replicated 2x2x2
+includes:
+  - ../common.yaml
+
+species:
+  - C: { z: 12, mass: 12.0107 Da, charge: 0.0 e- }
+  - H: { z: 1, mass: 1.00794 Da, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - rebo_init:
+      parameters:
+        potential_file: "CH.rebo"
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - rebo_force: { mixed_precision: true }
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 10.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: CH216.xyz
+  - replicate_domain: [ 2, 2, 2 ]
+  - physics_regression_noise
+
++global:
+  rcut_inc: 1.0 ang
+  dt: 0.125e-3 ps
+  # fp32 splines, CPU references (1 thread). GPU vs these refs: pos 7.2e-8, vel 9.9e-5, acc 0.33, thermo 2.5e-9, virial 5.9e-8
+  pr_pos_threshold: 8.e-7
+  pr_vel_threshold: 1.2e-3
+  pr_acc_threshold: 1.5
+  pr_thermo_threshold: 2.e-7

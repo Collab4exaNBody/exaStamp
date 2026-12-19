@@ -32,7 +32,8 @@ add_subdirectory(eam_potentials)
 # ======================================================= #
 # ================== Reactive Potentials ================ #
 add_subdirectory(LCHBOP)
-add_subdirectory(rebo)
+add_subdirectory(reactive)
+add_subdirectory(sw)
 # ======================================================= #
 
 # ======================================================= #
@@ -42,10 +43,9 @@ add_subdirectory(meam)
 
 # ======================================================= #
 # ================= Coulombic Potentials ================ #
-add_subdirectory(coul_dsf)
-add_subdirectory(coul_wolf)
-add_subdirectory(ewald)
-add_subdirectory(reaction_field)
+add_subdirectory(coulombic)
+#add_subdirectory(coul_dsf)
+#add_subdirectory(coul_wolf)
 # ======================================================= #
 
 # ======================================================= #
@@ -55,19 +55,8 @@ add_subdirectory(ljexp6rf)
 
 # ======================================================= #
 # ======= Machine Learning Interatomic Potentials ======= #
-if(EXASTAMP_BUILD_PACE)
-  add_subdirectory(mlip-pace)
-endif()
-
-if(EXASTAMP_BUILD_POD)
-  add_subdirectory(mlip-pod)
-endif()
-
-add_subdirectory(n2p2)
-
-add_subdirectory(snap)
-add_subdirectory(snaplegacy)
-add_subdirectory(snaplmp)
+# DeePMD, MTP, n2p2, PACE, POD, polymlp, SNAP (+ legacy / LAMMPS ports), YE3T and their shared utils: mlips/CMakeLists.txt
+add_subdirectory(mlips)
 
 add_subdirectory(kim)
 # ======================================================= #

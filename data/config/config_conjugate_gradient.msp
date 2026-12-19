@@ -63,6 +63,13 @@ global:
 cg_loop_prolog: nop
 cg_loop_epilog: nop
 
+# line-search step and Fletcher-Reeves state stored in restart files (the search direction is in vx,vy,vz)
++init_epilog:
+  - restore_cg_restart_state
+
++save_restart_extra_state:
+  - save_cg_restart_state
+
 ######################################################################################################
 ################################## Per-iteration progress print #######################################
 
@@ -130,7 +137,7 @@ cg_line_search_loop:
     - message: { mesg: "" }
     - cg_restore_if_rejected:
         condition: reject_step
-        body: [ restore_r_lt ]
+        body: [ cg_restore_r ]
     - cg_check_alpha_floor:
         rebind: { value: alpha , threshold: alpha_min , result: line_search_ok }
         body: [ greater_than ]
@@ -171,6 +178,7 @@ cg_trajectory_loop:
   body:
     - cg_loop_prolog
     - begin_iteration
+    - force_thermo_state                  # potential energy needed at every iteration (line search)
     - simulation_thermodynamic_state
     - cg_force_stats
     # force_max is in internal units (force/mass - see the note on force units above). Comparing
@@ -198,7 +206,7 @@ cg_trajectory_loop:
     - cg_snapshot_ref_energy:
         rebind: { value: ref_energy }
         body: [ thermo_potential_energy ]
-    - backup_r_lt
+    - cg_backup_r
     # Needed every outer iteration: cg_line_search_loop's own run() gate reads cg_continue_search
     # BEFORE its body executes at all, and the PREVIOUS outer iteration's line search left it
     # false (that's what stopped it). Without resetting to true here, run() would skip the whole
@@ -244,6 +252,7 @@ cg_first_iteration:
       body: [ thermo_potential_energy ]
   - cg_progress_screen
   - default_thermostate_file
+  - record_completed_step
   - cg_next_iteration:
       rebind: { dt: cg_dt }
       body: [ next_time_step ]

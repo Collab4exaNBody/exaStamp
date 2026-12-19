@@ -1,0 +1,20 @@
+# Constraints with symmetric forces (eam/alloy Ta, sym kernel: forces deposited on ghosts are folded back to their
+# owners in compute_force_epilog). particle_constraints runs after that reduction, so:
+#  - BOTTOM slab (region): frozen, velocity and force 0
+#  - PISTON slab (group, membership fixed at setup): moves down at constant velocity, as a rigid block
+# The slabs cross MPI subdomain boundaries (par) and periodic boundaries (x, y).
+includes:
+  - ../eam_alloy_single_sym/run.msp
+
+particle_regions:
+  - BOTTOM:
+      bounds: [ [ -1 ang, -1 ang, -1 ang ], [ 100 ang, 100 ang, 8 ang ] ]
+  - TOP:
+      bounds: [ [ -1 ang, -1 ang, 56 ang ], [ 100 ang, 100 ang, 100 ang ] ]
+
++setup_system:
+  - particle_group: { name: PISTON, region: TOP }
+
++particle_constraints:
+  - freeze_particles: BOTTOM
+  - freeze_particles: { group: PISTON, velocity: [ 0 m/s, 0 m/s, -1000 m/s ] }

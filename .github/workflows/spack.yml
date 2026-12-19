@@ -1,10 +1,15 @@
-name: Check Spack Installation
+name: Spack
 
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: spack-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -14,13 +19,16 @@ jobs:
     steps:
     - uses: actions/checkout@v4
   
+    # The default build cache is built with Spack 1.3 or later: older Spack versions cannot read its index, and then
+    # build every dependency from source (m4 1.4.20, for one, does not compile against the glibc of ubuntu-latest)
     - name: Set up Spack
-      uses: spack/setup-spack@v2
+      uses: spack/setup-spack@v4
       with:
-        ref: v1.1.0      # Spack version (examples: develop, releases/v0.21)
-        buildcache: true  # Configure oci://ghcr.io/spack/github-actions-buildcache
-        color: true       # Force color output (SPACK_COLOR=always)
-        path: spack       # Where to clone Spack
+        spack_ref: releases/v1.3          # Spack version (setup-spack@v4 needs 1.3 or later)
+        packages_ref: releases/v2026.12   # Spack packages version
+        buildcache: true                  # Configure oci://ghcr.io/spack/github-actions-buildcache
+        color: true                       # Force color output (SPACK_COLOR=always)
+        spack_path: spack                 # Where to clone Spack
 
     - name: Install exaStamp With Spack
       run: |

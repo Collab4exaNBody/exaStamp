@@ -3,6 +3,7 @@
 ######################################################################################################
 
 numerical_scheme_parrinellorahman:
+  - force_thermo_state                    # pressure (virial) needed at every step
   - simulation_thermodynamic_state
   - first_push_parrinellorahman: { dt_scale: 1.0 }
   - update_xform_parrinellorahman
@@ -14,4 +15,11 @@ numerical_scheme_parrinellorahman:
   - convergence_push_parrinellorahman: { dt_scale: 1.0 }
 
 numerical_scheme: numerical_scheme_parrinellorahman
+
+# thermostat variable stored in restart files (init_parrinellorahman runs before the restart file is read)
++init_epilog:
+  - restore_parrinellorahman_restart_state
+
++save_restart_extra_state:
+  - save_parrinellorahman_restart_state
 

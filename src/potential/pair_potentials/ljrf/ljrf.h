@@ -19,11 +19,12 @@ under the License.
 
 #include <cmath>
 #include <yaml-cpp/yaml.h>
+#include <exaStamp/yaml_check_keys.h>
 #include <onika/physics/units.h>
 
 #include <exaStamp/potential_factory/pair_potential.h>
 #include <exaStamp/potential/pair_potentials/lennard_jones/lennard_jones.h>
-#include <exaStamp/potential/reaction_field/reaction_field.h>
+#include <exaStamp/potential/pair_potentials/coul_rf/coul_rf.h>
 
 #include <onika/cuda/cuda.h>
 
@@ -82,6 +83,7 @@ namespace YAML
     static bool decode(const Node& node, LJRFParms& v)
     {
       if( !node.IsMap() ) { return false; }
+      exaStamp::check_yaml_keys( node , { "lj_rcut", "lj", "shiftlj", "rf" } , "ljrf parameters" );
       
       if( node["lj_rcut"] ) v.lj_rcut = node["lj_rcut"].as<Quantity>().convert();
       else v.lj_rcut = 0.0;
