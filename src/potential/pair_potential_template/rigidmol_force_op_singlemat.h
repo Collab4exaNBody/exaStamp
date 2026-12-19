@@ -63,6 +63,7 @@ namespace exaStamp
     Vec3d mol_atom_ra[MAX_RIGID_MOLECULE_ATOMS];
     Vec3d force;
     Vec3d couple;
+    Mat3d virial; // molecular virial, sum over neighbor molecules B of -0.5 F_AB (x) R_AB
     double ep;
     uint16_t type_a;
     uint16_t n_atoms_a;
@@ -128,6 +129,7 @@ namespace exaStamp
           cpbuf.ext.couple = Vec3d{ 0. , 0. , 0. };
         }
         cpbuf.ext.force = Vec3d{ 0. , 0. , 0. };
+        cpbuf.ext.virial = Mat3d{};
         cpbuf.ext.ep = 0.0;
       }
 
@@ -139,6 +141,14 @@ namespace exaStamp
         CellParticlesT cells,size_t cell_b,size_t p_b,
         double weight
         ) const
+      {
+        const Vec3d force_before = cpbuf.ext.force; // force of molecule B on A = force increment of this call
+        pair_sites( cpbuf, mol_b_r, cells, cell_b, p_b, weight );
+        cpbuf.ext.virial += tensor( cpbuf.ext.force - force_before , mol_b_r ) * -0.5;
+      }
+
+      template<class CPBufferT, class CellParticlesT>
+      ONIKA_HOST_DEVICE_FUNC inline void pair_sites( CPBufferT& cpbuf, const Vec3d& mol_b_r, CellParticlesT cells, size_t cell_b, size_t p_b, double weight ) const
       {
         const auto & p = *(this->p);
 
@@ -271,6 +281,8 @@ namespace exaStamp
         cells[cell_a][field::fz][p_a]     += cpbuf.ext.force.z;
         cells[cell_a][field::ep][p_a]     += cpbuf.ext.ep;
         cells[cell_a][field::couple][p_a] += cpbuf.ext.couple;
+        using CellT = std::remove_cv_t< std::remove_reference_t<decltype(cells[cell_a])> >;
+        if constexpr ( CellT::template HasField<field::_virial>::value ) { cells[cell_a][field::virial][p_a] += cpbuf.ext.virial; }
       }
 
     };

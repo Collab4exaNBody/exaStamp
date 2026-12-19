@@ -99,10 +99,10 @@ end program dummy
       double complex :: cplx_l0i, cplx_i, z_plus,z_minus,x_plus,x_minus, tjm1, tjm2
       double complex,dimension(3) :: dz_plus,dz_minus,dx_plus,dx_minus
       real*8 :: const
-      one_pi = 3.14159265359
+      one_pi = 3.14159265359d0
 !      const=2.d-2
       cplx_i=cmplx(0.d0,1.d0, kind=kind(1.d0))
-      r0 = r_cut/(one_pi-0.02)
+      r0 = r_cut/(one_pi-0.02d0)
       th0=rr/r0
       l0= rr/dsin(th0)
       l0i= dsin(th0)/rr

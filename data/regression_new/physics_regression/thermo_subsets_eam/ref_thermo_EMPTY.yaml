@@ -1,0 +1,7 @@
+particle_count: 0
+potential_energy: 0
+kinetic_energy: 0
+rotational_energy: 0
+total_energy: 0
+volume: 373248
+virial: [ 0, 0, 0, 0, 0, 0, 0, 0, 0 ]

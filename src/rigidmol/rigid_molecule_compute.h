@@ -25,6 +25,7 @@ under the License.
 #include <exaStamp/potential_factory/pair_potential.h>
 
 #include <onika/math/quaternion_operators.h>
+#include <onika/math/quaternion_to_matrix.h>
 
 namespace exaStamp
 {
@@ -77,6 +78,35 @@ namespace exaStamp
         fy += molecule_atom_values[i][field::fy];
         fz += molecule_atom_values[i][field::fz];
         couple += cross (pos_lab , force_lab);
+      }
+    }
+
+    // same, and the molecular virial: sum over sites of the site virial (pair potentials: sum of f (x) r over the
+    // site's pairs, halved), minus f_site (x) d_site, d_site the site position relative to the molecule's center
+    // of mass. Its sum over the molecules is sum_I F_I (x) R_I, the virial of the molecular pressure.
+    inline void operator () (
+      double& ep,
+      double& fx,
+      double& fy,
+      double& fz,
+      Mat3d& virial,
+      const Quaternion& orient,
+      Vec3d& couple,
+      unsigned int nb_atoms,
+      const RigidMoleculeAtom* __restrict__ atoms ,
+      const FieldTupleVirialType* __restrict__ molecule_atom_values )
+    {
+      const Mat3d mat_bf_lab = quaternion_to_matrix( orient );
+      for(unsigned int i=0;i<nb_atoms;i++)
+      {
+        const Vec3d pos_lab = mat_bf_lab*atoms[i].m_pos;
+        const Vec3d force_lab = { molecule_atom_values[i][field::fx] , molecule_atom_values[i][field::fy] , molecule_atom_values[i][field::fz] };
+        ep += molecule_atom_values[i][field::ep];
+        fx += force_lab.x;
+        fy += force_lab.y;
+        fz += force_lab.z;
+        couple += cross( pos_lab , force_lab );
+        virial += molecule_atom_values[i][field::virial] - tensor( force_lab , pos_lab );
       }
     }
   };

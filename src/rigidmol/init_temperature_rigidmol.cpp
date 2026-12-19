@@ -163,20 +163,11 @@ namespace exaStamp
       }
 
       // somme sur tous les processeurs
-      MPI_Allreduce(MPI_IN_PLACE,&sum_mass,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vx,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vy,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vz,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wx,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wy,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wz,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_mix,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_miy,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_miz,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&N,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&nddl_x,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&nddl_y,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&nddl_z,1,MPI_DOUBLE,MPI_SUM,*mpi);
+      {
+        double tmp[14] = { sum_mass, sum_vx, sum_vy, sum_vz, sum_wx, sum_wy, sum_wz, sum_mix, sum_miy, sum_miz, N, nddl_x, nddl_y, nddl_z };
+        MPI_Allreduce(MPI_IN_PLACE,tmp,14,MPI_DOUBLE,MPI_SUM,*mpi);
+        sum_mass = tmp[0]; sum_vx = tmp[1]; sum_vy = tmp[2]; sum_vz = tmp[3]; sum_wx = tmp[4]; sum_wy = tmp[5]; sum_wz = tmp[6]; sum_mix = tmp[7]; sum_miy = tmp[8]; sum_miz = tmp[9]; N = tmp[10]; nddl_x = tmp[11]; nddl_y = tmp[12]; nddl_z = tmp[13];
+      }
 
       // partie 2
 #     pragma omp parallel
@@ -222,12 +213,11 @@ namespace exaStamp
         GRID_OMP_FOR_END
       }
 
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vxc,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vyc,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_vzc,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wxc,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wyc,1,MPI_DOUBLE,MPI_SUM,*mpi);
-      MPI_Allreduce(MPI_IN_PLACE,&sum_wzc,1,MPI_DOUBLE,MPI_SUM,*mpi);
+      {
+        double tmp[6] = { sum_vxc, sum_vyc, sum_vzc, sum_wxc, sum_wyc, sum_wzc };
+        MPI_Allreduce(MPI_IN_PLACE,tmp,6,MPI_DOUBLE,MPI_SUM,*mpi);
+        sum_vxc = tmp[0]; sum_vyc = tmp[1]; sum_vzc = tmp[2]; sum_wxc = tmp[3]; sum_wyc = tmp[4]; sum_wzc = tmp[5];
+      }
 
 
       {
@@ -311,12 +301,11 @@ namespace exaStamp
         GRID_OMP_FOR_END
 
         /* Modifications LS */
-        MPI_Allreduce(MPI_IN_PLACE,&EcTcal.x,1,MPI_DOUBLE,MPI_SUM,*mpi);
-        MPI_Allreduce(MPI_IN_PLACE,&EcTcal.y,1,MPI_DOUBLE,MPI_SUM,*mpi);
-        MPI_Allreduce(MPI_IN_PLACE,&EcTcal.z,1,MPI_DOUBLE,MPI_SUM,*mpi);
-        MPI_Allreduce(MPI_IN_PLACE,&EcRcal.x,1,MPI_DOUBLE,MPI_SUM,*mpi);
-        MPI_Allreduce(MPI_IN_PLACE,&EcRcal.y,1,MPI_DOUBLE,MPI_SUM,*mpi);
-        MPI_Allreduce(MPI_IN_PLACE,&EcRcal.z,1,MPI_DOUBLE,MPI_SUM,*mpi);
+        {
+          double tmp[6] = { EcTcal.x, EcTcal.y, EcTcal.z, EcRcal.x, EcRcal.y, EcRcal.z };
+          MPI_Allreduce(MPI_IN_PLACE,tmp,6,MPI_DOUBLE,MPI_SUM,*mpi);
+          EcTcal.x = tmp[0]; EcTcal.y = tmp[1]; EcTcal.z = tmp[2]; EcRcal.x = tmp[3]; EcRcal.y = tmp[4]; EcRcal.z = tmp[5];
+        }
 
         TTcal = 2. * EcTcal /(N * k);
         if(nddl_x>0)

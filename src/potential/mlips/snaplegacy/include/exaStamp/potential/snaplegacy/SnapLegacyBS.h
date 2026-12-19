@@ -42,7 +42,8 @@ class SnapLegacyBS
   template<typename T> using complex = std::complex<T>;
 
   public:
-    SnapLegacyBS(double const jmax /*, double const rcut*/ /*, int myspecy*/, double const *coefs, double const *factor);
+    // rfac0, rmin0: SNAP parameters of the potential file (LAMMPS mode only), defaults are the LAMMPS ones
+    SnapLegacyBS(double const jmax /*, double const rcut*/ /*, int myspecy*/, double const *coefs, double const *factor, double const rfac0 = 0.99363, double const rmin0 = 0.);
 
     int compute_bs(int specy, double rcut, const SnapLegacyCG &cg);		// compute bispectrum components and its derivatives
 
@@ -72,6 +73,8 @@ class SnapLegacyBS
     int m_N_neigh;			// Number of atoms in neighbourhood closer than rcut
     int m_nidx;				// Number of bispectrum components
     double m_jmax;
+    double m_rfac0;			// SNAP parameter rfac0
+    double m_rmin0;			// SNAP parameter rmin0
 //    double m_rcut;
     //const int m_myspecy;			// input: atom specy
     const double* m_coefs;		// input: machine learning coefficients (number: nb of bispectrum components * nb species)

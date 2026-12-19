@@ -23,7 +23,15 @@ copy_inputs()
     rsync -rL --update "$input_dir"/ "$run_dir"/ || return 1
   fi
   # atomic symlink (no flock on macOS); -n: don't follow an existing link
-  [ -e "$run_dir/data" ] || ln -sn "$potentials_dir" "$run_dir/data" 2> /dev/null || [ -L "$run_dir/data" ]
+  [ -e "$run_dir/data" ] || ln -sn "$potentials_dir" "$run_dir/data" 2> /dev/null || [ -L "$run_dir/data" ] || return 1
+  # yaml files shared by the cases of a folder (e.g. physics_regression/common.yaml): includes are looked up from the
+  # run directory first, so a case including a sibling case (../other/run.msp, which includes ../common.yaml) would
+  # otherwise pick the sibling's run directory copy and miss ../common.yaml
+  for f in "$input_dir"/../*.yaml ; do
+    [ -f "$f" ] || continue
+    target="$run_dir/../$(basename "$f")"
+    [ -e "$target" ] || ln -sn "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")" "$target" 2> /dev/null || [ -L "$target" ] || return 1
+  done
 }
 if command -v flock > /dev/null ; then
   # tests of the same folder may start together (ctest -j)

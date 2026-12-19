@@ -78,7 +78,8 @@ int main (int argc , char ** argv) {
   for (int i=0; i<n_species; i++) {coefs[i]=1.;}
   for (int i=0; i<N_atom; i++) {species[i]=0;}
 //  SnapLegacyBS bs(jmax,rcut,myspecy);
-  SnapLegacyBS bs(jmax /*,rcut*/ /*,myspecy*/ , &coefs[0],&factor[0]);
+  // bs_lammps.ref was computed with rfac0=1.0, rmin0=0
+  SnapLegacyBS bs(jmax /*,rcut*/ /*,myspecy*/ , &coefs[0],&factor[0], 1.0, 0.0);
   cout << "Refresh neighbours"<< endl;
   rc=bs.set_neighbours(&rx_rel[0],&ry_rel[0],&rz_rel[0],&species[0],rcut,N_atom);
   
