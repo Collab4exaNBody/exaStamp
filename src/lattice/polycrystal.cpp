@@ -170,11 +170,12 @@ namespace exaStamp
     ADD_SLOT( GridT                 , grid                , INPUT_OUTPUT );
     ADD_SLOT( ParticleSpecies       , species             , INPUT , REQUIRED , DocString{"Declared species"} );
     ADD_SLOT( AtomCrystalInput      , crystal             , INPUT , REQUIRED , DocString{"Crystal of the grains, as oriented_lattice : { structure: FCC, a: 3.615 ang, types: [Cu] }, { cell, positions, types, space_group } or { cif }"} );
-    ADD_SLOT( Vec3d                 , size                , INPUT , REQUIRED , DocString{"Box lengths (ang), orthorhombic box from the origin"} );
+    ADD_SLOT( Vec3d                 , size                , INPUT , OPTIONAL , DocString{"Box lengths (ang), orthorhombic box from the origin. Required, unless append"} );
+    ADD_SLOT( bool                  , append              , INPUT , false , DocString{"Keep the domain (orthorhombic or triclinic) and the existing particles : the grains tile the domain (inside region), new atoms get the next ids"} );
     ADD_SLOT( PolycrystalTessellationInput , tessellation , INPUT , REQUIRED , DocString{"Grains : { type: voronoi | laguerre | regular | explicit, grains: N or grain_size: d, columnar: false, min_seed_distance, radius_sigma (laguerre), arrangement and grid and jitter (regular), seeds and weights or radii (explicit) }"} );
     ADD_SLOT( PolycrystalOrientationsInput , orientations , INPUT , OPTIONAL , DocString{"Orientations of the grains : random (default), { type: fiber, axis: [u,v,w] or plane: [h,k,l], direction: [0,0,1], spread }, { type: near, euler: [phi1,Phi,phi2] or plane and x_direction, spread }, { type: list, grains: [ {euler} or {plane, x_direction} , ... ], spread }. Angles in degree, Bunge convention"} );
     ADD_SLOT( long                  , seed                , INPUT , 0 , DocString{"Seed of the random numbers (seeds, radii, orientations)"} );
-    ADD_SLOT( double                , min_distance        , INPUT , 0.0 , DocString{"Grain boundaries : of two atoms of different grains closer than this distance (ang), the one of the higher grain index is not created"} );
+    ADD_SLOT( double                , min_distance        , INPUT , 0.0 , DocString{"Grain boundaries : of two atoms of different grains closer than this distance (ang), the one of the higher grain index is not created. append : an atom closer than this to an existing atom is not created"} );
     ADD_SLOT( bool                  , merge               , INPUT , false , DocString{"With min_distance : the atom that is kept moves to the middle of the pair (or to the mean of the atoms removed for it)"} );
     ADD_SLOT( std::string           , grain_file          , INPUT , std::string("") , DocString{"CSV file with one line per grain : seed, weight, Bunge angles, orientation matrix, atoms, first and last id, equivalent diameter"} );
     ADD_SLOT( ParticleRegions       , particle_regions    , INPUT , OPTIONAL );
@@ -183,7 +184,7 @@ namespace exaStamp
     struct Seed { Vec3d p; double w = 0.0; };
     struct Grain { Vec3d s; double w = 0.0; Mat3d O, M, Minv; };
     struct Cand { Vec3d p; double w; uint32_t grain; uint32_t image; };
-    struct Pt { Vec3d x; uint32_t grain; uint32_t image; uint32_t type; bool own; };
+    struct Pt { Vec3d x; Vec3d f; uint32_t grain; uint32_t image; uint32_t type; bool own; };
 
   public:
 
@@ -194,6 +195,11 @@ Polycrystal generator. The box (size, orthorhombic, periodic as the domain says)
 of seeds, and each grain is filled with the crystal (as oriented_lattice : built-in structure, cell and positions, CIF)
 in its own orientation, with its lattice anchored at its seed. Grains that cross a periodic face are whole crystals.
 
+append: true keeps the domain, orthorhombic or triclinic, declared by the domain operator or built by a previous builder,
+and the particles already there : the tessellation covers the whole domain (with its periodicity), only the atoms inside
+region are created, min_distance also removes the new atoms too close to an existing atom, and the new ids follow the
+existing ones. grains and grain_size refer to the whole domain : grain_size keeps the size of the grains in a region.
+
 Tessellations (tessellation: { type }) :
   voronoi  : random seeds (grains: N or grain_size: d, the equivalent sphere diameter), optional min_seed_distance.
   laguerre : power diagram, random seeds with weights w = r^2, r lognormal (radius_sigma, default 0.3) : a spread
@@ -201,8 +207,9 @@ Tessellations (tessellation: { type }) :
   regular  : seeds on an arrangement of grid: [nx,ny,nz] cells : sc (cubes), bcc (truncated octahedra), fcc (rhombic
              dodecahedra), hex (columnar hexagons, grid [nx,ny] of centred rectangular cells), with jitter (fraction of
              the spacing).
-  explicit : seeds: [[x,y,z], ...] (ang), with optional weights (ang^2) or radii (ang) : a Laguerre diagram.
-  columnar: true : distances in the xy plane only (columnar grains along z). Make the box height a multiple of the
+  explicit : seeds: [[x,y,z], ...] (ang, physical positions), with optional weights (ang^2) or radii (ang) : a Laguerre diagram.
+  columnar: true : distances in the xy plane only (columnar grains along z; a triclinic domain needs its third vector
+             along z). Make the box height a multiple of the
              lattice period along z of the grains (fiber texture along z) : the grains are not periodic along z
              otherwise (a warning tells how many).
 
@@ -225,20 +232,53 @@ grain_file lists the grains with their id ranges.
       lout << "========= polycrystal ===========" << std::endl;
 
       const AtomCrystal X = atom_crystal_from_yaml( crystal->m_node );
-      const Vec3d L = *size;
-      if( L.x <= 0.0 || L.y <= 0.0 || L.z <= 0.0 ) fatal_error() << "polycrystal: size must be positive" << std::endl;
-      const bool per[3] = { domain->periodic_boundary_x(), domain->periodic_boundary_y(), domain->periodic_boundary_z() };
       const double dmin = *min_distance;
       if( dmin < 0.0 ) fatal_error() << "polycrystal: min_distance must be positive" << std::endl;
       if( *merge && dmin <= 0.0 ) fatal_error() << "polycrystal: merge needs min_distance" << std::endl;
       PolyRandom rng( uint64_t( *seed ) * 0x9E3779B97F4A7C15ull + 12345 );
+      const bool per[3] = { domain->periodic_boundary_x(), domain->periodic_boundary_y(), domain->periodic_boundary_z() };
+
+      // ---------------- box : physical x = O + Bm f, f the fractions of the box (columns of Bm : the box vectors)
+      Mat3d Bm, Bi;
+      Vec3d O = { 0.0, 0.0, 0.0 };
+      LatticeBox box;
+      if( *append )
+      {
+        if( size.has_value() ) lout << "polycrystal: WARNING, with append, size is ignored (the grains fill the domain)" << std::endl;
+        if( domain->grid_dimension().i <= 0 ) fatal_error() << "polycrystal: append needs a domain (domain operator or a previous builder)" << std::endl;
+        if( grid->number_of_cells() == 0 ) atom_crystal_init_grid( *mpi, *domain, *grid );
+        box.init( *domain );
+        Bm = box.m_B; Bi = box.m_inv_B; O = box.m_origin;
+      }
+      else
+      {
+        if( ! size.has_value() ) fatal_error() << "polycrystal: size is required (or append: true, to fill the declared domain)" << std::endl;
+        const Vec3d L = *size;
+        if( L.x <= 0.0 || L.y <= 0.0 || L.z <= 0.0 ) fatal_error() << "polycrystal: size must be positive" << std::endl;
+        const double cell_size = domain->cell_size() > 0.0 ? domain->cell_size() : 8.0;
+        domain->set_cell_size( cell_size );
+        const IJK dims = { static_cast<ssize_t>(std::ceil(L.x/cell_size)) , static_cast<ssize_t>(std::ceil(L.y/cell_size)) , static_cast<ssize_t>(std::ceil(L.z/cell_size)) };
+        domain->set_grid_dimension( dims );
+        const Vec3d dom_size = dims * cell_size;
+        domain->set_bounds( { {0.0,0.0,0.0} , dom_size } );
+        domain->set_xform( Mat3d{ L.x/dom_size.x,0.,0., 0.,L.y/dom_size.y,0., 0.,0.,L.z/dom_size.z } );
+        domain->set_expandable( false );
+        atom_crystal_init_grid( *mpi, *domain, *grid );
+        box.init( *domain );
+        Bm = Mat3d{ L.x,0.,0., 0.,L.y,0., 0.,0.,L.z };
+        Bi = Mat3d{ 1.0/L.x,0.,0., 0.,1.0/L.y,0., 0.,0.,1.0/L.z };
+      }
+      const Vec3d A[3] = { column1(Bm), column2(Bm), column3(Bm) };
+      const double Vb = std::fabs( onika::math::determinant( Bm ) );
+      const double hgt[3] = { Vb / norm(cross(A[1],A[2])), Vb / norm(cross(A[2],A[0])), Vb / norm(cross(A[0],A[1])) };   // plane spacings of the box
 
       // ---------------- seeds
       const YAML::Node& T = tessellation->m_node;
       poly_check_keys( T, { "type","grains","grain_size","columnar","min_seed_distance","radius_sigma","arrangement","grid","jitter","seeds","weights","radii" }, "tessellation" );
       const std::string ttype = T["type"] ? T["type"].as<std::string>() : std::string("voronoi");
       const bool columnar = T["columnar"] ? T["columnar"].as<bool>() : false;
-      const double vol = columnar ? L.x*L.y : L.x*L.y*L.z;
+      if( columnar && ( std::fabs(A[2].x) > 1.e-9*norm(A[2]) || std::fabs(A[2].y) > 1.e-9*norm(A[2]) ) ) fatal_error() << "polycrystal: columnar needs the third vector of the domain along z (now "<<A[2]<<")" << std::endl;
+      const double vol = columnar ? std::fabs( A[0].x*A[1].y - A[0].y*A[1].x ) : std::fabs( onika::math::determinant( Bm ) );
       std::vector<Seed> seeds;
       std::string tess_report;
       auto n_from = [&]() -> long
@@ -254,16 +294,31 @@ grain_file lists the grains with their id ranges.
         fatal_error() << "polycrystal: tessellation "<<ttype<<" needs grains or grain_size" << std::endl;
         return 0;
       };
-      // squared distance with the metric of the tessellation (xy only when columnar), minimum image
+      // squared distance with the metric of the tessellation (xy only when columnar), minimum image (the nearest
+      // fractional translation and its neighbours : exact for any cell shape)
       auto dist2_min_image = [&](const Vec3d& a, const Vec3d& b) -> double
       {
-        double d[3] = { a.x-b.x, a.y-b.y, a.z-b.z };
-        const double l[3] = { L.x, L.y, L.z };
-        for(int k=0;k<3;k++) if( per[k] ) d[k] -= l[k] * std::round( d[k] / l[k] );
-        if( columnar ) d[2] = 0.0;
-        return d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+        const Vec3d d = a - b;
+        const Vec3d df = Bi * d;
+        const double dfk[3] = { df.x, df.y, df.z };
+        long n0[3] = { 0, 0, 0 }, r[3] = { 0, 0, 0 };
+        for(int k=0;k<3;k++) if( per[k] && ! ( columnar && k==2 ) ) { n0[k] = std::lround( dfk[k] ); r[k] = 1; }
+        double best = std::numeric_limits<double>::max();
+        for(long i=n0[0]-r[0];i<=n0[0]+r[0];i++) for(long j=n0[1]-r[1];j<=n0[1]+r[1];j++) for(long k=n0[2]-r[2];k<=n0[2]+r[2];k++)
+        {
+          Vec3d e = d - Bm * Vec3d{ double(i), double(j), double(k) };
+          if( columnar ) e.z = 0.0;
+          best = std::min( best, dot( e, e ) );
+        }
+        return best;
       };
-      auto random_point = [&]() -> Vec3d { return Vec3d{ rng.uniform()*L.x, rng.uniform()*L.y, columnar ? 0.0 : rng.uniform()*L.z }; };
+      auto random_point = [&]() -> Vec3d
+      {
+        const double u = rng.uniform(), v = rng.uniform(), w = columnar ? 0.0 : rng.uniform();
+        Vec3d p = O + Bm * Vec3d{ u, v, w };
+        if( columnar ) p.z = 0.0;
+        return p;
+      };
 
       if( ttype == "voronoi" || ttype == "laguerre" )
       {
@@ -310,17 +365,24 @@ grain_file lists the grains with their id ranges.
         else fatal_error() << "polycrystal: unknown arrangement '"<<arr<<"' (sc, bcc, fcc, hex)" << std::endl;
         if( arr == "hex" && ! columnar ) fatal_error() << "polycrystal: arrangement hex needs columnar: true" << std::endl;
         const double jitter = T["jitter"] ? T["jitter"].as<double>() : 0.0;
-        const Vec3d sp = { L.x/g[0], L.y/g[1], L.z/g[2] };
+        const Vec3d sp[3] = { A[0] / double(g[0]), A[1] / double(g[1]), A[2] / double(g[2]) };   // spacings (vectors)
         for(long i=0;i<g[0];i++) for(long j=0;j<g[1];j++) for(long k=0;k<g[2];k++) for(const auto& b : basis)
         {
-          Vec3d p = { (i+b.x+0.25)*sp.x, (j+b.y+0.25)*sp.y, columnar ? 0.0 : (k+b.z+0.25)*sp.z };
-          if( jitter > 0.0 ) { p.x += jitter*sp.x*(rng.uniform()-0.5); p.y += jitter*sp.y*(rng.uniform()-0.5); if( ! columnar ) p.z += jitter*sp.z*(rng.uniform()-0.5); }
+          Vec3d p = O + sp[0] * (i+b.x+0.25) + sp[1] * (j+b.y+0.25);
+          if( ! columnar ) p = p + sp[2] * (k+b.z+0.25);
+          if( jitter > 0.0 )
+          {
+            const double ju = rng.uniform()-0.5, jv = rng.uniform()-0.5;
+            p = p + sp[0] * (jitter*ju) + sp[1] * (jitter*jv);
+            if( ! columnar ) p = p + sp[2] * (jitter*(rng.uniform()-0.5));
+          }
+          if( columnar ) p.z = 0.0;
           seeds.push_back( Seed{ p, 0.0 } );
         }
         std::ostringstream o;
         o << "regular "<<arr<<", grid "<<g[0]<<" x "<<g[1]; if( arr != "hex" ) o << " x "<<g[2];
         o << " ("<<seeds.size()<<" seeds)"; if( jitter > 0.0 ) o << ", jitter "<<jitter;
-        if( arr == "hex" ) o << ", regular hexagons for L.y / ny = sqrt(3) L.x / nx (now "<<sp.y/sp.x<<", ideal "<<std::sqrt(3.0)<<")";
+        if( arr == "hex" ) o << ", regular hexagons for |b| / ny = sqrt(3) |a| / nx (now "<<( norm(sp[1]) / norm(sp[0]) )<<", ideal "<<std::sqrt(3.0)<<")";
         tess_report = o.str();
       }
       else if( ttype == "explicit" )
@@ -431,23 +493,32 @@ grain_file lists the grains with their id ranges.
       {
         for(const auto& gr : grains)
         {
-          const Vec3d n = gr.Minv * Vec3d{0,0,L.z};
+          const Vec3d n = gr.Minv * A[2];
           if( std::fabs(n.x-std::round(n.x)) > 1.e-4 || std::fabs(n.y-std::round(n.y)) > 1.e-4 || std::fabs(n.z-std::round(n.z)) > 1.e-4 ) ++ non_periodic_z;
         }
       }
 
-      // ---------------- domain and grid
-      const double cell_size = domain->cell_size() > 0.0 ? domain->cell_size() : 8.0;
-      domain->set_cell_size( cell_size );
-      const IJK dims = { static_cast<ssize_t>(std::ceil(L.x/cell_size)) , static_cast<ssize_t>(std::ceil(L.y/cell_size)) , static_cast<ssize_t>(std::ceil(L.z/cell_size)) };
-      domain->set_grid_dimension( dims );
-      const Vec3d dom_size = dims * cell_size;
-      domain->set_bounds( { {0.0,0.0,0.0} , dom_size } );
-      domain->set_xform( Mat3d{ L.x/dom_size.x,0.,0., 0.,L.y/dom_size.y,0., 0.,0.,L.z/dom_size.z } );
-      domain->set_expandable( false );
-      atom_crystal_init_grid( *mpi, *domain, *grid );
-      LatticeBox box; box.init( *domain );
-      Vec3d fmin, fmax; atom_crystal_local_frac( *grid, box, fmin, fmax );
+      // ---------------- existing atoms (append)
+      const bool whole = lattice_whole_grid( *mpi, *domain, *grid );
+      std::vector<Vec3d> existing;
+      int64_t max_id = -1, max_idmol = -1;
+      if( *append )
+      {
+        if( dmin > 0.0 ) lattice_existing_atoms( *mpi, *domain, *grid, box, existing, max_id, max_idmol );
+        else
+        {
+          const auto* cells = grid->cells();
+          for(size_t c=0;c<grid->number_of_cells();c++)
+          {
+            if( ! whole && grid->is_ghost_cell(c) ) continue;
+            const uint64_t* id = cells[c][field::id];
+            for(size_t p=0;p<cells[c].size();p++) max_id = std::max( max_id , int64_t(id[p]) );
+          }
+          MPI_Allreduce( MPI_IN_PLACE, &max_id, 1, MPI_INT64_T, MPI_MAX, *mpi );
+        }
+      }
+      LatticeOverlap overlap;
+      if( dmin > 0.0 && ! existing.empty() ) { overlap.init( box, dmin ); for(const auto& f : existing) overlap.insert( f ); }
 
       // ---------------- seed images
       std::vector<Cand> images;
@@ -458,23 +529,49 @@ grain_file lists the grains with their id ranges.
           uint32_t im = 0;
           for(int i=-r[0];i<=r[0];i++) for(int j=-r[1];j<=r[1];j++) for(int k=-r[2];k<=r[2];k++)
           {
-            images.push_back( Cand{ seeds[g].p + Vec3d{ i*L.x, j*L.y, k*L.z }, seeds[g].w, uint32_t(g), im++ } );
+            images.push_back( Cand{ seeds[g].p + Bm * Vec3d{ double(i), double(j), double(k) }, seeds[g].w, uint32_t(g), im++ } );
           }
         }
       }
 
-      // region of this process, with a halo for min_distance (atoms of the halo are periodic images, unwrapped)
-      // merge : an atom, the atoms removed for it (dmin) and their own neighbours (dmin) : the moved position is known in the halo
+      // ---------------- the atoms of this process : those of its cells (the same test as when the atom is added). A grid
+      // that is whole on every process (setup before the decomposition) is shared in slabs of cells along x.
+      const long Dx = domain->grid_dimension().i;
+      auto owns = [&](const Vec3d& f) -> bool
+      {
+        const IJK loc = grid->locate_cell( box.grid_of_frac( f ) );
+        if( ! grid->contains( loc ) ) return false;
+        if( grid->is_ghost_cell( grid->cell_index( loc ) ) ) return false;
+        if( whole && np > 1 && ( ( loc.i + grid->offset().i ) * np ) / Dx != rank ) return false;
+        return true;
+      };
+      Vec3d fmin = { 0.0, 0.0, 0.0 }, fmax = { 1.0, 1.0, 1.0 };
+      if( ! whole ) atom_crystal_local_frac( *grid, box, fmin, fmax );
+      else if( np > 1 ) { fmin.x = double( ( rank*Dx + np-1 ) / np ) / Dx; fmax.x = double( ( (rank+1)*Dx + np-1 ) / np ) / Dx; }
+
+      // region of this process in box fractions, with a halo for min_distance (atoms of the halo are periodic images,
+      // unwrapped). merge : an atom, the atoms removed for it (dmin) and their own neighbours (dmin) : the moved position
+      // is known in the halo
       const double halo = dmin > 0.0 ? ( *merge ? 3.0 : 1.0 ) * dmin : 0.0;
-      if( halo > 0.0 && ( halo > 0.5*L.x || halo > 0.5*L.y || halo > 0.5*L.z ) ) fatal_error() << "polycrystal: min_distance is too large for the box" << std::endl;
-      const double own_lo[3] = { fmin.x*L.x, fmin.y*L.y, fmin.z*L.z }, own_hi[3] = { fmax.x*L.x, fmax.y*L.y, fmax.z*L.z };
-      const double lv[3] = { L.x, L.y, L.z };
+      for(int k=0;k<3;k++) if( halo > 0.0 && halo > 0.5*hgt[k] ) fatal_error() << "polycrystal: min_distance is too large for the box" << std::endl;
+      const double own_lo[3] = { fmin.x, fmin.y, fmin.z }, own_hi[3] = { fmax.x, fmax.y, fmax.z };
       double ex_lo[3], ex_hi[3];
       for(int k=0;k<3;k++)
       {
-        ex_lo[k] = own_lo[k] - halo; ex_hi[k] = own_hi[k] + halo;
-        if( ! per[k] ) { ex_lo[k] = std::max( ex_lo[k], 0.0 ); ex_hi[k] = std::min( ex_hi[k], lv[k] ); }
+        ex_lo[k] = own_lo[k] - halo / hgt[k] - 1.e-9; ex_hi[k] = own_hi[k] + halo / hgt[k] + 1.e-9;
+        if( ! per[k] ) { ex_lo[k] = std::max( ex_lo[k], 0.0 ); ex_hi[k] = std::min( ex_hi[k], 1.0 ); }
       }
+      // physical bounding box of a box of fractions
+      auto aabb = [&](const double lo[3], const double hi[3], double plo[3], double phi[3])
+      {
+        for(int k=0;k<3;k++) { plo[k] = std::numeric_limits<double>::max(); phi[k] = std::numeric_limits<double>::lowest(); }
+        for(int q=0;q<8;q++)
+        {
+          const Vec3d x = O + Bm * Vec3d{ (q&1) ? hi[0] : lo[0], (q&2) ? hi[1] : lo[1], (q&4) ? hi[2] : lo[2] };
+          const double xx[3] = { x.x, x.y, x.z };
+          for(int k=0;k<3;k++) { plo[k] = std::min( plo[k], xx[k] ); phi[k] = std::max( phi[k], xx[k] ); }
+        }
+      };
 
       ParticleRegionCSGShallowCopy reg_copy;
       const ParticleRegionCSGShallowCopy* reg = nullptr;
@@ -492,7 +589,7 @@ grain_file lists the grains with their id ranges.
         const double dx = x.x-c.p.x, dy = x.y-c.p.y, dz = columnar ? 0.0 : x.z-c.p.z;
         return dx*dx + dy*dy + dz*dz - c.w;
       };
-      // candidates whose power cell can meet the box [lo,hi)
+      // candidates whose power cell can meet the physical box [lo,hi) (bounds : a box that contains the block is enough)
       auto prune = [&](const double lo[3], const double hi[3], const std::vector<Cand>& in, std::vector<Cand>& out)
       {
         out.clear();
@@ -515,50 +612,64 @@ grain_file lists the grains with their id ranges.
         const double tol = 1.e-9 * ( 1.0 + std::fabs(upper) );
         for(size_t c=0;c<in.size();c++) if( dmn[c] <= upper + tol ) out.push_back( in[c] );
       };
+      // fractions of a physical position, snapped to the faces of the box (half-open tests : an atom on a face is
+      // in exactly one of the cells or blocks around it)
+      auto frac_of = [&](const Vec3d& x) -> Vec3d
+      {
+        Vec3d f = Bi * ( x - O );
+        for(double* v : { &f.x, &f.y, &f.z } ) { const double r = std::round(*v); if( std::fabs(*v-r) < 1.e-9 ) *v = r; }
+        return f;
+      };
+      auto wrap = [&](Vec3d f) -> Vec3d
+      {
+        double* v[3] = { &f.x, &f.y, &f.z };
+        for(int k=0;k<3;k++) if( per[k] ) { *v[k] -= std::floor(*v[k]); if( *v[k] >= 1.0 ) *v[k] = 0.0; }
+        return f;
+      };
 
-      // ---------------- generation over blocks of the extended region
+      // ---------------- generation over blocks of the extended region (blocks of fractions, about 10 ang)
       std::vector<Pt> pts;
       std::vector<Cand> region_c, super_c, block_c;
-      prune( ex_lo, ex_hi, images, region_c );
+      { double plo[3], phi[3]; aabb( ex_lo, ex_hi, plo, phi ); prune( plo, phi, images, region_c ); }
       const double bs = 10.0;
       const int sb = 8;
       long nb[3];
-      for(int k=0;k<3;k++) nb[k] = std::max( 1L, long( std::ceil( ( ex_hi[k] - ex_lo[k] ) / bs ) ) );
+      for(int k=0;k<3;k++) nb[k] = std::max( 1L, long( std::ceil( ( ex_hi[k] - ex_lo[k] ) * hgt[k] / bs ) ) );
       auto edge = [&](int k, long i) -> double { return i >= nb[k] ? ex_hi[k] : ex_lo[k] + ( ex_hi[k] - ex_lo[k] ) * double(i) / double(nb[k]); };
-      auto snap = [&](double x, double l) -> double { const double f = x / l, r = std::round(f); return std::fabs(f-r) < 1.e-9 ? r*l : x; };
       const Vec3d* fr = X.m_pfrac.data();
       const size_t nbasis = X.m_pfrac.size();
+      unsigned long long n_overlap = 0;
 
       for(long SI=0; SI<nb[0]; SI+=sb) for(long SJ=0; SJ<nb[1]; SJ+=sb) for(long SK=0; SK<nb[2]; SK+=sb)
       {
         const double slo[3] = { edge(0,SI), edge(1,SJ), edge(2,SK) };
         const double shi[3] = { edge(0,std::min(SI+sb,nb[0])), edge(1,std::min(SJ+sb,nb[1])), edge(2,std::min(SK+sb,nb[2])) };
-        prune( slo, shi, region_c, super_c );
+        { double plo[3], phi[3]; aabb( slo, shi, plo, phi ); prune( plo, phi, region_c, super_c ); }
         for(long bi=SI; bi<std::min(SI+sb,nb[0]); bi++) for(long bj=SJ; bj<std::min(SJ+sb,nb[1]); bj++) for(long bk=SK; bk<std::min(SK+sb,nb[2]); bk++)
         {
           const double blo[3] = { edge(0,bi), edge(1,bj), edge(2,bk) };
           const double bhi[3] = { edge(0,bi+1), edge(1,bj+1), edge(2,bk+1) };
-          prune( blo, bhi, super_c, block_c );
+          { double plo[3], phi[3]; aabb( blo, bhi, plo, phi ); prune( plo, phi, super_c, block_c ); }
           for(const auto& c : block_c)
           {
             const Grain& gr = grains[ c.grain ];
-            // lattice translations that cover the block
+            // lattice translations that cover the block (its 8 corners : the range of an affine map over a parallelepiped)
             long lo[3] = { std::numeric_limits<long>::max(), std::numeric_limits<long>::max(), std::numeric_limits<long>::max() };
             long hi[3] = { std::numeric_limits<long>::min(), std::numeric_limits<long>::min(), std::numeric_limits<long>::min() };
             for(int q=0;q<8;q++)
             {
-              const Vec3d corner = { (q&1) ? bhi[0] : blo[0], (q&2) ? bhi[1] : blo[1], (q&4) ? bhi[2] : blo[2] };
+              const Vec3d corner = O + Bm * Vec3d{ (q&1) ? bhi[0] : blo[0], (q&2) ? bhi[1] : blo[1], (q&4) ? bhi[2] : blo[2] };
               const Vec3d n = gr.Minv * ( corner - c.p );
               const double nn[3] = { n.x, n.y, n.z };
               for(int k=0;k<3;k++) { lo[k] = std::min( lo[k], long(std::floor(nn[k]))-1 ); hi[k] = std::max( hi[k], long(std::ceil(nn[k]))+1 ); }
             }
             for(long i=lo[0];i<=hi[0];i++) for(long j=lo[1];j<=hi[1];j++) for(long k=lo[2];k<=hi[2];k++) for(size_t a=0;a<nbasis;a++)
             {
-              Vec3d x = c.p + gr.M * ( fr[a] + Vec3d{ double(i), double(j), double(k) } );
-              x = Vec3d{ snap(x.x,L.x), snap(x.y,L.y), snap(x.z,L.z) };
-              const double xx[3] = { x.x, x.y, x.z };
+              const Vec3d x = c.p + gr.M * ( fr[a] + Vec3d{ double(i), double(j), double(k) } );
+              const Vec3d f = frac_of( x );
+              const double ff[3] = { f.x, f.y, f.z };
               bool in = true;
-              for(int d=0;d<3;d++) if( xx[d] < blo[d] || xx[d] >= bhi[d] ) { in = false; break; }
+              for(int d=0;d<3;d++) if( ff[d] < blo[d] || ff[d] >= bhi[d] ) { in = false; break; }
               if( ! in ) continue;
               // owner : the candidate of smallest power distance (ties : the first, grains then images in order)
               const double pd = pdist( x, c );
@@ -570,15 +681,12 @@ grain_file lists the grains with their id ranges.
                 if( po < pd || ( po == pd && ( o.grain < c.grain || ( o.grain == c.grain && o.image < c.image ) ) ) ) { mine = false; break; }
               }
               if( ! mine ) continue;
-              bool own = true;
-              for(int d=0;d<3;d++) if( xx[d] < own_lo[d] || xx[d] >= own_hi[d] ) { own = false; break; }
-              // the region is tested on the wrapped position
-              Vec3d w = x;
-              if( per[0] ) w.x -= L.x * std::floor( w.x / L.x );
-              if( per[1] ) w.y -= L.y * std::floor( w.y / L.y );
-              if( per[2] ) w.z -= L.z * std::floor( w.z / L.z );
-              if( reg != nullptr && ! lattice_in_region( reg , w ) ) continue;
-              pts.push_back( Pt{ x, c.grain, c.image, tid[a], own } );
+              const bool own = owns( f );
+              // the region and the existing atoms are tested on the wrapped position
+              const Vec3d fw = wrap( f );
+              if( reg != nullptr && ! lattice_in_region( reg , O + Bm * fw ) ) continue;
+              if( ! existing.empty() && overlap.overlaps( fw ) ) { if( own ) ++ n_overlap; continue; }
+              pts.push_back( Pt{ x, f, c.grain, c.image, tid[a], own } );
             }
           }
         }
@@ -587,14 +695,16 @@ grain_file lists the grains with their id ranges.
       // ---------------- grain boundaries : too close pairs
       std::vector<char> removed( pts.size(), 0 );
       std::vector<Vec3d> moved( pts.size() );
+      for(size_t p=0;p<pts.size();p++) moved[p] = pts[p].f;
       unsigned long long n_removed = 0, n_merged = 0, n_self = 0;
       if( dmin > 0.0 && ! pts.empty() )
       {
-        long hd[3]; for(int k=0;k<3;k++) hd[k] = std::max( 1L, long( std::floor( ( ex_hi[k] - ex_lo[k] ) / dmin ) ) );
+        double plo[3], phi[3]; aabb( ex_lo, ex_hi, plo, phi );
+        long hd[3]; for(int k=0;k<3;k++) hd[k] = std::max( 1L, long( std::floor( ( phi[k] - plo[k] ) / dmin ) ) );
         auto cell_of = [&](const Vec3d& x, long c[3])
         {
           const double xx[3] = { x.x, x.y, x.z };
-          for(int k=0;k<3;k++) c[k] = std::min( hd[k]-1, std::max( 0L, long( ( xx[k] - ex_lo[k] ) / ( ex_hi[k] - ex_lo[k] ) * hd[k] ) ) );
+          for(int k=0;k<3;k++) c[k] = std::min( hd[k]-1, std::max( 0L, long( ( xx[k] - plo[k] ) / ( phi[k] - plo[k] ) * hd[k] ) ) );
         };
         std::vector<long> head( hd[0]*hd[1]*hd[2], -1 ), next( pts.size(), -1 );
         for(size_t p=0;p<pts.size();p++) { long c[3]; cell_of( pts[p].x, c ); const long ci = ( c[0]*hd[1] + c[1] )*hd[2] + c[2]; next[p] = head[ci]; head[ci] = p; }
@@ -623,7 +733,6 @@ grain_file lists the grains with their id ranges.
         }
         for(size_t p=0;p<pts.size();p++)
         {
-          moved[p] = pts[p].x;
           if( removed[p] ) { if( pts[p].own ) ++ n_removed; continue; }
           if( *merge )
           {
@@ -631,14 +740,10 @@ grain_file lists the grains with their id ranges.
             neighbours( p, [&](size_t q, double) { if( partner[q] == long(p) ) { s = s + pts[q].x; ++n; } } );
             if( n > 1 )
             {
-              moved[p] = s / double(n);
               // the process of the moved position holds the atom
-              const double xx[3] = { snap(moved[p].x,L.x), snap(moved[p].y,L.y), snap(moved[p].z,L.z) };
-              moved[p] = Vec3d{ xx[0], xx[1], xx[2] };
-              bool own = true;
-              for(int d=0;d<3;d++) if( xx[d] < own_lo[d] || xx[d] >= own_hi[d] ) { own = false; break; }
-              pts[p].own = own;
-              if( own ) ++ n_merged;
+              moved[p] = frac_of( s / double(n) );
+              pts[p].own = owns( moved[p] );
+              if( pts[p].own ) ++ n_merged;
             }
           }
         }
@@ -649,32 +754,49 @@ grain_file lists the grains with their id ranges.
       for(size_t p=0;p<pts.size();p++)
       {
         if( ! pts[p].own || removed[p] ) continue;
-        Vec3d f = box.frac_of_phys( dmin > 0.0 ? moved[p] : pts[p].x );
+        Vec3d f = moved[p];
         for(double* v : { &f.x, &f.y, &f.z } ) { *v -= std::floor(*v); if( *v >= 1.0 ) *v = 0.0; }
         if( atom_crystal_push( *grid, box, f, pts[p].type, MARK + pts[p].grain ) ) ++ n_own;
         else fatal_error() << "polycrystal: internal error, an atom at "<<pts[p].x<<" is outside the cells of its process" << std::endl;
       }
-      const auto counts = atom_crystal_assign_ids( *mpi, *grid, MARK, ng, 0 );
-      unsigned long long red[3] = { n_removed, n_merged, n_self };
-      MPI_Allreduce( MPI_IN_PLACE, red, 3, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
+      const uint64_t first_id = uint64_t( max_id + 1 );
+      const auto counts = atom_crystal_assign_ids( *mpi, *grid, MARK, ng, first_id );
+      unsigned long long red[4] = { n_removed, n_merged, n_self, n_overlap };
+      MPI_Allreduce( MPI_IN_PLACE, red, 4, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
       uint64_t total = 0; for(auto c : counts) total += c;
 
       // ---------------- report
       const double atom_vol = std::fabs( onika::math::determinant( X.m_Hp ) ) / double( nbasis );
-      auto eq_diam = [&](uint64_t n) -> double { const double v = n * atom_vol; return columnar ? std::sqrt( 4.0*v/(M_PI*L.z) ) : std::cbrt( 6.0*v/M_PI ); };
+      auto eq_diam = [&](uint64_t n) -> double { const double v = n * atom_vol; return columnar ? std::sqrt( 4.0*v/(M_PI*hgt[2]) ) : std::cbrt( 6.0*v/M_PI ); };
       size_t n_empty = 0; uint64_t cmin = std::numeric_limits<uint64_t>::max(), cmax = 0;
       double dsum = 0.0, d2sum = 0.0;
       for(auto c : counts) { if( c == 0 ) ++ n_empty; cmin = std::min( cmin, c ); cmax = std::max( cmax, c ); const double d = eq_diam(c); dsum += d; d2sum += d*d; }
       const double dmean = dsum / ng, dsd = std::sqrt( std::max( 0.0, d2sum/ng - dmean*dmean ) );
       lout << "Crystal          = "<<atom_crystal_report( X ) << std::endl;
-      lout << "Box              = "<<L.x<<" x "<<L.y<<" x "<<L.z<<" ang, periodic "<<per[0]<<","<<per[1]<<","<<per[2] << std::endl;
+      {
+        const double la = norm(A[0]), lb = norm(A[1]), lc = norm(A[2]);
+        const double al = std::acos( dot(A[1],A[2])/(lb*lc) )*180/M_PI, be = std::acos( dot(A[0],A[2])/(la*lc) )*180/M_PI, ga = std::acos( dot(A[0],A[1])/(la*lb) )*180/M_PI;
+        const bool ortho = std::fabs(al-90) < 1.e-9 && std::fabs(be-90) < 1.e-9 && std::fabs(ga-90) < 1.e-9;
+        std::ostringstream o; o << la<<" x "<<lb<<" x "<<lc<<" ang";
+        if( ! ortho ) o << ", angles "<<al<<" "<<be<<" "<<ga<<" degree (triclinic)";
+        lout << "Box              = "<<o.str()<<", periodic "<<per[0]<<","<<per[1]<<","<<per[2]<<( *append ? ", the declared domain" : "" ) << std::endl;
+      }
       lout << "Tessellation     = "<<tess_report << std::endl;
       lout << "Orientations     = "<<orient_report<<" (seed "<<*seed<<")" << std::endl;
       lout << "Grains           = "<<ng<<", atoms per grain "<<cmin<<" to "<<cmax<<", equivalent "<<( columnar ? "circle" : "sphere" )<<" diameter "<<dmean<<" +/- "<<dsd<<" ang" << std::endl;
-      if( n_empty > 0 ) lout << "polycrystal: WARNING, "<<n_empty<<" grain(s) have no atom (their power cell is empty or outside the region)" << std::endl;
+      if( n_empty > 0 )
+      {
+        if( reg != nullptr || *append ) lout << "polycrystal: "<<n_empty<<" grain(s) have no atom (outside the region, or their power cell is empty or covered by existing atoms)" << std::endl;
+        else lout << "polycrystal: WARNING, "<<n_empty<<" grain(s) have no atom (their power cell is empty)" << std::endl;
+      }
       if( dmin > 0.0 ) lout << "Boundaries       = "<<red[0]<<" atom(s) closer than "<<dmin<<" ang to an atom of a lower grain, not created"<<( *merge ? ", " + std::to_string(red[1]) + " atom(s) moved to the middle" : std::string("") ) << std::endl;
       if( red[2] > 0 ) lout << "polycrystal: "<<red[2]<<" of these atoms are where a grain meets its own periodic image (grains as large as half the box) : more grains or a larger box avoid these boundaries" << std::endl;
-      if( non_periodic_z > 0 ) lout << "polycrystal: WARNING, "<<non_periodic_z<<" of "<<ng<<" columnar grain(s) are not periodic along z (the box height "<<L.z<<" ang is not a lattice vector of their crystal) : a planar defect at z = 0" << std::endl;
+      if( non_periodic_z > 0 ) lout << "polycrystal: WARNING, "<<non_periodic_z<<" of "<<ng<<" columnar grain(s) are not periodic along z (the box height "<<hgt[2]<<" ang is not a lattice vector of their crystal) : a planar defect at z = 0" << std::endl;
+      if( *append )
+      {
+        lout << "Append           = "<<total<<" atoms after "<<first_id<<" existing atoms : ids from "<<first_id << std::endl;
+        if( dmin > 0.0 && first_id > 0 ) lout << "Overlaps         = "<<red[3]<<" atom(s) closer than "<<dmin<<" ang to an existing atom, not created" << std::endl;
+      }
       lout << "Atoms            = "<<total << std::endl;
       {
         const size_t show = std::min( ng, size_t(12) );
@@ -699,13 +821,13 @@ grain_file lists the grains with their id ranges.
         std::ofstream f( *grain_file );
         if( ! f ) fatal_error() << "polycrystal: cannot write "<<*grain_file << std::endl;
         f << "grain,x,y,z,weight,phi1,Phi,phi2,O11,O12,O13,O21,O22,O23,O31,O32,O33,atoms,first_id,last_id,diameter\n" << std::setprecision(10);
-        uint64_t first = 0;
+        uint64_t first = first_id;
         for(size_t g=0;g<ng;g++)
         {
           double p1, P, p2; poly_to_euler( grains[g].O, p1, P, p2 );
-          const Mat3d& O = grains[g].O;
+          const Mat3d& Og = grains[g].O;
           f << g <<","<< seeds[g].p.x <<","<< seeds[g].p.y <<","<< seeds[g].p.z <<","<< seeds[g].w <<","<< p1*180/M_PI <<","<< P*180/M_PI <<","<< p2*180/M_PI
-            <<","<< O.m11 <<","<< O.m12 <<","<< O.m13 <<","<< O.m21 <<","<< O.m22 <<","<< O.m23 <<","<< O.m31 <<","<< O.m32 <<","<< O.m33
+            <<","<< Og.m11 <<","<< Og.m12 <<","<< Og.m13 <<","<< Og.m21 <<","<< Og.m22 <<","<< Og.m23 <<","<< Og.m31 <<","<< Og.m32 <<","<< Og.m33
             <<","<< counts[g] <<","<< first <<","<< ( counts[g] > 0 ? int64_t(first + counts[g]) - 1 : int64_t(first) - 1 ) <<","<< eq_diam(counts[g]) << "\n";
           first += counts[g];
         }
