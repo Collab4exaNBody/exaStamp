@@ -10,27 +10,15 @@ flat value must equal the t0 position of the atom of that row (looked up by
 id). A row whose flat value is the t0 position of another atom (or garbage)
 is stale.
 """
-import re
 import sys
 
 import numpy as np
 
+from xyz_props import read_props
+
 
 def read(path):
-    with open(path) as f:
-        n = int(f.readline())
-        header = f.readline()
-        rows = [f.readline().split() for _ in range(n)]
-    props = re.search(r'Properties=(\S+)', header).group(1).split(':')
-    cols, k = {}, 0
-    for i in range(0, len(props), 3):
-        cols[props[i]] = (k, int(props[i + 2]))
-        k += int(props[i + 2])
-    data = {}
-    for name, (start, n) in cols.items():
-        if name == 'species':
-            continue
-        data[name] = np.array([[float(x) for x in r[start:start + n]] for r in rows])
+    data = read_props(path)
     data['id'] = data['id'][:, 0].astype(np.int64)
     data['flat'] = np.hstack([data[k] for k in ('flat_rx', 'flat_ry', 'flat_rz')])
     return data

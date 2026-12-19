@@ -46,9 +46,5 @@ export_bispectrum:
 
 simulation_epilog:
   - compute_descriptor_snap
-  - print_test:
-      rebind: { value: ncoeff }
-      body:
-        - print_int: { prefix: "ncoeff=", suffix: "\n" }
   - export_bispectrum
   - write_xyz: { filename: "bispectrum", fields: [ "id", "bs.*", "bv.*" ] }

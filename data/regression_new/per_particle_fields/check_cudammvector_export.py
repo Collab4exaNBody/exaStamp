@@ -10,21 +10,13 @@ import sys
 
 import numpy as np
 
+from xyz_props import read_props
+
 NCOEFF = 30
 
 
 def read(path):
-    with open(path) as f:
-        n = int(f.readline())
-        header = f.readline()
-        rows = [f.readline().split() for _ in range(n)]
-    props = re.search(r'Properties=(\S+)', header).group(1).split(':')
-    cols, k = {}, 0
-    for i in range(0, len(props), 3):
-        cols[props[i]] = (k, int(props[i + 2]))
-        k += int(props[i + 2])
-    d = {name: np.array([[float(x) for x in r[s:s + n]] for r in rows])
-         for name, (s, n) in cols.items() if name != 'species'}
+    d = read_props(path)
     ids = d['id'][:, 0].astype(np.int64)
     order = np.argsort(ids)
     bs = sorted((int(k[2:]), v[:, 0]) for k, v in d.items() if re.fullmatch(r'bs\d+', k))

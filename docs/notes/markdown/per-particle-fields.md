@@ -2,7 +2,8 @@
 
 Study of how exaStamp operators store per-particle results (scalar, Vec3d,
 Mat3d, N components), what each storage gives, and what survives when particles
-move on the grid. State: exaStamp `main` 82dd3666, exaNBody v2.2.0.
+move on the grid. State: exaStamp `main` a3b3bdb3, exaNBody v2.2.0; `file:line`
+references are as of these versions.
 
 ## 1. The storage kinds
 
@@ -70,8 +71,10 @@ first iteration, rows checked against the t0 position of the same id by
 | Run | Stale rows at the end |
 |---|---|
 | 5 steps, no move_particles, 2 ranks | 0 / 6912 |
-| 200 steps (move_particles + load balancing), 1 rank | 6912 / 6912 (100 %) |
-| 200 steps, 2 ranks | 6908 / 6912 (99.9 %) |
+| 200 steps (move_particles + load balancing), 1 rank | 6910-6912 / 6912 (~100 %) |
+| 200 steps, 2 ranks | 6908-6912 / 6912 (~100 %) |
+
+(Initial noise is not deterministic, so the exact count changes from run to run.)
 
 Reproduce (not registered in ctest, it demonstrates a limitation):
 
@@ -179,6 +182,7 @@ see it. GPU-compatible kernels.
 | `prefix` | `v` | one array: named `prefix`; several: `prefix0`, `prefix1`, ... (<= 15 chars) |
 | `layout` | `scalar` | `scalar`: one double array per component; `vec3`: one Vec3d per 3; `mat3`: one Mat3d per 9 (row-major) |
 | `ghost` | false | also copy ghost rows |
+| `mpi` | `MPI_COMM_WORLD` | ranks agree on `ncomp`, so a rank without particles still creates the (empty) arrays |
 
 A size different from `ncomp * number_of_particles()` is fatal (catches values
 computed before a move that changed the count; a pure reordering cannot be
@@ -199,7 +203,7 @@ simulation_epilog:
 
 Tested by `data/regression_new/per_particle_fields/cudammvector_to_flat_arrays.msp`
 (SNAP bispectrum, BCC Ta with rank-independent noise): with 1, 2 and 4 MPI
-processes the exported values are bit-identical per atom id, and the Vec3d
+processes the exported values agree per atom id to 1e-16 (relative), and the Vec3d
 export equals the scalar one; `layout: mat3` with 30 components aborts with
 `ncomp=30 is not a multiple of 9`. Other element types (int, uint64, float)
 are not handled: convert in the producer, or add a variant.
@@ -212,8 +216,5 @@ are not handled: convert in the producer, or add a variant.
   data instead of returning it. Same counter usable by owners of standalone CudaMMVector.
 - exaNBody: fix the `grid.h:681-682` comment, or actually clear flat arrays in
   `rebuild_particle_offsets` (cheap, turns silent errors into zeros).
-- exaStamp: `src/compute/generic_scalar_copy.cu:37` registers
-  `copy_energy_from_flat_array` with `CopyTypeFromFlatArray`; the
-  `CopyEnergyFromFlatArray` alias (:30) is unused.
 - exaStamp: drop the unused `EamAdditionalFields::m_rho_emb` resize
   (`eam_potential.cu:132`).
