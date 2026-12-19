@@ -1,0 +1,37 @@
+# TATB crystal (P-1) oriented with the plane (001) normal to z (orientation: plane [0,0,1]) : A1 = a along x, A2 = b,
+# A3 = the lattice vector to the next (001) plane with the smallest tilt. Same crystal as tatb_fatomes_template_p1bar,
+# written in the oriented supercell. 4x4x2 supercells, 1536 atoms. Template and force field : FAtomes_tatb_pb_templates
+# (molecule 0 = TATB, molecule 1 = polybutadiene monomer), with the reaction field of DONNEES_tatb_pb_templates.
+includes:
+  - config_molecule.msp
+
+setup_system:
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_tatb_pb_templates"
+      stampinput: "DONNEES_tatb_pb_templates"
+      force_field_only: true
+  - lattice_molecule:
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      space_group: P-1
+      orientation: { plane: [ 0, 0, 1 ] }
+      repeat: [ 4, 4, 2 ]
+      templates:
+        - { name: TATB, file: FAtomes_tatb_pb_templates, molecule: 0 }
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_orient_001.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

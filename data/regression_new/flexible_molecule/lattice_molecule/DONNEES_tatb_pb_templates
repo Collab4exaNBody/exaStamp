@@ -1,0 +1,12 @@
+* read by read_fatomes_mol (stampinput): intramolecular weights, reaction field
+Molecule                    1
+Molecule_ContribVdwIntra12  0.0
+Molecule_ContribVdwIntra13  0.0
+Molecule_ContribVdwIntra14  0.5
+Molecule_ContribElecIntra12 0.0
+Molecule_ContribElecIntra13 0.0
+Molecule_ContribElecIntra14 0.5
+CorrectionVdwLongueDistance 1
+ReactionField               1
+ReactionField_epsilon       2.2
+ReactionField_rc            1.2500e-09

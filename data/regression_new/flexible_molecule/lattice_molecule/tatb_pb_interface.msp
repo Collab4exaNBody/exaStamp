@@ -1,0 +1,52 @@
+# TATB crystal / polybutadiene monomers interface, built from scratch :
+#  1. lattice_molecule : TATB (P-1) with the (001) plane normal to z, 4x4x4 supercells (35.6 x 35.7 x 25.6 ang of
+#     crystal), faces between molecular layers (termination: auto), 40 ang added along A3 above the crystal (extension).
+#  2. insert_molecules : PB monomers at random positions and orientations in the slab MELT (2 ang from the crystal
+#     faces), at 0.45 g/cm^3 (random insertion; compress with NPT to the melt density, 0.83 g/cm^3).
+# The box is periodic : the melt slab sees both faces (001) of the crystal. A3 is tilted (23 degree) : the slab is
+# defined in z, the crystal spans z = 0 .. 25.6 ang and the box z = 0 .. 62.4 ang.
+includes:
+  - config_molecule.msp
+
+setup_system:
+  - particle_regions:
+      - MELT:
+          bounds: [ [ -1000 ang, -1000 ang, 27.6 ang ], [ 1000 ang, 1000 ang, 60.4 ang ] ]
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_tatb_pb_templates"
+      stampinput: "DONNEES_tatb_pb_templates"
+      force_field_only: true
+  - lattice_molecule:
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      space_group: P-1
+      orientation: { plane: [ 0, 0, 1 ] }
+      repeat: [ 4, 4, 4 ]
+      termination: auto
+      extension: 40. ang
+      templates:
+        - { name: TATB, file: FAtomes_tatb_pb_templates, molecule: 0 }
+  - insert_molecules:
+      templates:
+        - { name: PB, file: FAtomes_tatb_pb_templates, molecule: 1 }
+      region: MELT
+      density: 0.45
+      min_distance: 2.0 ang
+      seed: 2026
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_pb_interface.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

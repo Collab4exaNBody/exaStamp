@@ -1,0 +1,374 @@
+* TATB / polybutadiene force field (Exp6 for every pair, from TATB_PB.cfg) and molecule templates :
+* molecule 0 = TATB (molecule 0 of FAtomes_tatb_condensed, N-H and N-O set to the bond r0), molecule 1 = PB monomer
+* (C4H6 of FAtomes_pb_condensed, centred at the origin). Cell of the TATB crystal (P-1).
+* Written with exaStamp_GUI tools/build_molecular_interface.py.
+NbTypesAtomes 10
+nom             Cno2
+nomXYZ          C
+nomFF           Cno2
+type            Atome
+masse           12.011e-03 kg/mol
+charge          0.34068 e-
+structure       FICHIER
+maille_long     8.9000000000 8.9370000000 6.9470000000 ang
+maille_angle    111.300000 86.700000 120.000000 degree
+maille_orient   0
+maille_ref      1
+nom             Cnh2
+nomXYZ          C
+nomFF           Cnh2
+type            Atome
+masse           12.011e-03 kg/mol
+charge          -0.2430 e-
+nom             No2
+nomXYZ          N
+nomFF           No2
+type            Atome
+masse           14.0e-03 kg/mol
+charge          0.6798 e-
+nom             Nh2
+nomXYZ          N
+nomFF           Nh2
+type            Atome
+masse           14.0e-03 kg/mol
+charge          -0.6930 e-
+nom             O
+nomXYZ          O
+nomFF           O
+type            Atome
+masse           16.0e-03 kg/mol
+charge          -0.51024 e-
+nom             H
+nomXYZ          H
+nomFF           H
+type            Atome
+masse           1.008e-03 kg/mol
+charge          0.4680 e-
+nom             CT
+nomXYZ          CT
+nomFF           CT
+type            Atome
+masse           1.2011000000e-02 kg/mol
+charge          -1.2000000000e-01 e-
+nom             CM
+nomXYZ          CM
+nomFF           CM
+type            Atome
+masse           1.2011000000e-02 kg/mol
+charge          -1.1500000000e-01 e-
+nom             HT
+nomXYZ          HT
+nomFF           HT
+type            Atome
+masse           1.0080000000e-03 kg/mol
+charge          6.0000000000e-02 e-
+nom             HM
+nomXYZ          HM
+nomFF           HM
+type            Atome
+masse           1.0080000000e-03 kg/mol
+charge          1.1500000000e-01 e-
+* Potentiels intermoleculaires
+Potentiel 0 0 Exp6v1 a 107023.9 kcal/mol b 3.6405 ang^-1 c 554.01 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 0 1 Exp6v1 a 107023.9 kcal/mol b 3.6405 ang^-1 c 554.01 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 0 2 Exp6v1 a 37111.29 kcal/mol b 3.46350030 ang^-1 c 484.2991571 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 0 3 Exp6v1 a 62222.18 kcal/mol b 3.45198059 ang^-1 c 679.5264931 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 0 4 Exp6v1 a 41281.14 kcal/mol b 3.64254596 ang^-1 c 363.9329206 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 0 5 Exp6v1 a 16829.52 kcal/mol b 4.01774768 ang^-1 c 67.52408681 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 0 6 Exp6v1 a 72255.91 kcal/mol b 3.57239250 ang^-1 c 488.0698851 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 0 7 Exp6v1 a 77536.86 kcal/mol b 3.54714560 ang^-1 c 546.5095635 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 0 8 Exp6v1 a 48714.92 kcal/mol b 4.22691182 ang^-1 c 119.9186040 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 0 9 Exp6v1 a 48714.92 kcal/mol b 4.29621007 ang^-1 c 108.7708785 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 1 1 Exp6v1 a 107023.9 kcal/mol b 3.6405 ang^-1 c 554.01 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 1 2 Exp6v1 a 37111.29 kcal/mol b 3.46350030 ang^-1 c 484.2991571 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 1 3 Exp6v1 a 62222.18 kcal/mol b 3.45198059 ang^-1 c 679.5264931 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 1 4 Exp6v1 a 41281.14 kcal/mol b 3.64254596 ang^-1 c 363.9329206 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 1 5 Exp6v1 a 16829.52 kcal/mol b 4.01774768 ang^-1 c 67.52408681 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 1 6 Exp6v1 a 72255.91 kcal/mol b 3.57239250 ang^-1 c 488.0698851 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 1 7 Exp6v1 a 77536.86 kcal/mol b 3.54714560 ang^-1 c 546.5095635 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 1 8 Exp6v1 a 48714.92 kcal/mol b 4.22691182 ang^-1 c 119.9186040 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 1 9 Exp6v1 a 48714.92 kcal/mol b 4.29621007 ang^-1 c 108.7708785 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 2 2 Exp6v1 a 13789.9 kcal/mol b 3.3333 ang^-1 c 423.36 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 2 3 Exp6v1 a 23215.03 kcal/mol b 3.32446940 ang^-1 c 594.0219632 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 2 4 Exp6v1 a 14302.04 kcal/mol b 3.46494293 ang^-1 c 318.1393959 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 2 5 Exp6v1 a 4828.685 kcal/mol b 3.70361219 ang^-1 c 59.02755966 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 2 6 Exp6v1 a 25936.63 kcal/mol b 3.41834469 ang^-1 c 426.6562589 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 2 7 Exp6v1 a 27832.25 kcal/mol b 3.39418648 ang^-1 c 477.7424973 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 2 8 Exp6v1 a 17486.47 kcal/mol b 4.04463998 ang^-1 c 104.8292970 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 2 9 Exp6v1 a 50231.19 kcal/mol b 4.11094998 ang^-1 c 95.08428507 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 3 3 Exp6v1 a 39091.8 kcal/mol b 3.3158 ang^-1 c 833.48 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 3 4 Exp6v1 a 23978.15 kcal/mol b 3.45338993 ang^-1 c 446.3855549 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 3 5 Exp6v1 a 8017.401 kcal/mol b 3.68530023 ang^-1 c 82.82234240 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 3 6 Exp6v1 a 43669.26 kcal/mol b 3.40935964 ang^-1 c 598.6469873 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 3 7 Exp6v1 a 46860.90 kcal/mol b 3.38526492 ang^-1 c 670.3267578 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 3 8 Exp6v1 a 29441.81 kcal/mol b 4.03400873 ang^-1 c 147.0873603 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 3 9 Exp6v1 a 29441.81 kcal/mol b 4.10014442 ang^-1 c 133.4140063 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 4 4 Exp6v1 a 15923.1 kcal/mol b 3.6446 ang^-1 c 239.07 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 4 5 Exp6v1 a 6509.20 kcal/mol b 4.02183407 ang^-1 c 44.35702988 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 12.5 ang
+Potentiel 4 6 Exp6v1 a 27870.63 kcal/mol b 3.57440358 ang^-1 c 320.6164126 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 4 7 Exp6v1 a 29907.61 kcal/mol b 3.54914247 ang^-1 c 359.0058331 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 4 8 Exp6v1 a 18790.37 kcal/mol b 4.22929136 ang^-1 c 78.77534304 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 4 9 Exp6v1 a 18790.37 kcal/mol b 4.29862862 ang^-1 c 71.45232665 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 5 5 Exp6v1 a 7584.2 kcal/mol b 5.2846 ang^-1 c 8.23 kcal/mol.ang^6 d 5.0e-5 kcal/mol rc 11 ang
+Potentiel 5 6 Exp6v1 a 19234.81 kcal/mol b 4.30412338 ang^-1 c 59.48714517 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 5 7 Exp6v1 a 20640.62 kcal/mol b 4.27370516 ang^-1 c 66.60991536 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 5 8 Exp6v1 a 12968.11 kcal/mol b 5.09270746 ang^-1 c 14.61597124 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 5 9 Exp6v1 a 12968.11 kcal/mol b 5.17620003 ang^-1 c 13.25725933 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 6 6 Exp6v1 a 48782.72 kcal/mol b 3.50555918 ang^-1 c 429.97818229 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 6 7 Exp6v1 a 52348.09 kcal/mol b 3.48078460 ang^-1 c 481.4621755 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 6 8 Exp6v1 a 32889.30 kcal/mol b 4.14783356 ang^-1 c 105.6454925 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 6 9 Exp6v1 a 32889.30 kcal/mol b 4.21583536 ang^-1 c 95.82460636 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 7 7 Exp6v1 a 56174.04 kcal/mol b 3.45618511 ang^-1 c 539.11067121 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 7 8 Exp6v1 a 35293.07 kcal/mol b 4.11851989 ang^-1 c 118.2950920 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 7 9 Exp6v1 a 35293.07 kcal/mol b 4.18604110 ang^-1 c 107.2982894 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 8 8 Exp6v1 a 22173.96 kcal/mol b 4.90778286 ang^-1 c 25.95706141 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 8 9 Exp6v1 a 22173.96 kcal/mol b 4.98824368 ang^-1 c 23.54407304 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Potentiel 9 9 Exp6v1 a 22173.96 kcal/mol b 5.07002361 ang^-1 c 21.35539793 kcal/mol.ang^6 d 0 kcal/mol rc 12.5 ang
+Regle_melange geometrique
+PositionDesAtomesCart ang
+34
+Cno2       4.1127691985     0.6028082543     1.6413951545
+Cnh2       3.4131274776    -0.6328210740     1.5895974457
+Cno2       1.9832579513    -0.5964536260     1.5895974457
+Cnh2       1.2660561348     0.6304983279     1.6049449150
+Cno2       2.0079327364     1.8491568642     1.5608209408
+Cnh2       3.4295776846     1.8668955696     1.6107002160
+No2        5.5177196342     0.5934580601     1.7226088461
+O          6.1613479194     1.6323370589     1.8025435819
+O          6.1407086831    -0.4644908733     1.6880770402
+No2        1.2721265833    -1.8028142287     1.5768078880
+O          1.8590570264    -2.8820449191     1.5192548782
+O          0.0525006363    -1.8230351381     1.6138976054
+No2        1.3017833839     3.0693503320     1.5019889753
+O          0.0717063341     3.1018236636     1.4725729925
+O          1.9035727610     4.1519834688     1.5256496571
+Nh2        4.0408229628    -1.7609722215     1.5269286128
+H          5.0501646324    -1.7251529201     1.5201189385
+H          3.5513849631    -2.6292392222     1.6902162727
+Nh2       -0.0321084723     0.6550604077     1.6477899334
+H         -0.6009237997    -0.1788905421     1.6150037083
+H         -0.5514704084     1.5612988675     1.6234897737
+Nh2        4.0871111388     2.9827118207     1.6087817823
+H          3.6481248339     3.7237782791     1.5595419850
+H          4.9953392647     2.9263433672     1.4316464078
+CT        -0.0185518498    -1.4343043799     0.1386270943
+CM         0.1949434466    -0.1673681729     0.9393330948
+CM         0.0310183858     1.0571250829     0.3645408859
+CT        -0.3787367789     1.2158492360    -1.1295832549
+HT        -0.4681390333    -2.2794388015     0.6427625599
+HT         0.3591549564    -1.5931026299    -0.8087665793
+HM         0.5309932758    -0.2655482098     2.0241922695
+HM         0.2350990091     1.8496105909     1.0456704530
+HT         0.4380625662     1.2986141578    -1.8834191246
+HT        -0.9238439781     0.3185631263    -1.3333573988
+VitesseDesAtomes m/s
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+ModificationChargeDesAtomes e-
+34
+0 0.340680
+1 -0.243000
+2 0.340680
+3 -0.243000
+4 0.340680
+5 -0.243000
+6 0.679800
+7 -0.510240
+8 -0.510240
+9 0.679800
+10 -0.510240
+11 -0.510240
+12 0.679800
+13 -0.510240
+14 -0.510240
+15 -0.693000
+16 0.468000
+17 0.468000
+18 -0.693000
+19 0.468000
+20 0.468000
+21 -0.693000
+22 0.468000
+23 0.468000
+24 -0.120000
+25 -0.115000
+26 -0.115000
+27 -0.120000
+28 0.060000
+29 0.060000
+30 0.115000
+31 0.115000
+32 0.060000
+33 0.060000
+ChampDeForces
+45
+bond_harm        Cno2    Cnh2    1.440 ang   250 kcal/mol/ang^2 0.0 - 0.0 -
+bond_harm        Cno2    No2     1.427 ang   150 kcal/mol/ang^2 0.0 - 0.0 -
+bond_harm        Cnh2    Nh2     1.322 ang   336 kcal/mol/ang^2 0.0 - 0.0 -
+bond_harm        No2     O       1.230 ang   439 kcal/mol/ang^2 0.0 - 0.0 -
+bond_harm        Nh2     H       1.010 ang   425 kcal/mol/ang^2 0.0 - 0.0 -
+angle_harm       Cno2    Cnh2    Cno2    118.4 deg     32.0  kcal/mol 0.0 - 0.0 -
+angle_harm       Cno2    Cnh2    Nh2     121.7 deg     30.0  kcal/mol 0.0 - 0.0 -
+angle_harm       Cno2    No2     O       116.8 deg     70.0  kcal/mol 0.0 - 0.0 -
+angle_harm       Cnh2    Cno2    Cnh2    121.6 deg     32.0  kcal/mol 0.0 - 0.0 -
+angle_harm       Cnh2    Cno2    No2     119.2 deg     30.0  kcal/mol 0.0 - 0.0 -
+angle_harm       Cnh2    Nh2     H       112.0 deg     32.0  kcal/mol 0.0 - 0.0 -
+angle_harm       O      No2     O        117.3 deg     47.5  kcal/mol 0.0 - 0.0 -
+angle_harm       H      Nh2     H        119.0 deg     32.0  kcal/mol 0.0 - 0.0 -
+torsion_opls    Cno2    Cnh2    Cno2    Cnh2    0.0 kcal/mol    5.35 kcal/mol   0.0 kcal/mol
+torsion_opls    Cno2    Cnh2    Cno2    No2     0.0 kcal/mol    20.0 kcal/mol   0.0 kcal/mol
+torsion_opls    Cno2    Cnh2    Nh2     H       0.0 kcal/mol    8.88 kcal/mol   0.0 kcal/mol
+torsion_opls    Cnh2    Cno2    Cnh2    Nh2     0.0 kcal/mol    20.0 kcal/mol   0.0 kcal/mol
+torsion_opls    Cnh2    Cno2    No2     O       0.0 kcal/mol    1.60 kcal/mol   0.0 kcal/mol
+torsion_opls    Nh2     Cnh2    Cno2    No2     0.0 kcal/mol    20.0 kcal/mol   0.0 kcal/mol
+impropre_0.5_harm    Cno2    Cnh2    Cnh2    No2     0.0 deg       36.5 kcal/mol
+impropre_0.5_harm    Cnh2    Cno2    Cno2    Nh2     0.0 deg       36.5 kcal/mol
+impropre_0.5_harm    No2     Cno2    O      O      0.0 deg       89.3 kcal/mol
+impropre_0.5_harm    Nh2     Cnh2    H      H      0.0 deg       2.1  kcal/mol
+bond_opls       CT  CT          1.529 ang   268.0 kcal/mol/ang2 0.0 -   0.0 -
+bond_opls       CT  HT          1.090 ang   340.0 kcal/mol/ang2 0.0 -   0.0 -
+bond_opls       CT  CM          1.510 ang   317.0 kcal/mol/ang2 0.0 -   0.0 -
+bond_opls       CM  HM          1.080 ang   340.0 kcal/mol/ang2 0.0 -   0.0 -
+bond_opls       CM  CM          1.340 ang   549.0 kcal/mol/ang2 0.0 -   0.0 -
+angle_opls      HT  CT  HT      107.8 degre 33.0  kcal/mol      0.0 -   0.0 -
+angle_opls      CT  CT  HT      110.7 degre 37.5  kcal/mol      0.0 -   0.0 -
+angle_opls      HT  CT  CM      109.5 degre 35.0  kcal/mol      0.0 -   0.0 -
+angle_opls      CT  CM  HM      117.0 degre 35.0  kcal/mol      0.0 -   0.0 -
+angle_opls      CT  CM  CM      124.0 degre 70.0  kcal/mol      0.0 -   0.0 -
+angle_opls      HM  CM  CM      120.0 degre 35.0  kcal/mol      0.0 -   0.0 -
+angle_opls      CT  CT  CM      111.1 degre 63.0  kcal/mol      0.0 -   0.0 -
+torsion_opls  HT  CT  CT  HT  0.000  kcal/mol 0.000  kcal/mol         0.300  kcal/mol
+torsion_opls  HT  CT  CT  CM  0.000  kcal/mol 0.000  kcal/mol         0.366  kcal/mol
+torsion_opls  CT  CT  CM  HM  0.000  kcal/mol 0.000  kcal/mol         0.000  kcal/mol
+torsion_opls  HT  CT  CM  HM  0.000  kcal/mol 0.000  kcal/mol         0.318  kcal/mol
+torsion_opls  CM  CM  CT  CT  0.346  kcal/mol 0.405  kcal/mol         -0.940  kcal/mol
+torsion_opls  CT  CM  CM  CT  0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls  HM  CM  CM  HM  0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls  CT  CM  CM  HM  0.000  kcal/mol 14.00  kcal/mol         0.000  kcal/mol
+torsion_opls  HT  CT  CM  CM  0.000  kcal/mol 0.000  kcal/mol         -0.372  kcal/mol
+torsion_opls  CM  CT  CT  CM  1.300  kcal/mol -0.05  kcal/mol         0.200  kcal/mol
+Zmatrice
+34
+0 1 5 6
+1 0 2 15
+2 1 3 9
+3 2 4 18
+4 3 5 12
+5 0 4 21
+6 0 7 8
+7 6
+8 6
+9 2 10 11
+10 9
+11 9
+12 4 13 14
+13 12
+14 12
+15 1 16 17
+16 15
+17 15
+18 3 19 20
+19 18
+20 18
+21 5 22 23
+22 21
+23 21
+24 25 28 29
+25 24 26 30
+26 25 27 31
+27 26 32 33
+28 24
+29 24
+30 25
+31 26
+32 27
+33 27
+ContribDispRepIntra
+55
+Cno2    Cno2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2    Cnh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2    No2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2    Nh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2    O 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2    H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cnh2    Cnh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cnh2    No2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cnh2    Nh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cnh2    O 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cnh2    H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+No2     No2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+No2     Nh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+No2     O 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+No2     H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Nh2     Nh2 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Nh2     O 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Nh2     H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+O       O 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+O       H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+H       H 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT CT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT CM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CT HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM CM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+CM HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HT HT 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HT HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+HM HM 	 0.000000 0.000000 0.500000 	 0.000000 0.000000 0.500000
+Cno2 CT 0.0 0.0 0.5 0.0 0.0 0.5
+Cno2 CM 0.0 0.0 0.5 0.0 0.0 0.5
+Cno2 HT 0.0 0.0 0.5 0.0 0.0 0.5
+Cno2 HM 0.0 0.0 0.5 0.0 0.0 0.5
+Cnh2 CT 0.0 0.0 0.5 0.0 0.0 0.5
+Cnh2 CM 0.0 0.0 0.5 0.0 0.0 0.5
+Cnh2 HT 0.0 0.0 0.5 0.0 0.0 0.5
+Cnh2 HM 0.0 0.0 0.5 0.0 0.0 0.5
+No2 CT 0.0 0.0 0.5 0.0 0.0 0.5
+No2 CM 0.0 0.0 0.5 0.0 0.0 0.5
+No2 HT 0.0 0.0 0.5 0.0 0.0 0.5
+No2 HM 0.0 0.0 0.5 0.0 0.0 0.5
+Nh2 CT 0.0 0.0 0.5 0.0 0.0 0.5
+Nh2 CM 0.0 0.0 0.5 0.0 0.0 0.5
+Nh2 HT 0.0 0.0 0.5 0.0 0.0 0.5
+Nh2 HM 0.0 0.0 0.5 0.0 0.0 0.5
+O CT 0.0 0.0 0.5 0.0 0.0 0.5
+O CM 0.0 0.0 0.5 0.0 0.0 0.5
+O HT 0.0 0.0 0.5 0.0 0.0 0.5
+O HM 0.0 0.0 0.5 0.0 0.0 0.5
+H CT 0.0 0.0 0.5 0.0 0.0 0.5
+H CM 0.0 0.0 0.5 0.0 0.0 0.5
+H HT 0.0 0.0 0.5 0.0 0.0 0.5
+H HM 0.0 0.0 0.5 0.0 0.0 0.5

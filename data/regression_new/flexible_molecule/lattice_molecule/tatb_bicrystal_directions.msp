@@ -1,0 +1,60 @@
+# TATB bicrystal (001) / (1-10) with both transverse directions given : the third candidate printed by
+# tatb_bicrystal_match (box 32.1 x 49.7 ang, misorientation -81.5 degree, strain 0.71 %), selected with
+# bicrystal: { directions } for the box (first grain) and match: { directions } for the second grain : no search.
+includes:
+  - config_molecule.msp
+
+setup_system:
+  - particle_regions:
+      - UPPER:
+          bounds: [ [ -1000 ang, -1000 ang, 22.2 ang ], [ 1000 ang, 1000 ang, 43.8 ang ] ]
+  - domain:
+      cell_size: 8. ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_tatb_pb_templates"
+      stampinput: "DONNEES_tatb_pb_templates"
+      force_field_only: true
+  - lattice_molecule:
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      space_group: P-1
+      orientation: { plane: [ 0, 0, 1 ] }
+      bicrystal:
+        cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+        plane: [ 1, -1, 0 ]
+        max_strain: 0.01
+        min_length: 30 ang
+        max_length: 60 ang
+        directions: [ [-4,-3,0], [1,-5,0] ]
+      repeat: [ 1, 1, 3 ]
+      termination: auto
+      extension: 30. ang
+      templates:
+        - { name: TATB, file: FAtomes_tatb_pb_templates, molecule: 0 }
+  - lattice_molecule:
+      append: true
+      cell: { a: 8.900 ang, b: 8.937 ang, c: 6.947 ang, alpha: 111.3 degree, beta: 86.7 degree, gamma: 120.0 degree }
+      space_group: P-1
+      orientation: { plane: [ 1, -1, 0 ] }
+      termination: auto
+      match: { max_strain: 0.01, max_index: 12, directions: [ [3,3,4], [-3,-3,5] ] }
+      origin: [ 0 ang, 0 ang, 22.2 ang ]
+      region: UPPER
+      min_distance: 2.2 ang
+      templates:
+        - { name: TATB, file: FAtomes_tatb_pb_templates, molecule: 0 }
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: tatb_bicrystal_directions.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

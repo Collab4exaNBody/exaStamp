@@ -1,0 +1,37 @@
+# Polybutadiene monomers (C4H6, molecule 1 of FAtomes_tatb_pb_templates) inserted at random positions and orientations
+# in an empty 30 ang cubic box by insert_molecules, at 0.45 g/cm^3 (random sequential insertion, no atom closer than
+# 2 ang to another one). The same seed gives the same system on any number of processes.
+includes:
+  - config_molecule.msp
+
+setup_system:
+  - domain:
+      cell_size: 7.5 ang
+      grid_dims: [ 4, 4, 4 ]
+      bounds: [ [ 0 ang, 0 ang, 0 ang ] , [ 30 ang, 30 ang, 30 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_fatomes_mol:
+      filename: "FAtomes_tatb_pb_templates"
+      stampinput: "DONNEES_tatb_pb_templates"
+      force_field_only: true
+  - insert_molecules:
+      templates:
+        - { name: PB, file: FAtomes_tatb_pb_templates, molecule: 1 }
+      density: 0.45
+      min_distance: 2.0 ang
+      seed: 2026
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: pb_insert_density.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 0.5e-15 s
+  rcut_inc: 2.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
