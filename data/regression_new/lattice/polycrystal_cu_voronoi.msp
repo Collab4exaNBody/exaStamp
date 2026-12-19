@@ -1,0 +1,34 @@
+# Cu polycrystal : 8 Voronoi grains of random orientations in a 50 ang periodic box, atoms closer than 2 ang across the
+# grain boundaries removed, one line per grain in polycrystal_cu_voronoi_grains.csv
+species:
+  - Cu: { mass: 63.546 Da, z: 29, charge: 0 e- }
+
+sutton_chen_force:
+  rcut: 7.29 ang
+  parameters: { c: 3.317E+01, epsilon: 3.605E-21 J, a0: 0.327E-09 m, n: 9.050E+00, m: 5.005E+00 }
+
+compute_force: sutton_chen_force
+
+setup_system:
+  - domain: { cell_size: 9 ang, periodic: [ true, true, true ], expandable: false }
+  - polycrystal:
+      crystal: { structure: FCC, a: 3.615 ang, types: [ Cu ] }
+      size: [ 50 ang, 50 ang, 50 ang ]
+      tessellation: { type: voronoi, grains: 8, min_seed_distance: 15 ang }
+      seed: 3
+      min_distance: 2.0 ang
+      grain_file: polycrystal_cu_voronoi_grains.csv
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: polycrystal_cu_voronoi.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
