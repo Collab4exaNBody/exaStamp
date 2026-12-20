@@ -1,0 +1,36 @@
+# EAM Al-Cu (Cai and Ye 1996), two species, native eam_alloy_force: makes the references that kim.msp must match.
+# Single pass (densities computed in the ghost layer too), forces on owned atoms only: no ghost fold-back.
+includes:
+  - ../common.yaml
+
+compute_force_prolog:
+  - zero_force_energy
+
+compute_force_epilog:
+  - force_to_accel
+
+species:
+  - Al: { mass: 26.982 Da, z: 13, charge: 0.0 e- }
+  - Cu: { mass: 63.546 Da, z: 29, charge: 0.0 e- }
+
+init_parameters:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - species
+    - eam_alloy_init:
+        parameters:
+          file: "AlCu.eam.alloy"
+
+compute_force:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - eam_alloy_force: { rcut: 6.6825 ang , eam_rho: true , eam_rho2emb: true , eam_ghost: true , eam_force: true , eam_symmetry: false }
+
+setup_system:
+  - domain:
+      cell_size: 6.8 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "AlCu_disturbed.xyz"
+      bounds_mode: FILE

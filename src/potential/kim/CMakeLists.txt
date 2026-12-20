@@ -15,8 +15,12 @@
 # under the License.
 #
 
-set(ONIKA_BUILD_exaStampKIM_DEFAULT OFF)
+# OpenKIM models (https://openkim.org) through the KIM API (kim-api >= 2.2, e.g. brew install kim-api
+# or spack install kim-api). Models are installed with kim-api-collections-management.
+option(EXASTAMP_KIM_BUILD "Build the OpenKIM interface (kim_init, kim_force), needs the KIM API" OFF)
 
-find_package(KIM-API 2.2 REQUIRED CONFIG)
-set(exaStampKIM_LINK_LIBRARIES exaStampPotential KIM-API::kim-api)
-onika_add_plugin(exaStampKIM ${CMAKE_CURRENT_SOURCE_DIR})
+if(EXASTAMP_KIM_BUILD)
+  find_package(KIM-API 2.2 REQUIRED CONFIG)
+  set(exaStampKIM_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors KIM-API::kim-api)
+  onika_add_plugin(exaStampKIM ${CMAKE_CURRENT_SOURCE_DIR})
+endif()

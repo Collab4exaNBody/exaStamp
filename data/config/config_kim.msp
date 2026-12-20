@@ -1,0 +1,24 @@
+######################################################################################################
+############################## Default configuration for OpenKIM models ##############################
+######################################################################################################
+# kim_force adds forces and per-atom virials to ghost particles too: zero them in the ghost layer
+# before the force computation, fold them back to their owners after it.
+# Usage:
+#   includes:
+#     - config_kim.msp
+#   init_parameters:
+#     - species
+#     - kim_init: { model: <OpenKIM model name> }
+#   compute_force:
+#     - kim_force
+# For a grid flavor without virial field, use update_force_energy_from_ghost in compute_force_epilog.
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+######################################################################################################
+######################################################################################################

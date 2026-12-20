@@ -15,146 +15,273 @@ specific language governing permissions and limitations
 under the License.
 */
 
-#include <exanb/core/grid.h>
+#include <exanb/core/concurent_add_contributions.h>
 #include <exanb/core/domain.h>
+#include <exanb/core/grid.h>
+#include <exanb/core/make_grid_variant_operator.h>
+#include <exanb/particle_neighbors/chunk_neighbors.h>
+#include <exanb/particle_neighbors/chunk_neighbors_apply.h>
+
+#include <onika/log.h>
 #include <onika/math/basic_types.h>
 #include <onika/math/basic_types_operators.h>
-#include <exanb/compute/compute_cell_particle_pairs.h>
-#include <exaStamp/particle_species/particle_specie.h>
+#include <onika/physics/units.h>
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_factory.h>
 #include <onika/scg/operator_slot.h>
-#include <exanb/core/make_grid_variant_operator.h>
-#include <onika/log.h>
-#include <onika/cpp_utils.h>
-#include <exaStamp/particle_species/particle_specie.h>
-#include <onika/file_utils.h>
 
 #include "kim.h"
-#include "kim_force_op.h"
 
-#include <onika/physics/units.h>
-#include <onika/physics/constants.h>
-#include <onika/cuda/cuda_context.h>
-
+#include <omp.h>
+#include <algorithm>
+#include <cstring>
 #include <vector>
-#include <memory>
-#include <iostream>
 
 namespace exaStamp
 {
-  using onika::memory::DEFAULT_ALIGNMENT;
-  
-  template<
-    class GridT,
-    class = AssertGridHasFields< GridT, field::_ep ,field::_fx ,field::_fy ,field::_fz ,field::_type >
-    >
-  class KIMComputeForce : public OperatorNode
+  using namespace exanb;
+
+  template <class GridT, class = AssertGridHasFields<GridT, field::_ep, field::_fx, field::_fy, field::_fz, field::_type>>
+  class KIMForce : public OperatorNode
   {
+    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors        , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
+    ADD_SLOT( bool                      , trigger_move_particles , INPUT        , OPTIONAL , DocString{"true when particles were moved and neighbor lists rebuilt this step; without it the clusters are rebuilt every call"} );
+    ADD_SLOT( double                    , rcut_inc               , INPUT        , 0.0   , DocString{"neighbor list skin: clusters keep neighbors up to cutoff + rcut_inc"} );
+    ADD_SLOT( long                      , block_cells            , INPUT        , 3     , DocString{"one KIM call per block of block_cells^3 grid cells"} );
+    ADD_SLOT( double                    , rcut_max               , INPUT_OUTPUT , 0.0   , DocString{"max cutoff over all potentials"} );
+    ADD_SLOT( GridT                     , grid                   , INPUT_OUTPUT );
+    ADD_SLOT( Domain                    , domain                 , INPUT        , REQUIRED );
+    ADD_SLOT( KIMContext                , kim_ctx                , INPUT_OUTPUT , REQUIRED , DocString{"model set up by kim_init"} );
 
-    using CellParticles = typename GridT::CellParticles;
-    
-    // ========= I/O slots =======================
-    ADD_SLOT( KIMParams             , parameters        , INPUT        , REQUIRED );
-    ADD_SLOT( double                , rcut_max          , INPUT_OUTPUT , 0.0      );
-    ADD_SLOT( ParticleSpecies       , species           , INPUT        , REQUIRED );
-    ADD_SLOT( GridChunkNeighbors    , chunk_neighbors   , INPUT        , GridChunkNeighbors{} , DocString{"neighbor list"} );
-    ADD_SLOT( bool                  , ghost             , INPUT        , false    );
-    ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT            );
-    ADD_SLOT( Domain                , domain            , INPUT        , REQUIRED );
-    ADD_SLOT( KIMContext            , kim_ctx           , INPUT );    
-    ADD_SLOT( GridParticleLocks     , particle_locks    , INPUT , OPTIONAL , DocString{"particle spin locks"} );
-    ADD_SLOT( std::vector<int>      , kim_particle_codes, INPUT);
-    
-    // shortcut to the Compute buffer used (and passed to functor) by compute_cell_particle_pairs
-    //    using ComputeBuffer = ComputePairBuffer2<false,false>;
-    static constexpr bool UseWeights = false;
-    static constexpr bool UseNeighbors = true;
-    using ComputeBuffer = ComputePairBuffer2<UseWeights,UseNeighbors,KimComputeBuffer,CopyParticleType>;
-    // compile time constant indicating if grid has virial field
-    static constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+    static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
 
-    // attributes processed during computation
-    using ComputeFieldsWithoutVirial = FieldSet< field::_ep ,field::_fx ,field::_fy ,field::_fz ,field::_type >;
-    using ComputeFieldsWithVirial    = FieldSet< field::_ep ,field::_fx ,field::_fy ,field::_fz ,field::_type, field::_virial >;
-    using ComputeFields              = std::conditional_t< has_virial_field , ComputeFieldsWithVirial , ComputeFieldsWithoutVirial >;
-    static constexpr ComputeFields compute_force_field_set{};
-    
   public:
-    // Operator execution
-    inline void execute () override final
+    inline std::string documentation() const override final
     {
-      KIM::Log::PushDefaultVerbosity(KIM::LOG_VERBOSITY::silent);
+      return R"EOF(
 
-      ldbg << "KIM model = " << parameters->model << std::endl;
-      ldbg << "KIM rcut  = " << parameters->rcut << std::endl;      
-      assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
-      size_t nt = omp_get_max_threads();
-      if (nt > kim_ctx->m_thread_ctx.size()) {
-        size_t old_nt = kim_ctx->m_thread_ctx.size();
-        kim_ctx->m_thread_ctx.resize( nt );
-        int requestedUnitsAccepted;
-        int error;
-        for(size_t j=old_nt;j<nt;j++)
-          {
-            assert( kim_ctx->m_thread_ctx[j].kim_model == nullptr );
-            error = KIM::Model::Create(KIM::NUMBERING::zeroBased,
-                                       KIM::LENGTH_UNIT::A,
-                                       KIM::ENERGY_UNIT::eV,
-                                       KIM::CHARGE_UNIT::e,
-                                       KIM::TEMPERATURE_UNIT::K,
-                                       KIM::TIME_UNIT::ps,
-                                       parameters->model,
-                                       &requestedUnitsAccepted,
-                                       &kim_ctx->m_thread_ctx[j].kim_model);
-            if (error) { MY_ERROR("KIM::Model::Create()"); }
-            // Check for compatibility with the model
-            if (!requestedUnitsAccepted) { MY_ERROR("Must Adapt to model units"); }
-          }
-      }
-          
-      *rcut_max = std::max( *rcut_max , parameters->rcut );
+Forces, energies and virials from the OpenKIM model loaded by kim_init.
 
-      size_t n_cells = grid->number_of_cells();
-      if( n_cells == 0 )
-      {
-        return ;
-      }
-		
-      if( ! particle_locks.has_value() )
-      {
-        fatal_error() << "No particle locks" << std::endl;
-      }
-      
-      ComputePairNullWeightIterator cp_weight{};
-      GridChunkNeighborsLightWeightIt<false> nbh_it{ *chunk_neighbors };
-      auto force_buf = make_compute_pair_buffer<ComputeBuffer>();
-      LinearXForm cp_xform { domain->xform() };
+The owned cells are cut into blocks of block_cells^3 cells, one KIM call per block: the block
+atoms are contributing, their neighbors (ghosts included) are not. The clusters are built when
+neighbor lists are rebuilt (trigger_move_particles), with neighbors up to cutoff + rcut_inc;
+other steps only refresh the coordinates. Forces and per-atom virials of every particle of the
+call are added to the grid, ghosts included, so the ghost layer is zeroed before and folded back
+after the computation (config_kim.msp does both):
 
-      auto compute_opt_locks = [&](auto cp_locks)
-      {
-        auto optional = make_compute_pair_optional_args( nbh_it, cp_weight , cp_xform, cp_locks );
-        KimForceOp force_op { kim_ctx->m_thread_ctx.data(), *kim_particle_codes };
-        compute_cell_particle_pairs( *grid, parameters->rcut, *ghost, optional, force_buf, force_op , compute_force_field_set , parallel_execution_context() );
-      };
-      if( omp_get_max_threads() > 1 ) {
-        compute_opt_locks( ComputePairOptionalLocks<true>{ particle_locks->data() } );
-      } else {
-        compute_opt_locks( ComputePairOptionalLocks<false>{} );
-      }
-      
+includes:
+  - config_kim.msp
+
+kim_init: { model: SW_StillingerWeber_1985_Si__MO_405512056662_006 }
+
+compute_force:
+  - kim_force
+
+The per-atom virial is the model's partialParticleVirial: each dE/dr_ij term is split half
+to i and half to j.
+
+Host only: one model instance per OpenMP thread.
+
+)EOF";
     }
 
+    inline void execute() override final
+    {
+      KIMContext & kc = *kim_ctx;
+      if( ! kc.initialized() ) fatal_error() << "kim_force: no KIM model, kim_init must run first" << std::endl;
+      *rcut_max = std::max( { *rcut_max, kc.info.cutoff, kc.info.influence_distance } );
+      if( has_virial_field && ! kc.info.particle_virial )
+        fatal_error() << "kim_force: model " << kc.info.model << " does not compute per-atom virials, needed by this grid flavor" << std::endl;
+
+      assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
+      const size_t ncells = grid->number_of_cells();
+      if( ncells == 0 ) return;
+
+      const size_t nt = omp_get_max_threads();
+      while( kc.m_thread_ctx.size() < nt ) kc.m_thread_ctx.push_back( kim_make_thread_context( kc.info ) );
+
+      const ssize_t gl = grid->ghost_layers();
+      const IJK dims = grid->dimension();
+      const IJK inner = dims - 2 * gl;
+      if( inner.i <= 0 || inner.j <= 0 || inner.k <= 0 ) return;
+      const ssize_t b = std::max( 1L, *block_cells );
+      const IJK nblocks = { ( inner.i + b - 1 ) / b, ( inner.j + b - 1 ) / b, ( inner.k + b - 1 ) / b };
+      const ssize_t total_blocks = nblocks.i * nblocks.j * nblocks.k;
+
+      const Mat3d xform = domain->xform();
+      const bool identity = domain->xform_is_identity();
+
+      // clusters: rebuilt with the neighbor lists, or when anything they depend on changed
+      const size_t * offsets = grid->cell_particle_offset_data();
+      bool rebuild = ! kc.blocks_valid || kc.block_cells != b || kc.blocks.size() != size_t(total_blocks)
+                  || ! trigger_move_particles.has_value() || *trigger_move_particles
+                  || kc.cell_offsets.size() != ncells + 1
+                  || std::memcmp( kc.cell_offsets.data(), offsets, ( ncells + 1 ) * sizeof(size_t) ) != 0;
+      if( rebuild )
+      {
+        kc.blocks.resize( total_blocks );
+        const double skin = std::max( 0.0, *rcut_inc );
+#       pragma omp parallel for schedule(dynamic,1)
+        for( ssize_t blk = 0; blk < total_blocks; ++blk )
+        {
+          IJK start, end;
+          block_range( blk, nblocks, b, gl, dims, start, end );
+          build_block( kc.blocks[blk], *kc.m_thread_ctx[ omp_get_thread_num() ], kc.info, start, end, xform, identity, skin );
+        }
+        kc.cell_offsets.assign( offsets, offsets + ncells + 1 );
+        kc.block_cells = b;
+        kc.blocks_valid = true;
+      }
+
+      const double ev = ONIKA_CONST_QUANTITY( 1. * eV ).convert();
+      const double energy_conv = kc.info.energy_factor * ev;
+      const double force_conv = kc.info.energy_factor / kc.info.length_factor * ev;
+      const double inv_length = 1.0 / kc.info.length_factor;
+
+#     pragma omp parallel for schedule(dynamic,1)
+      for( ssize_t blk = 0; blk < total_blocks; ++blk )
+      {
+        if( kc.blocks[blk].ncontrib == 0 ) continue;
+        compute_block( kc.blocks[blk], *kc.m_thread_ctx[ omp_get_thread_num() ], kc.info, xform, identity, inv_length, energy_conv, force_conv );
+      }
+    }
+
+  private:
+    static inline void block_range( ssize_t blk, const IJK & nblocks, ssize_t b, ssize_t gl, const IJK & dims, IJK & start, IJK & end )
+    {
+      const IJK bloc = { blk % nblocks.i, ( blk / nblocks.i ) % nblocks.j, blk / ( nblocks.i * nblocks.j ) };
+      start = IJK{ gl, gl, gl } + bloc * b;
+      end = { std::min( start.i + b, dims.i - gl ), std::min( start.j + b, dims.j - gl ), std::min( start.k + b, dims.k - gl ) };
+    }
+
+    template<class CellsT>
+    static inline Vec3d position( const CellsT * cells, size_t c, unsigned int p, const Mat3d & xform, bool identity )
+    {
+      const Vec3d r = { cells[c][field::rx][p], cells[c][field::ry][p], cells[c][field::rz][p] };
+      return identity ? r : xform * r;
+    }
+
+    inline void build_block( KIMBlock & blk, KIMThreadContext & ctx, const KIMModelInfo & info, const IJK & start, const IJK & end,
+                             const Mat3d & xform, bool identity, double skin )
+    {
+      auto * cells = grid->cells();
+      const size_t * offsets = grid->cell_particle_offset_data();
+      const IJK dims = grid->dimension();
+      const size_t nlists = info.nl_cutoffs.size();
+      const double rmax = info.cutoff + skin;
+      const double rc2 = rmax * rmax;
+
+      blk.np = 0; blk.ncontrib = 0;
+      blk.species.clear(); blk.contributing.clear(); blk.cell.clear(); blk.part.clear();
+      blk.nl_start.resize( nlists ); blk.nl_index.resize( nlists );
+      for( size_t l = 0; l < nlists; ++l ) { blk.nl_start[l].clear(); blk.nl_index[l].clear(); }
+      ctx.pos.clear();
+      ctx.index_map.clear();
+
+      auto add_particle = [&]( size_t c, unsigned int p, int contrib, const Vec3d & r )
+      {
+        blk.species.push_back( info.species_codes[ cells[c][field::type][p] ] );
+        blk.contributing.push_back( contrib );
+        blk.cell.push_back( c ); blk.part.push_back( p );
+        ctx.pos.push_back( r.x ); ctx.pos.push_back( r.y ); ctx.pos.push_back( r.z );
+        return blk.np ++;
+      };
+
+      // block atoms: contributing, in cell order
+      for( ssize_t k = start.k; k < end.k; ++k ) for( ssize_t j = start.j; j < end.j; ++j ) for( ssize_t i = start.i; i < end.i; ++i )
+      {
+        const size_t c = grid_ijk_to_index( dims, IJK{ i, j, k } );
+        const unsigned int n = cells[c].size();
+        for( unsigned int p = 0; p < n; ++p )
+        {
+          bool ins = false;
+          ctx.index_map.find_or_insert( offsets[c] + p, blk.np, ins );
+          add_particle( c, p, 1, position( cells, c, p, xform, identity ) );
+        }
+      }
+      blk.ncontrib = blk.np;
+
+      // neighbor lists of the block atoms (same order), up to cutoff + skin; neighbors outside the
+      // block are added as non contributing
+      std::vector<double> cut2( nlists );
+      for( size_t l = 0; l < nlists; ++l ) cut2[l] = ( info.nl_cutoffs[l] + skin ) * ( info.nl_cutoffs[l] + skin );
+      int a_base = 0;
+      for( ssize_t k = start.k; k < end.k; ++k ) for( ssize_t j = start.j; j < end.j; ++j ) for( ssize_t i = start.i; i < end.i; ++i )
+      {
+        const IJK loc = { i, j, k };
+        const size_t c = grid_ijk_to_index( dims, loc );
+        const unsigned int n = cells[c].size();
+        if( n == 0 ) continue;
+        ctx.nbh_owner.clear(); ctx.nbh_index.clear(); ctx.nbh_d2.clear();
+        apply_cell_particle_neighbors( *grid, *chunk_neighbors, c, loc, std::false_type(),
+          [&]( unsigned int p_a, size_t cell_b, unsigned int p_b, size_t )
+          {
+            const int la = a_base + int(p_a);
+            const Vec3d rb = position( cells, cell_b, p_b, xform, identity );
+            const Vec3d d = rb - Vec3d{ ctx.pos[3*la], ctx.pos[3*la+1], ctx.pos[3*la+2] };
+            const double d2 = dot( d, d );
+            if( d2 >= rc2 ) return;
+            bool ins = false;
+            int lb = ctx.index_map.find_or_insert( offsets[cell_b] + p_b, blk.np, ins );
+            if( ins ) lb = add_particle( cell_b, p_b, 0, rb );
+            ctx.nbh_owner.push_back( p_a ); ctx.nbh_index.push_back( lb ); ctx.nbh_d2.push_back( d2 );
+          } );
+        // entries come grouped by p_a, in increasing order
+        size_t q = 0;
+        for( unsigned int pa = 0; pa < n; ++pa )
+        {
+          const size_t q0 = q;
+          while( q < ctx.nbh_owner.size() && ctx.nbh_owner[q] == pa ) ++ q;
+          for( size_t l = 0; l < nlists; ++l )
+          {
+            blk.nl_start[l].push_back( blk.nl_index[l].size() );
+            for( size_t e = q0; e < q; ++e ) if( ctx.nbh_d2[e] < cut2[l] ) blk.nl_index[l].push_back( ctx.nbh_index[e] );
+          }
+        }
+        if( q != ctx.nbh_owner.size() ) fatal_error() << "kim_force: unexpected neighbor list order" << std::endl;
+        a_base += n;
+      }
+      for( size_t l = 0; l < nlists; ++l ) blk.nl_start[l].push_back( blk.nl_index[l].size() );
+    }
+
+    inline void compute_block( const KIMBlock & blk, KIMThreadContext & ctx, const KIMModelInfo & info,
+                               const Mat3d & xform, bool identity, double inv_length, double energy_conv, double force_conv )
+    {
+      auto * cells = grid->cells();
+      const size_t np = blk.np;
+      ctx.bind( blk, has_virial_field );
+      for( size_t l = 0; l < np; ++l )
+      {
+        const Vec3d r = position( cells, blk.cell[l], blk.part[l], xform, identity ) * inv_length;
+        ctx.coords[3*l] = r.x; ctx.coords[3*l+1] = r.y; ctx.coords[3*l+2] = r.z;
+      }
+      if( ctx.model->Compute( ctx.args ) ) fatal_error() << "kim_force: KIM::Model::Compute failed (model " << info.model << ")" << std::endl;
+
+      // forces and virials of every particle of the call, energies of the block atoms
+      for( size_t l = 0; l < np; ++l )
+      {
+        const size_t c = blk.cell[l];
+        const unsigned int p = blk.part[l];
+        atomic_add_contribution( cells[c][field::fx][p], ctx.forces[3*l+0] * force_conv );
+        atomic_add_contribution( cells[c][field::fy][p], ctx.forces[3*l+1] * force_conv );
+        atomic_add_contribution( cells[c][field::fz][p], ctx.forces[3*l+2] * force_conv );
+        if( int(l) < blk.ncontrib ) cells[c][field::ep][p] += ctx.particle_energy[l] * energy_conv; // a block atom is in one block only
+        if constexpr ( has_virial_field )
+        {
+          const double * v = ctx.particle_virial.data() + 6 * l; // xx yy zz yz xz xy
+          const Mat3d vir = Mat3d{ v[0], v[5], v[4],
+                                   v[5], v[1], v[3],
+                                   v[4], v[3], v[2] } * ( - energy_conv );
+          atomic_add_contribution( cells[c][field::virial][p], vir );
+        }
+      }
+    }
   };
 
-  template<class GridT> using KIMComputeForceTmpl = KIMComputeForce<GridT>;
+  template<class GridT> using KIMForceTmpl = KIMForce<GridT>;
 
-  // === register factories ===  
   ONIKA_AUTORUN_INIT(kim_force)
   {
-    OperatorNodeFactory::instance()->register_factory( "kim_force" ,make_grid_variant_operator< KIMComputeForceTmpl > );
+    OperatorNodeFactory::instance()->register_factory( "kim_force", make_grid_variant_operator<KIMForceTmpl> );
   }
-
 }
-
-

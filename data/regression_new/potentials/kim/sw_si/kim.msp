@@ -1,0 +1,27 @@
+# Stillinger-Weber Si through OpenKIM: must match the references made by native.msp
+includes:
+  - ../common.yaml
+  - config_kim.msp
+
+species:
+  - Si: { mass: 28.0855 Da , z: 14 , charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - kim_init: { model: SW_StillingerWeber_1985_Si__MO_405512056662_006 }
+
+compute_force:
+  - kim_force
+
+setup_system:
+  - domain:
+      cell_size: 5.431 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "init.xyz"
+      bounds_mode: FILE
+      read_velocities: true
+
++global:
+  kim_acc_threshold: 1.e-8   # KIM driver and sw_force sum in a different order: ~1e-9 round-off after 20 steps

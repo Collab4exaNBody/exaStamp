@@ -104,7 +104,6 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/include/exaStamp DESTINATION include)
 # =================================================
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/data DESTINATION ${CMAKE_INSTALL_PREFIX})
 if(ONIKA_REGRESSION_TEST_ENABLE)
-  #  AddRegressionTestDir("${CMAKE_SOURCE_DIR}/data/regression")
   # regression tests run in a copy of their input folder, with data/potentials reachable as './data' (cmake/AddSingleTest.cmake)
   add_subdirectory(data/regression_new)
 endif()

@@ -1,0 +1,24 @@
+# EAM Al-Cu (Cai and Ye 1996), two species, through OpenKIM: must match the references made by native.msp
+includes:
+  - ../common.yaml
+  - config_kim.msp
+
+species:
+  - Al: { mass: 26.982 Da, z: 13, charge: 0.0 e- }
+  - Cu: { mass: 63.546 Da, z: 29, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - kim_init: { model: EAM_Dynamo_CaiYe_1996_AlCu__MO_942551040047_006 }
+
+compute_force:
+  - kim_force
+
+setup_system:
+  - domain:
+      cell_size: 6.8 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "AlCu_disturbed.xyz"
+      bounds_mode: FILE

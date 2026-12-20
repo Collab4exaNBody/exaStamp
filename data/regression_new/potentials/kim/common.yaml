@@ -1,0 +1,41 @@
+# OpenKIM interface tests: for each case, kim.msp (OpenKIM model through kim_force) and native.msp
+# (the same potential implemented in exaStamp, same parameters) are checked against the same
+# references, made with native.msp. Inputs are read from files: no random numbers, so the
+# references do not depend on the platform. Needs the models installed:
+#   kim-api-collections-management install user <model name>
+includes:
+  - config_update_symmetric_forces.msp
+
+configuration:
+  profiling:
+    summary: false
+
+grid_flavor: grid_flavor_full
+numerical_scheme: verlet_nve
+
+global:
+  max_iteration: 20
+  simulation_thermostate_screen_frequency: 10
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
+  simulation_analysis_frequency: -1
+  rcut_inc: 1.0 ang
+  dt: 1.0e-3 ps
+  kim_pos_threshold: 1.e-10
+  kim_vel_threshold: 1.e-10
+  kim_acc_threshold: 1.e-9
+  kim_thermo_threshold: 1.e-10
+  kim_create_reference: false   # true once, with native.msp, to (re)generate the references
+
+kim_regression_check:
+  rebind: { pos_threshold: kim_pos_threshold , vel_threshold: kim_vel_threshold , acc_threshold: kim_acc_threshold , rel_threshold: kim_thermo_threshold , create_if_missing: kim_create_reference }
+  body:
+    - check_values: { file: ref_values.dat , samples: 256 }
+    - check_thermodynamic_state: { file: ref_thermo.yaml }
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - kim_regression_check

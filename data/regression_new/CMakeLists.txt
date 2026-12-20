@@ -81,6 +81,14 @@ AddRegressionTestSimple("${CMAKE_CURRENT_SOURCE_DIR}/potentials/pair")
 # Layout: potentials/coulombic/<variant>.msp ; lammps_validation/ (accuracy vs LAMMPS, run by hand) is not registered
 AddRegressionTestFlat("${CMAKE_CURRENT_SOURCE_DIR}/potentials/coulombic")
 
+# OpenKIM interface: each case runs an OpenKIM model (kim.msp) and the native exaStamp potential with the same
+# parameters (native.msp) against the same references. Needs EXASTAMP_KIM_BUILD and the models installed
+# (kim-api-collections-management install user <model>, names in each kim.msp)
+# Layout: potentials/kim/<testcase>/<variant>.msp
+if(EXASTAMP_KIM_BUILD)
+  AddRegressionTestSimple("${CMAKE_CURRENT_SOURCE_DIR}/potentials/kim")
+endif()
+
 # Regression tests for eam potentials
 # Layout: potentials/eam/<testcase>/<variant>.msp
 AddRegressionTestSimple("${CMAKE_CURRENT_SOURCE_DIR}/potentials/eam")

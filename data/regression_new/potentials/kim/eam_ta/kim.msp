@@ -1,0 +1,23 @@
+# EAM Ta (Ravelo et al. 2013, Ta1) through OpenKIM: must match the references made by native.msp
+includes:
+  - ../common.yaml
+  - config_kim.msp
+
+species:
+  - Ta: { mass: 180.948 Da, z: 73, charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - kim_init: { model: EAM_Dynamo_RaveloGermannGuerrero_2013Ta1_Ta__MO_816821594689_001 }
+
+compute_force:
+  - kim_force
+
+setup_system:
+  - domain:
+      cell_size: 6.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_xyz_file_with_xform:
+      filename: "Ta_disturbed.xyz"
+      bounds_mode: FILE
