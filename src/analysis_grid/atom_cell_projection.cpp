@@ -54,7 +54,8 @@ namespace exaStamp
     ADD_SLOT( MPI_Comm       , mpi              , INPUT );
     ADD_SLOT( ParticleSpecies, species          , INPUT , REQUIRED );    
     ADD_SLOT( GridT          , grid             , INPUT , REQUIRED );
-    ADD_SLOT( double         , splat_size       , INPUT , 1.0 );
+    ADD_SLOT( double         , splat_size       , INPUT , 1.0 , DocString{"Size of the atom shape: cube side (box), half-width (tent), knot spacing (quadratic), standard deviation (gaussian) or radius (sphere)"} );
+    ADD_SLOT( std::string    , splat_kernel     , INPUT , std::string("box") , DocString{"Atom shape: box (default), tent (cic), quadratic (tsc), gaussian or sphere"} );
     ADD_SLOT( StringList     , fields           , INPUT , StringList({".*"}) , DocString{"List of regular expressions to select fields to project"} );
 
     ADD_SLOT( long           , grid_subdiv      , INPUT_OUTPUT , 1 );
@@ -72,6 +73,15 @@ namespace exaStamp
       int rank=0;
       MPI_Comm_rank(*mpi, &rank);
 
+      // size the cell values on the current sub-domain (first call, or after load balancing),
+      // so that the projection does not depend on another operator having done it
+      if( grid_cell_values->grid_dims() != grid->dimension() ) grid_cell_values->set_grid_dims( grid->dimension() );
+      grid_cell_values->set_ghost_layers( grid->ghost_layers() );
+      grid_cell_values->set_grid_offset( grid->offset() );
+
+      ProjectionKernel kernel = { ProjectionKernel::BOX , *splat_size };
+      if( ! ProjectionKernel::from_string( *splat_kernel , kernel.m_type ) ) fatal_error() << "atom_cell_projection: unknown splat_kernel '"<< *splat_kernel <<"' (box, tent, quadratic, gaussian, sphere)" << std::endl;
+
       VelocityVec3Combiner velocity = {};
       ForceVec3Combiner force = {};
       VelocityNormCombiner vnorm = {};
@@ -83,7 +93,7 @@ namespace exaStamp
       
       auto proj_fields = make_field_tuple_from_field_set( grid->field_set, count, vnorm, mv2, mass, momentum, mv2tensor, velocity, force );
       auto field_selector = [flist = *fields] ( const std::string& name ) -> bool { for(const auto& f:flist) if( std::regex_match(name,std::regex(f)) ) return true; return false; } ;
-      project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, *splat_size, field_selector, proj_fields );
+      project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, kernel, field_selector, proj_fields );
 
       // Also project any currently-registered dynamic (runtime-named) particle fields
       // matching the same selector -- e.g. defgrad/green_lagrange/etc from the
@@ -99,19 +109,19 @@ namespace exaStamp
       {
         auto acc = grid->field_accessor( f );
         auto t = onika::make_flat_tuple( acc );
-        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, *splat_size, field_selector, t );
+        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, kernel, field_selector, t );
       }
       for( const auto& f : dyn_fields.m_opt_vec3_fields )
       {
         auto acc = grid->field_accessor( f );
         auto t = onika::make_flat_tuple( acc );
-        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, *splat_size, field_selector, t );
+        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, kernel, field_selector, t );
       }
       for( const auto& f : dyn_fields.m_opt_mat3_fields )
       {
         auto acc = grid->field_accessor( f );
         auto t = onika::make_flat_tuple( acc );
-        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, *splat_size, field_selector, t );
+        project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, kernel, field_selector, t );
       }
     }
 
@@ -119,7 +129,18 @@ namespace exaStamp
     // -----------------------------------------------
     inline std::string documentation() const override final
     {
-      return R"EOF(project atom quantities onto a regular grid)EOF";
+      return R"EOF(
+Project atom quantities onto the sub-cells of the grid (grid_cell_values): count, mass, momentum, mv2,
+mv2tensor, vnorm, velocity, force, every grid field (e.g. ep) and every dynamic per-atom field (e.g.
+displacement, defgrad). Each atom is given a shape (splat_kernel, splat_size) whose integral over a
+sub-cell is its weight there; the weights of an atom sum to 1, so cell sums are conserved. Shapes: box
+(cube of side splat_size), tent (cloud-in-cell, half-width splat_size), quadratic (knot spacing
+splat_size), gaussian (standard deviation splat_size, truncated at 3 sigma), sphere (uniform ball of
+radius splat_size, e.g. the averaging sphere of compute_stress_grid_mdstresslab).
+The cell values are sized here for the current sub-domain. Deposits in ghost cells must be summed back
+into their owners with update_gcv_from_ghost (it sums every cell value field: run it before other
+operators add fields). Local means are ratios of sums, e.g. displacement / count.
+)EOF";
     }    
 
   };
