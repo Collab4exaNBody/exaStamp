@@ -15,350 +15,295 @@ specific language governing permissions and limitations
 under the License.
 */
 
-#include <memory>
-
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_slot.h>
 #include <onika/scg/operator_factory.h>
+#include <onika/log.h>
 #include <exanb/core/grid.h>
 #include <exanb/core/domain.h>
-#include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/core/grid_fields.h>
-#include <exaStamp/particle_species/particle_specie.h>
-#include <onika/physics/units.h>
-#include <onika/physics/constants.h>
-#include <onika/physics/units.h>
-#include <onika/memory/allocator.h>
 #include <exanb/grid_cell_particles/grid_cell_values.h>
-#include <exanb/core/source_term.h>
+#include <exanb/core/position_long_term_backup.h>
+#include <exaStamp/particle_species/particle_specie.h>
+
+#include "mdstresslab_context.h"
+
+// MDStressLab++
+#include "MethodSphere.h"
+#include "Grid.h"
+#include "calculateStress.h"
 
 #include <mpi.h>
-#include <iomanip>
-
-#include "MethodSphere.h"
 #include <string>
-#include <iostream>
-#include <tuple>
-#include <fstream>
-#include "BoxConfiguration.h"
-#include "calculateStress.h"
-#include "Grid.h"
-#include "typedef.h"
-#include <regex>
+#include <vector>
+#include <stdexcept>
+#include <cmath>
+#include <chrono>
 
 namespace exaStamp
 {
   using namespace exanb;
 
-  template<
-    class GridT ,
-    class = AssertGridHasFields< GridT, field::_vx, field::_vy, field::_vz , field::_fx, field::_fy, field::_fz , field::_type >
-    >
+  template< class GridT , class = AssertGridHasFields< GridT, field::_vx, field::_vy, field::_vz, field::_type > >
   class StressGridMDStressLab : public OperatorNode
   {
-    ADD_SLOT( MPI_Comm       , mpi          , INPUT , MPI_COMM_WORLD );
-    
-    ADD_SLOT( ParticleSpecies, species      , INPUT , REQUIRED );
-    ADD_SLOT( double         , rcut_max     , INPUT_OUTPUT , 0.0 );  // neighborhood distance, in grid space
+    ADD_SLOT( MPI_Comm           , mpi              , INPUT , MPI_COMM_WORLD );
+    ADD_SLOT( ParticleSpecies    , species          , INPUT , REQUIRED );
+    ADD_SLOT( GridT              , grid             , INPUT , REQUIRED , DocString{"current configuration; ghost positions and velocities up to date (ghost_update_r_v)"} );
+    ADD_SLOT( Domain             , domain           , INPUT , REQUIRED );
+    ADD_SLOT( MDStressLabContext , mdstresslab_ctx  , INPUT , REQUIRED , DocString{"model and averaging sphere, from mdstresslab_init"} );
+    ADD_SLOT( std::string        , method           , INPUT , std::string("dedr") , DocString{"bond forces: dedr (model's dE/dr, pair and EAM-like models) or projected (projection of the atomic forces, any model)"} );
+    ADD_SLOT( bool               , piola            , INPUT , false , DocString{"also compute the first Piola-Kirchhoff stress, on the grid points mapped to the reference configuration"} );
+    ADD_SLOT( GridT              , grid_t0          , INPUT , OPTIONAL , DocString{"reference configuration, same particle layout as grid, ghosts included (piola only)"} );
+    ADD_SLOT( PositionLongTermBackup , backup_r_lt  , INPUT , OPTIONAL , DocString{"reference configuration backup (backup_r_lt), used for its xform (piola only)"} );
+    ADD_SLOT( std::string        , field_prefix     , INPUT , OPTIONAL , DocString{"prefix of the grid fields, default: the weight function name"} );
+    ADD_SLOT( long               , grid_subdiv      , INPUT , 1 , DocString{"grid points per cell and direction (subcell centers)"} );
+    ADD_SLOT( bool               , verbose          , INPUT , false , DocString{"show MDStressLab++ messages"} );
+    ADD_SLOT( GridCellValues     , grid_cell_values , INPUT_OUTPUT );
 
-    ADD_SLOT( long           , grid_subdiv  , INPUT , 3 );
-    ADD_SLOT( GridCellValues , grid_cell_values      , INPUT_OUTPUT );
-
-    // Current configuration
-    ADD_SLOT( GridT  , grid         , INPUT , REQUIRED );
-    ADD_SLOT( Domain , domain       , INPUT , REQUIRED );
-    
-    // Reference configuration
-    ADD_SLOT( GridT  , grid_t0                     , INPUT, REQUIRED);
-    ADD_SLOT( Mat3d  , xform_t0                    , INPUT, REQUIRED);
-
-    // MDStressLab++ specific input files
-    // 'filename' may end up populated by an unrelated operator's output slot of the same
-    // name when this operator is wired into a larger pipeline; 'read_from_file' makes the
-    // choice of execution mode explicit and independent of that auto-connection.
-    ADD_SLOT( bool        , read_from_file , INPUT, false );
-    ADD_SLOT( std::string , filename , INPUT, OPTIONAL );
-    ADD_SLOT( std::vector<std::string> , modelnames , INPUT, REQUIRED );
-    ADD_SLOT( int64_t         , timestep       , INPUT , REQUIRED );    
-    ADD_SLOT( std::string     , mesg     , INPUT_OUTPUT , "DONE." );
-    
   public:
-
-    // -----------------------------------------------
-    // -----------------------------------------------
-    inline void execute ()  override final
+    inline void execute() override final
     {
+      const MDStressLabContext& ctx = *mdstresslab_ctx;
+      if( ! ctx.initialized() ) fatal_error() << "compute_stress_grid_mdstresslab: run mdstresslab_init first" << std::endl;
+      if( *method != "dedr" && *method != "projected" )
+        fatal_error() << "compute_stress_grid_mdstresslab: method must be dedr or projected, not '" << *method << "'" << std::endl;
+      const bool do_piola = *piola;
+      if( do_piola && ( ! grid_t0.has_value() || ! backup_r_lt.has_value() ) )
+        fatal_error() << "compute_stress_grid_mdstresslab: piola needs grid_t0 and backup_r_lt" << std::endl;
+      const ssize_t subdiv = *grid_subdiv;
+      if( subdiv < 1 ) fatal_error() << "compute_stress_grid_mdstresslab: grid_subdiv must be >= 1" << std::endl;
 
-      if (*read_from_file) {
+      const GridT& g = *grid;
+      const IJK dims = g.dimension();
+      const ssize_t gl = g.ghost_layers();
+      const double cell_size = g.cell_size();
+      const Mat3d xform = domain->xform();
+      const size_t n_cells = g.number_of_cells();
+      auto cells = g.cells();
 
-        if( ! filename.has_value() ) MY_ERROR("read_from_file is true but the 'filename' slot has no value");
+      // every atom within radius + 2 influence distances of a local grid point must be in the grid
+      const double ghost_thickness = gl * cell_size * domain->xform_min_scale();
+      if( ghost_thickness < ( ctx.halo() + ( do_piola ? ctx.displacement_margin : 0.0 ) ) * ( 1.0 - 1.0e-12 ) )
+        fatal_error() << "compute_stress_grid_mdstresslab: ghost layer " << ghost_thickness << " ang < radius + 2 x influence distance = "
+                      << ctx.halo() << " ang" << ( do_piola ? " + displacement_margin" : "" ) << ". Put mdstresslab_init in init_parameters." << std::endl;
 
-        std::cout << "Compute stress field on grid of external file using MDStressLab++" << std::endl;
-      
-        // compile time constant indicating if grid has type field
-        using has_type_field_t = typename GridT::CellParticles::template HasField < field::_type > ;
-        static constexpr has_type_field_t has_type_field{};
+      const GridT* g0 = do_piola ? grid_t0.get_pointer() : nullptr;
+      const Mat3d xf0 = do_piola ? backup_r_lt->m_xform : Mat3d{};
+      if( do_piola && g0->dimension() != dims )
+        fatal_error() << "compute_stress_grid_mdstresslab: grid_t0 and grid differ in dimensions" << std::endl;
 
-        GridT& grid = *(this->grid);
-        
-        //	-------------------------------------------------------------------
-        // Get number of particles and create box configuration
-        int numberOfParticles;
-        int referenceAndFinal= true;
-        std::string configFileName = *filename;
-        std::ifstream file(configFileName);
-        if(!file) MY_ERROR("ERROR: output.xyz could not be opened for reading!");
-      
-        file >> numberOfParticles;
-        if (numberOfParticles < 0) MY_ERROR("Error: Negative number of particles.\n");
-      
-        // int numberOfParticles = grid.number_of_particles();
-        // if (numberOfParticles < 0) MY_ERROR("Error: Negative number of particles.\n");
-
-        BoxConfiguration body{numberOfParticles,referenceAndFinal};
-        body.read(configFileName,referenceAndFinal);
-        //	-------------------------------------------------------------------
-
-        int nx,ny,nz;
-        nx = 60;
-        ny = 5;
-        nz = 60;  
-        Vector3d lowerLimit(0.,0.,0.);
-        Vector3d upperLimit(217.8,16.5,198.0);
-        ::Grid<Current> gridFromFile(lowerLimit,upperLimit,nx,ny,nz);
-        //	-------------------------------------------------------------------
-
-        /*![ComputeStress]*/
-        MethodSphere hardy(6,"hardy");
-        for (const auto modelname : *modelnames)
-          {
-            Kim kim(modelname);
-            try {
-              Stress<MethodSphere,Cauchy> hardyStress(hardy,&gridFromFile);
-        
-              calculateStress(body, kim,
-                              std::tie(),
-                              std::tie(hardyStress), true);
-              hardyStress.write("project_hardy_" + modelname);
-            }
-            catch(const std::runtime_error& e){
-              std::cout << e.what() << std::endl;
-              std::cout << "Compute stress with projected forces failed. Moving on" << std::endl;
-            }
-
-            try{
-              Stress<MethodSphere,Cauchy> hardyStress(hardy,&gridFromFile);
-
-              // Calculate stress using the process_dedr, if possible
-              calculateStress(body, kim,
-                              std::tie(),
-                              std::tie(hardyStress));
-              hardyStress.write_voxel_grid("hardy_" + modelname,nx,ny,nz,lowerLimit,upperLimit);
-            }
-            catch(const std::runtime_error& e){
-              std::cout << e.what() << std::endl;
-              std::cout << "Compute stress with process_dedr failed. Moving on" << std::endl;
-            }
-          }
-
-      } else {
-
-        std::cout << "Compute stress field on internal exaStamp grid using MDStressLab++" << std::endl;
-
-        int rank=0;
-        MPI_Comm_rank(*mpi, &rank);
-
-        GridT& grid = *(this->grid);
-        GridT& grid_t0 = *(this->grid_t0);
-        
-        IJK dims = grid.dimension();
-        auto cells = grid.cells();
-        auto cells_t0 = grid_t0.cells();
-        
-        int gl = grid.ghost_layers();
-        IJK start = {gl,gl,gl};
-        IJK end = dims-start;
-        IJK local_grid_dims = end-start;
-        AABB bnds = grid.grid_bounds();
-        AABB bnds_no_ghosts = grid.grid_bounds_no_ghost();
-        
-        ldbg << "dims = " << dims << std::endl;
-        ldbg << "start = " << start << std::endl;
-        ldbg << "end = " << end << std::endl;        
-        ldbg << "gl = " << gl << std::endl;
-        ldbg << "bounds = " << bnds << std::endl;
-        ldbg << "bounds = " << bnds_no_ghosts << std::endl;
-        
-        Mat3d xform = domain->xform();
-        Mat3d xform_t0 = *(this->xform_t0);
-        Mat3d lattice = diag_matrix( domain->extent() - domain->origin() );
-        Mat3d lattice_loc = diag_matrix( bnds_no_ghosts.bmax - bnds_no_ghosts.bmin );
-        
-        Mat3d Hcur = transpose(xform * lattice_loc);
-        Mat3d Href = transpose(xform_t0 * lattice_loc);        
-
-        //	-------------------------------------------------------------------
-        // Get number of particles and create box configuration
-        int numberOfParticles;
-        int numberOfCells;
-        int referenceAndFinal= true;
-      
-        numberOfParticles = grid.number_of_particles();
-        numberOfCells = grid.number_of_cells();
-        
-        if (numberOfParticles < 0) MY_ERROR("Error: Negative number of particles.\n");
-        BoxConfiguration body{numberOfParticles,referenceAndFinal};
-
-        body.reference_box(0) = Href.m11;
-        body.reference_box(1) = Href.m12;
-        body.reference_box(2) = Href.m13;
-        body.reference_box(3) = Href.m21;
-        body.reference_box(4) = Href.m22;
-        body.reference_box(5) = Href.m23;
-        body.reference_box(6) = Href.m31;
-        body.reference_box(7) = Href.m32;
-        body.reference_box(8) = Href.m33;
-
-        body.box(0) = Hcur.m11;
-        body.box(1) = Hcur.m12;
-        body.box(2) = Hcur.m13;
-        body.box(3) = Hcur.m21;
-        body.box(4) = Hcur.m22;
-        body.box(5) = Hcur.m23;
-        body.box(6) = Hcur.m31;
-        body.box(7) = Hcur.m32;
-        body.box(8) = Hcur.m33;        
-
-        body.pbc(0) = 0;//domain->periodic_boundary_x();
-        body.pbc(1) = 0;//domain->periodic_boundary_y();
-        body.pbc(2) = 0;//domain->periodic_boundary_z();
-        
-        ldbg << std::endl;
-        ldbg << "Box size = " << std::endl;
-        ldbg << body.box << std::endl;
-        ldbg << std::endl;
-        ldbg << "Reference box size = " << std::endl;
-        ldbg << body.reference_box << std::endl;
-        ldbg << std::endl;
-        ldbg << "Periodic boundary conditions = " << body.pbc << std::endl;
-
-        const auto dom_dims = domain->grid_dimension();
-        const auto dom_start = grid.offset();
-
-        ldbg << "dom_dims = " << dom_dims << std::endl;
-        ldbg << "dom_start = " << dom_start << std::endl;
-        
-        body.species.resize(numberOfParticles);
-        ldbg << "body.species size = " << body.species.size() << std::endl;
-
-        std::vector<size_t> cell_offsets(numberOfCells + 1, 0);
-        for(size_t i = 0; i < numberOfCells; i++) {
-          cell_offsets[i + 1] = cell_offsets[i] + cells[i].size();
-        }
-        
-#     pragma omp parallel
-        {
-          GRID_OMP_FOR_BEGIN(dims,i,cell_loc, schedule(dynamic) )
-            {
-              GridFieldSetPointerTuple< GridT, FieldSet<field::_rx,field::_ry,field::_rz,field::_vx,field::_vy,field::_vz,field::_type> > ptrs;
-
-              GridFieldSetPointerTuple< GridT, FieldSet<field::_rx,field::_ry,field::_rz> > ptrs_t0;
-              cells[i].capture_pointers( ptrs );
-              cells_t0[i].capture_pointers( ptrs_t0 );
-
-              const auto* __restrict__ rx = ptrs[field::rx];
-              const auto* __restrict__ ry = ptrs[field::ry];
-              const auto* __restrict__ rz = ptrs[field::rz];
-
-              const auto* __restrict__ vx = ptrs[field::vx];
-              const auto* __restrict__ vy = ptrs[field::vy];
-              const auto* __restrict__ vz = ptrs[field::vz];
-
-              const auto* __restrict__ type = ptrs[field::type];
-
-              const auto* __restrict__ rx0 = ptrs_t0[field::rx];
-              const auto* __restrict__ ry0 = ptrs_t0[field::ry];
-              const auto* __restrict__ rz0 = ptrs_t0[field::rz];
-
-              const unsigned int n = cells[i].size();
-              
-              for(unsigned int j=0;j<n;j++)
-                {
-                  size_t iloc = cell_offsets[i]+j;
-                  Vec3d r = { rx[j], ry[j], rz[j] };
-                  Vec3d rt = xform * r;                  
-                  body.coordinates[Current](iloc,0) = rt.x;
-                  body.coordinates[Current](iloc,1) = rt.y;
-                  body.coordinates[Current](iloc,2) = rt.z;
-
-                  body.velocities(iloc,0) = vx[j];
-                  body.velocities(iloc,1) = vy[j];
-                  body.velocities(iloc,2) = vz[j];
-                  body.species[iloc] = (*species)[ type[j] ].name();
-                }
-
-              const unsigned int n0 = cells_t0[i].size();
-              for(unsigned int j=0;j<n0;j++)
-                {
-                  size_t iloc = cell_offsets[i]+j;                  
-                  Vec3d r0 = { rx0[j], ry0[j], rz0[j] };
-                  Vec3d r0t = xform_t0 * r0;
-                  body.coordinates[Reference](iloc,0) = r0t.x;
-                  body.coordinates[Reference](iloc,1) = r0t.y;
-                  body.coordinates[Reference](iloc,2) = r0t.z;
-                }              
-            }
-          GRID_OMP_FOR_END
-            }
-        //	-------------------------------------------------------------------
-
-        //	-------------------------------------------------------------------
-        // Create MDStressLab grid to get the stress field on
-        int nx = local_grid_dims.i;
-        int ny = local_grid_dims.j;
-        int nz = local_grid_dims.k;
-
-        Vec3d origin_loc = xform * bnds_no_ghosts.bmin;
-        Vec3d end_loc = xform * bnds_no_ghosts.bmax;
-        
-        Vector3d lowerLimit(origin_loc.x,origin_loc.y,origin_loc.z);
-        Vector3d upperLimit(end_loc.x,end_loc.y,end_loc.z);
-        
-        ::Grid<Current> gridFromFile(lowerLimit,upperLimit,nx,ny,nz);
-        //	-------------------------------------------------------------------
-
-        MethodSphere hardy(6,"hardy");
-        for (const auto modelname : *modelnames)
-          {
-            Kim kim(modelname);
-            try{
-              Stress<MethodSphere,Cauchy> hardyStress(hardy,&gridFromFile);
-
-              // Calculate stress using the process_dedr, if possible
-              calculateStress(body, kim,
-                              std::tie(),
-                              std::tie(hardyStress));
-              std::string extension = "hardy_" + std::to_string(rank) + "_" + std::to_string(*timestep);
-              hardyStress.write_voxel_grid(extension,nx,ny,nz,lowerLimit,upperLimit);
-            }
-            catch(const std::runtime_error& e){
-              lerr << e.what() << std::endl;
-              lerr << "Compute stress with process_dedr failed. Moving on" << std::endl;
-            }
-          }
-        
+      // --- atoms: owned + ghosts ---------------------------------------------------------
+      std::vector<size_t> cell_offset( n_cells + 1 , 0 );
+      for(size_t i=0;i<n_cells;i++)
+      {
+        if( do_piola && g0->cells()[i].size() != cells[i].size() )
+          fatal_error() << "compute_stress_grid_mdstresslab: grid_t0 and grid differ in cell " << i << " (rebuild grid_t0 after the last particle move)" << std::endl;
+        cell_offset[i+1] = cell_offset[i] + cells[i].size();
       }
+      const size_t n_atoms = cell_offset[n_cells];
+
+      Configuration config( n_atoms , do_piola ? 1 : 0 );
+      config.species.resize( n_atoms );
+      MatrixXd& x = config.coordinates[Current];
+      MatrixXd* x0 = do_piola ? &config.coordinates[Reference] : nullptr;
+      const ParticleSpecies& sp = *species;
+      // reference positions are those of the start: an atom that crossed a periodic boundary since
+      // is one period away from its current position. Take the image closest to the current position.
+      const Vec3d period = domain->extent() - domain->origin();   // grid space
+      const bool periodic[3] = { domain->periodic_boundary_x(), domain->periodic_boundary_y(), domain->periodic_boundary_z() };
+      double max_displ2 = 0.0;   // largest |x - X|^2 of local atoms, physical space
+
+#     pragma omp parallel for schedule(dynamic) reduction(max:max_displ2)
+      for(size_t i=0;i<n_cells;i++)
+      {
+        const auto& c = cells[i];
+        const size_t n = c.size();
+        const auto* __restrict__ rx = c[field::rx]; const auto* __restrict__ ry = c[field::ry]; const auto* __restrict__ rz = c[field::rz];
+        const auto* __restrict__ vx = c[field::vx]; const auto* __restrict__ vy = c[field::vy]; const auto* __restrict__ vz = c[field::vz];
+        const auto* __restrict__ type = c[field::type];
+        for(size_t j=0;j<n;j++)
+        {
+          const size_t a = cell_offset[i] + j;
+          const Vec3d r = xform * Vec3d{ rx[j], ry[j], rz[j] };
+          x(a,0) = r.x; x(a,1) = r.y; x(a,2) = r.z;
+          config.velocities(a,0) = vx[j]; config.velocities(a,1) = vy[j]; config.velocities(a,2) = vz[j];   // ang/ps
+          config.masses(a) = sp[ type[j] ].m_mass;                                                            // Da
+          config.species[a] = sp[ type[j] ].name();
+        }
+        if( do_piola )
+        {
+          const auto& c0 = g0->cells()[i];
+          const auto* __restrict__ rx0 = c0[field::rx]; const auto* __restrict__ ry0 = c0[field::ry]; const auto* __restrict__ rz0 = c0[field::rz];
+          const bool ghost_cell = g.is_ghost_cell(i);
+          for(size_t j=0;j<n;j++)
+          {
+            const size_t a = cell_offset[i] + j;
+            Vec3d q0 = { rx0[j], ry0[j], rz0[j] };
+            const Vec3d d = Vec3d{ rx[j], ry[j], rz[j] } - q0;
+            if( periodic[0] ) q0.x += period.x * std::round( d.x / period.x );
+            if( periodic[1] ) q0.y += period.y * std::round( d.y / period.y );
+            if( periodic[2] ) q0.z += period.z * std::round( d.z / period.z );
+            const Vec3d r0 = xf0 * q0;
+            (*x0)(a,0) = r0.x; (*x0)(a,1) = r0.y; (*x0)(a,2) = r0.z;
+            if( ! ghost_cell ) max_displ2 = std::max( max_displ2 , norm2( Vec3d{ x(a,0), x(a,1), x(a,2) } - r0 ) );
+          }
+        }
+      }
+
+      if( do_piola )
+      {
+        MPI_Allreduce( MPI_IN_PLACE, &max_displ2, 1, MPI_DOUBLE, MPI_MAX, *mpi );
+        const double max_displ = std::sqrt( max_displ2 );
+        const double slack = ghost_thickness - ctx.halo();   // displacement the ghost layer covers
+        if( max_displ > slack )
+          lerr << "compute_stress_grid_mdstresslab: largest displacement " << max_displ << " ang > " << slack
+               << " ang covered by the ghost layer: Piola stress may miss atoms within " << max_displ - slack
+               << " ang of the sub-domain boundaries (raise displacement_margin in mdstresslab_init)" << std::endl;
+      }
+
+      // MDStressLab++ reports on std::cout from its grid and stress constructors on: mute it until the end
+      auto mute = std::make_unique<MDStressLabMuteStdout>( ! *verbose );
+      const auto t_start = std::chrono::steady_clock::now();
+
+      // --- grid points: subcell centers of the local (non ghost) cells -------------------
+      const IJK inner = dims - 2 * gl;
+      const ssize_t n_sub = subdiv * subdiv * subdiv;
+      const size_t n_points = grid_cell_count( inner ) * n_sub;
+      ::Grid<Current> points( n_points );
+      std::unique_ptr< ::Grid<Reference> > points0;
+      if( do_piola ) points0 = std::make_unique< ::Grid<Reference> >( n_points );
+      const double sub_size = cell_size / subdiv;
+      std::vector<size_t> point_cell( n_points );   // grid cell index of each point
+      std::vector<size_t> point_sub( n_points );    // subcell index inside the cell
+      {
+        size_t p = 0;
+        for(ssize_t k=0;k<inner.k;k++) for(ssize_t j=0;j<inner.j;j++) for(ssize_t i=0;i<inner.i;i++)
+        {
+          const IJK loc = IJK{i,j,k} + gl;
+          const Vec3d corner = g.cell_position( loc );
+          for(ssize_t sk=0;sk<subdiv;sk++) for(ssize_t sj=0;sj<subdiv;sj++) for(ssize_t si=0;si<subdiv;si++)
+          {
+            const Vec3d q = corner + Vec3d{ (si+0.5)*sub_size , (sj+0.5)*sub_size , (sk+0.5)*sub_size };
+            const Vec3d xq = xform * q;
+            points.coordinates[p] = Vector3d( xq.x, xq.y, xq.z );
+            if( do_piola ) { const Vec3d xq0 = xf0 * q; points0->coordinates[p] = Vector3d( xq0.x, xq0.y, xq0.z ); }
+            point_cell[p] = grid_ijk_to_index( dims , loc );
+            point_sub[p] = grid_ijk_to_index( IJK{subdiv,subdiv,subdiv} , IJK{si,sj,sk} );
+            ++ p;
+          }
+        }
+      }
+
+      // --- stress ------------------------------------------------------------------------
+      MethodSphere sphere( ctx.radius , ctx.weight );
+      Stress<MethodSphere,Cauchy> cauchy( sphere , &points );
+      std::unique_ptr< Stress<MethodSphere,Piola> > piola_stress;
+      if( do_piola ) piola_stress = std::make_unique< Stress<MethodSphere,Piola> >( sphere , points0.get() );
+      const bool projected = ( *method == "projected" );
+      try
+      {
+        if( n_points > 0 )
+        {
+          if( do_piola ) calculateStress( &config, *ctx.kim, std::tie(*piola_stress), std::tie(cauchy), projected );
+          else           calculateStress( &config, *ctx.kim, std::tie(), std::tie(cauchy), projected );
+        }
+      }
+      catch( const std::exception& e )
+      {
+        fatal_error() << "compute_stress_grid_mdstresslab: MDStressLab++ failed (" << e.what() << ")"
+                      << ( projected ? "" : ". Models without process_dEdr need method: projected" ) << std::endl;
+      }
+
+      mute.reset();
+
+      // --- store in grid_cell_values -----------------------------------------------------
+      // stress in GPa (MDStressLab++ gives eV/ang^3), mass density in g/cm^3, velocity in m/s
+      constexpr double eV_per_ang3_to_GPa = 160.21766208;
+      constexpr double Da_per_ang3_to_g_per_cm3 = 1.66053906660;
+      constexpr double ang_per_ps_to_m_per_s = 100.0;
+
+      GridCellValues& gcv = *grid_cell_values;
+      if( gcv.grid_dims() != dims ) gcv.set_grid_dims( dims );   // load balancing changed the sub-domain: values reset
+      gcv.set_ghost_layers( gl );
+      gcv.set_grid_offset( g.offset() );
+      const std::string prefix = field_prefix.has_value() ? *field_prefix : ctx.weight;
+      struct OutField { std::string name; size_t comps; };
+      std::vector<OutField> out = { { prefix+"_stress" , 9 } , { prefix+"_mass_density" , 1 } , { prefix+"_velocity" , 3 } };
+      if( do_piola ) out.push_back( { prefix+"_piola" , 9 } );
+      for(const auto& f : out)
+      {
+        if( ! gcv.has_field(f.name) ) gcv.add_field( f.name , subdiv , f.comps );
+        else if( gcv.field(f.name).m_subdiv != size_t(subdiv) )
+          fatal_error() << "compute_stress_grid_mdstresslab: field " << f.name << " exists with another grid_subdiv" << std::endl;
+      }
+      auto acc_s = gcv.field_data( prefix+"_stress" );
+      auto acc_m = gcv.field_data( prefix+"_mass_density" );
+      auto acc_v = gcv.field_data( prefix+"_velocity" );
+      auto acc_p = do_piola ? gcv.field_data( prefix+"_piola" ) : acc_s;
+      const size_t stride = acc_s.m_stride;
+
+#     pragma omp parallel for
+      for(size_t p=0;p<n_points;p++)
+      {
+        const size_t c = point_cell[p] * stride;
+        const size_t s = point_sub[p];
+        const Matrix3d& sig = cauchy.field[p];
+        for(int a=0;a<3;a++) for(int b=0;b<3;b++) acc_s.m_data_ptr[ c + s*9 + 3*a+b ] = sig(a,b) * eV_per_ang3_to_GPa;
+        acc_m.m_data_ptr[ c + s ] = cauchy.massDensityField[p] * Da_per_ang3_to_g_per_cm3;
+        for(int a=0;a<3;a++) acc_v.m_data_ptr[ c + s*3 + a ] = cauchy.velocityField[p](a) * ang_per_ps_to_m_per_s;
+        if( do_piola )
+        {
+          const Matrix3d& P = piola_stress->field[p];
+          for(int a=0;a<3;a++) for(int b=0;b<3;b++) acc_p.m_data_ptr[ c + s*9 + 3*a+b ] = P(a,b) * eV_per_ang3_to_GPa;
+        }
+      }
+
+      const double t_local = std::chrono::duration<double>( std::chrono::steady_clock::now() - t_start ).count();
+      double t_max = t_local;
+      MPI_Allreduce( MPI_IN_PLACE, &t_max, 1, MPI_DOUBLE, MPI_MAX, *mpi );
+      unsigned long long counts[2] = { n_points , n_atoms };
+      MPI_Allreduce( MPI_IN_PLACE, counts, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
+      lout << "MDStressLab++: " << ctx.weight << " stress (" << *method << ( do_piola ? ", Cauchy + Piola" : ", Cauchy" )
+           << ") at " << counts[0] << " points, " << counts[1] << " atoms incl. ghosts, " << t_max << " s" << std::endl;
     }
 
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+Stress field on the exaStamp grid with MDStressLab++: Cauchy stress (potential + kinetic,
+with velocities relative to the local continuum velocity), mass density and continuum
+velocity at the centers of the grid_subdiv^3 subcells of each local cell, averaged over the
+sphere set by mdstresslab_init. Optionally the first Piola-Kirchhoff stress (piola: true),
+at the same grid-space points mapped by the reference xform.
+
+Each MPI process computes the points of its own cells from its atoms and ghosts (no extra
+communication; the ghost layer is sized by mdstresslab_init), so load balancing needs
+nothing special. Results go to grid_cell_values, one field per quantity:
+  <prefix>_stress (9 comp., GPa), <prefix>_mass_density (g/cm^3), <prefix>_velocity (3, m/s),
+  <prefix>_piola (9, GPa)
+with <prefix> = field_prefix, default the weight function (hardy / virial). Write them with
+write_grid_vtk. Tension positive (stress, not pressure).
+
+Ghost velocities must be up to date: run ghost_update_r_v before. For piola, grid_t0 holds
+the reference positions of the same particles in the same layout (see the pore collapse
+sample, data/samples/mdstresslab/); the image closest to the current position is used for
+atoms that crossed a periodic boundary. Atoms are gathered by reference position for the
+Piola stress: set displacement_margin in mdstresslab_init to the largest displacement
+(reported when the ghost layer is too thin for it).
+
+  - ghost_update_r_v
+  - compute_stress_grid_mdstresslab: { grid_subdiv: 1, method: dedr }
+  - write_grid_vtk: { filename: "stress_%09d" }
+)EOF";
+    }
   };
 
   template<class GridT> using StressGridMDStressLabTmpl = StressGridMDStressLab<GridT>;
 
-  // === register factories ===
   ONIKA_AUTORUN_INIT(compute_stress_grid_mdstresslab)
   {
-   OperatorNodeFactory::instance()->register_factory("compute_stress_grid_mdstresslab", make_grid_variant_operator< StressGridMDStressLabTmpl > );
+    OperatorNodeFactory::instance()->register_factory( "compute_stress_grid_mdstresslab", make_grid_variant_operator< StressGridMDStressLabTmpl > );
   }
-
 }

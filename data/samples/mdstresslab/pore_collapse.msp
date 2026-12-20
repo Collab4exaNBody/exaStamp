@@ -1,0 +1,108 @@
+# Shock-driven collapse of a cylindrical pore in Ta (EAM), with the stress field on the grid
+# computed by MDStressLab++ (Hardy sphere, Cauchy stress, mass density, velocity) at each snapshot.
+# Needs exaStamp built with -DEXASTAMP_MDSTRESSLAB_BUILD=ON and the OpenKIM model:
+#   kim-api-collections-management install user EAM_Dynamo_RaveloGermannGuerrero_2013Ta1_Ta__MO_816821594689_001
+# A piston (repulsive plane wall) moves along +x from t = 0.5 ps at 1000 m/s; the slab is
+# free on its +x side, periodic along y and z, the pore axis is along y. The sub-domains are
+# load balanced every 100 steps: each MPI process computes the stress in its own cells from
+# its atoms and ghosts (ghost layer sized by mdstresslab_init).
+# Outputs: stress/stress_<step>.pvti (ParaView), xyz/atoms_<step>.xyz (OVITO).
+
+grid_flavor: grid_flavor_full
+
+global:
+  max_iteration: 2500
+  dt: 2.0e-3 ps
+  rcut_inc: 1.0 ang
+  simulation_thermostate_screen_frequency: 100
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: 500
+  simulation_restart_frequency: -1
+  simulation_analysis_frequency: -1
+  simulation_load_balance_frequency: 100
+  hardy_radius: &hardy_radius 6.0 ang
+
+species:
+  - Ta: { mass: 180.948 Da, z: 73, charge: 0 e- }
+
+init_parameters:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - species
+    - eam_alloy_init:
+        parameters:
+          file: "Ta1_Ravelo_2013.eam.alloy"
+    - mdstresslab_init:
+        model: EAM_Dynamo_RaveloGermannGuerrero_2013Ta1_Ta__MO_816821594689_001
+        radius: *hardy_radius
+        weight: hardy
+        # Piola stress (piola: true below): atoms are gathered by reference position, so the
+        # ghost layer must also cover the largest displacement (about 70 ang at 5 ps here, near
+        # the piston; about 3x the run time with 45 ang on 4 processes):
+        # displacement_margin: 70.0 ang
+
+compute_force:
+  - eam_force:
+      rebind: { parameters: eam_alloy_parameters }
+      body:
+        - eam_alloy_force: { rcut: 5.30 ang , eam_rho: true , eam_rho2emb: true , eam_ghost: true , eam_force: true , eam_symmetry: false }
+  - move_plane_wall:
+      init_normal: [ 1.0, 0.0, 0.0 ]
+      init_offset: 8.0 ang
+      init_cutoff: 3.0 ang
+      init_epsilon: 10.0 eV
+      init_time: 0.5 ps
+      init_velocity: 1000 m/s
+  - plane_wall
+
+setup_system:
+  - domain:
+      cell_size: 6.6062 ang
+      grid_dims: [ 48, 5, 24 ]
+      bounds: [ [ 0 ang, 0 ang, 0 ang ], [ 317.0976 ang, 33.031 ang, 158.5488 ang ] ]
+      periodic: [ false, true, true ]
+      expandable: true
+  - particle_regions:
+      - SLAB:
+          bounds: [ [ 10 ang, -1 ang, -1 ang ], [ 300 ang, 1000 ang, 1000 ang ] ]
+      - PORE:
+          quadric:
+            shape: cyly
+            transform:
+              - scale: [ 25 ang, 1 ang, 25 ang ]
+              - translate: [ 110 ang, 0 ang, 79.2744 ang ]
+  - init_rcb_grid
+  - lattice:
+      structure: BCC
+      types: [ Ta, Ta ]
+      size: [ 3.3031 ang, 3.3031 ang, 3.3031 ang ]
+      region: SLAB and ( not PORE )
+  - init_temperature_new:
+      T: 300. K
+      override_velocities: true
+      zero_linear_momentum: true
+      distribution: gaussian
+
+# reference configuration (only used by the Piola stress): initial positions, kept with the particles
+init_epilog:
+  - backup_r_lt
+
+write_snapshot:
+  - copy_grid
+  - reference_configuration:
+      rebind: { grid: grid_copy }
+      body:
+        - backup_r_lt_move_data
+        - restore_r_lt
+        - ghost_update_r
+  - ghost_update_r_v
+  - stress_on_grid:
+      rebind: { grid_t0: grid_copy }
+      body:
+        - compute_stress_grid_mdstresslab: { grid_subdiv: 1, method: dedr, piola: false }
+  - timestep_file: "stress/stress_%09d"
+  - write_grid_vtk
+  - timestep_file: "xyz/atoms_%09d.xyz"
+  - write_xyz: { fields: [ id, velocity, virial, processor_id ], units: { virial: eV } }
+
+final_dump: nop

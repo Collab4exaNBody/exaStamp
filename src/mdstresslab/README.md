@@ -1,54 +1,103 @@
 # exaStampMDStressLab plugin
 
-Wraps [MDStressLab++](https://github.com/AmitAcc/MDStressLab) to compute Hardy
-(Cauchy) stress fields from an exaStamp simulation, using `process_dedr` and/or
-projected-force methods evaluated through OpenKIM models.
+Stress fields on the exaStamp grid with [MDStressLab++](https://github.com/nikhil-admal/MDStressLab)
+(Admal and Tadmor): Hardy or virial spherical averaging of the potential and kinetic stress, with bond
+forces evaluated by an OpenKIM model.
 
-The `compute_stress_grid_mdstresslab` operator (`compute_stress_grid_mdstresslab.cpp`)
-has two modes, selected by the `read_from_file` slot (default `false`):
+## Build
 
-- **External file mode** (`read_from_file: true`, `filename` slot set): reads
-  an MDStressLab-format configuration file and computes the stress field on a
-  fixed analysis grid.
-- **Internal grid mode** (default, `read_from_file: false`): builds an
-  MDStressLab `BoxConfiguration` directly from the current exaStamp
-  `grid`/`domain` (current configuration) and `grid_t0`/`xform_t0` (reference
-  configuration), then computes the stress field over the local sub-domain.
+MDStressLab++ has no install rules: build it in its source tree, then point exaStamp at that tree.
 
-## Recent fixes
+```bash
+git clone https://github.com/nikhil-admal/MDStressLab.git
+cmake -S MDStressLab -B MDStressLab/build -DCMAKE_BUILD_TYPE=Release     # needs KIM-API
+cmake --build MDStressLab/build --target MDStressLab++
+cmake ... -DEXASTAMP_MDSTRESSLAB_BUILD=ON -DMDSTRESSLAB_ROOT=$PWD/MDStressLab \
+          [-DMDSTRESSLAB_LIBRARY_DIR=<dir of libMDStressLab++>]          # default <root>/build/src
+kim-api-collections-management install user <model>
+```
 
-- **Mode selection decoupled from `filename`**: the operator used to switch
-  to external-file mode whenever `filename.has_value()` was true. In a
-  pipeline, the `filename` input slot can end up auto-connected to an
-  unrelated operator's output slot of the same name, which forced file mode
-  even when internal-grid mode was intended. Mode is now controlled
-  explicitly via the `read_from_file` boolean slot (default `false`, i.e.
-  internal-grid mode).
+macOS: MDStressLab++ links Homebrew's `libomp` by path. If exaStamp is built with LLVM clang (LLVM's
+`libomp`), the two runtimes abort at start (`OMP: Error #15`); relink the library to the runtime of
+exaStamp:
 
-- **Reference-configuration copy loop bound**: the loop copying particle
-  positions from `grid_t0` into `body.coordinates[Reference]` iterated using
-  the *current* cell's particle count (`n`) instead of the *reference* cell's
-  particle count (`n0`). When the two differ (the normal case once particles
-  have moved between cells), this could read out of bounds from `grid_t0` or
-  silently drop reference coordinates. The loop now iterates `0..n0`.
+```bash
+install_name_tool -change /opt/homebrew/opt/libomp/lib/libomp.dylib /opt/homebrew/opt/llvm/lib/libomp.dylib \
+  MDStressLab/build/src/libMDStressLab++.dylib && codesign -f -s - MDStressLab/build/src/libMDStressLab++.dylib
+```
 
-- **Hardcoded particle species**: `body.species[iloc]` was unconditionally set
-  to `"Ta"`, regardless of the actual particle species, which produced
-  incorrect stress fields for any non-Ta or multi-species system. It is now
-  set from the particle's `field::_type` via the `species` slot
-  (`(*species)[type[j]].name()`).
+## Usage
 
-- **`grid_t0` / `xform_t0` slots**: these were declared `OPTIONAL` but
-  dereferenced unconditionally in internal-grid mode, which would crash if
-  unset. They are now `REQUIRED`, matching how `grid`/`domain` are already
-  declared.
+```yaml
+init_parameters:
+  - species
+  - ...                                   # the potential of the run
+  - mdstresslab_init:
+      model: EAM_Dynamo_RaveloGermannGuerrero_2013Ta1_Ta__MO_816821594689_001
+      radius: 6.0 ang                     # averaging sphere
+      weight: hardy                       # or virial
 
-## Known limitations (not yet addressed)
+write_snapshot:
+  - ghost_update_r_v                      # ghost velocities, for the kinetic stress
+  - compute_stress_grid_mdstresslab: { grid_subdiv: 1, method: dedr }
+  - timestep_file: "stress/stress_%09d"
+  - write_grid_vtk
+```
 
-- External-file mode hardcodes the analysis grid resolution (`60x5x60`) and
-  bounding box (`(0,0,0)`-`(217.8,16.5,198.0)`), which match a specific test
-  case rather than being general parameters.
-- The Hardy sphere radius (`MethodSphere hardy(6, "hardy")`) is hardcoded in
-  both modes and does not feed into `rcut_max` / ghost-layer sizing.
-- Several declared slots (`grid_subdiv`, `mesg`, `rcut_max`) are currently
-  unused in `execute()`.
+- `mdstresslab_init` loads the model once and raises `ghost_dist_max` to radius + 2 x influence distance:
+  every atom contributing to the stress at a point of a sub-domain is then in its ghost layer.
+- `compute_stress_grid_mdstresslab` evaluates the stress at the centers of the `grid_subdiv`^3 subcells of
+  each local cell. Each MPI process works on its own cells, atoms and ghosts, with no extra
+  communication: it follows load balancing as is, and the result does not depend on the decomposition.
+- Results go to `grid_cell_values` (one field per quantity, written by `write_grid_vtk` as one ParaView
+  image over all processes):
+
+| Field | Components | Unit |
+|---|---|---|
+| `<prefix>_stress` | 9, Cauchy stress (potential + kinetic), tension positive | GPa |
+| `<prefix>_mass_density` | 1 | g/cm^3 |
+| `<prefix>_velocity` | 3, continuum velocity p / rho | m/s |
+| `<prefix>_piola` | 9, first Piola-Kirchhoff stress (`piola: true`) | GPa |
+
+  `<prefix>` is `field_prefix`, default the weight name (`hardy`, `virial`). The kinetic stress uses the
+  velocities relative to the continuum velocity.
+- `method: dedr` builds bond forces from the model's dE/dr (pair and EAM-like models); `method: projected`
+  projects the atomic forces on the bonds (any model). Both give the same mean stress; point values differ,
+  the bond decomposition of a many-body force not being unique.
+- `piola: true` also gives the Piola stress, at the same grid-space points in the reference configuration.
+  It needs `grid_t0`, the reference positions of the same particles in the same layout, and `backup_r_lt` for
+  the reference xform; see `data/samples/mdstresslab/pore_collapse.msp`. Reference positions are taken at
+  the periodic image closest to the current position (atoms that crossed a periodic boundary).
+- The Piola stress at a point gathers atoms by their reference positions, but each sub-domain holds atoms by
+  their current positions: set `displacement_margin` in `mdstresslab_init` to the largest expected
+  displacement, which widens the ghost layer. Each call reports the actual largest displacement when it
+  exceeds what the ghost layer covers (Piola values near sub-domain boundaries are then incomplete).
+
+## Validation
+
+Ta EAM (Ravelo 2013), 2000 atoms, BCC compressed (a = 3.24 A) at 300 K, Hardy sphere 6 A, `grid_subdiv: 2`
+(1728 points):
+
+- mean of the grid stress vs the exact virial stress of the box -(sum of per-atom virials + sum m v v)/V:
+  -13.178 / -13.178 / -13.184 GPa vs -13.186 / -13.184 / -13.190 GPa (6e-4 relative, quadrature of the
+  averaging sphere on the grid), off-diagonal terms equal to 1e-4 GPa;
+- mass density 17.672 g/cm^3 = total mass / volume;
+- 1, 2 and 4 MPI processes on the same input: fields identical to 3e-15.
+- Piola, same box drifting at 2000 m/s for 0.2 ps (atoms cross the periodic boundary, displacement 4.2 A,
+  `displacement_margin: 5 ang`): 1, 2, 4 processes identical to 1e-11; without the periodic-image
+  correction the mean P_xx was -10.39 GPa instead of -13.37. Mean P_xx - sigma_xx = -0.23 GPa = -n k T:
+  the Piola stress has no kinetic term, and its reference bond vectors carry the thermal force-displacement
+  correlation instead.
+
+## Cost
+
+The ghost layer is radius + 2 x influence distance (+ displacement_margin) thick (16.6 A for Ta with a 6 A
+sphere) for the whole run, not only at snapshots: more ghost atoms to update at each step. MDStressLab++ recomputes the bond
+forces of the local atoms and ghosts at each call.
+
+## Limitations
+
+- CPU only (MDStressLab++ and OpenKIM are host libraries).
+- Spherical averaging only (`MethodSphere`); MDStressLab++'s LDAD method and user-defined weights are not
+  exposed.
+- Points at subcell centers of the exaStamp grid; for other point sets, use MDStressLab++ directly.
