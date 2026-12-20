@@ -51,9 +51,14 @@ directory. With a grid flavor without virial field, use `update_force_energy_fro
 - One model instance per OpenMP thread, each with its own `ComputeArguments` (`kim_context.cpp`); blocks are
   distributed dynamically over threads. Nothing is changed in the KIM API or in the models.
 
-The scheme is exact when the model never asks for neighbors of non-contributing particles
-(`modelWillNotRequestNeighborsOfNoncontributingParticles` = 1 on every list), which holds for usual pair, EAM,
-Stillinger-Weber, Tersoff-like models. `kim_init` refuses the other models.
+Models that ask for neighbors of non-contributing particles
+(`modelWillNotRequestNeighborsOfNoncontributingParticles` = 0 on a list, e.g. the Tersoff and MEAM drivers
+ported from other codes, which evaluate bond-order terms from both ends of a bond) get two rings of padding atoms:
+the neighbors of the block atoms have complete neighbor lists, and their own neighbors are added with empty lists.
+The ghost layer is then 2 x cutoff thick (`kim_init` raises the influence distance). Tersoff Si
+(`Tersoff_LAMMPS_Tersoff_1988T3_Si__MO_186459956893_004`) through this path gives the same positions, energies and
+per-atom virials to round-off (1e-12 A, 1e-10 eV) for `block_cells` 1 and 3 and on 1 and 2 MPI processes, and its
+published lattice and elastic constants.
 
 ## Per-atom virial
 
@@ -103,7 +108,8 @@ The first version (one KIM call per atom, rebuilt every step) took about twice t
 ## Limitations
 
 - CPU only.
-- Models needing neighbors of non-contributing particles, extra compute arguments (e.g. particle charges) or
-  callbacks other than `GetNeighborList` are refused.
+- Models needing extra compute arguments (e.g. particle charges) or
+  callbacks other than `GetNeighborList` are refused, and so are models without per-atom energies
+  (`partialParticleEnergy`, e.g. EDIP Si `EDIP_JustoBazantKaxiras_1998_Si__MO_958932894036_002`).
 - Each block of cells is a separate KIM call (one model instance per thread); `block_cells` trades the halo
   (neighbors computed as non contributing) against the number of blocks available to the threads.

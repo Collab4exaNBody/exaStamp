@@ -94,6 +94,9 @@ namespace exaStamp
       if( do_piola && g0->dimension() != dims )
         fatal_error() << "compute_stress_grid_mdstresslab: grid_t0 and grid differ in dimensions" << std::endl;
 
+      if( *method != "dedr" && *method != "projected" ) fatal_error() << "compute_stress_grid_mdstresslab: method must be dedr or projected" << std::endl;
+      const bool projected_method = ( *method == "projected" );
+
       // --- atoms: owned + ghosts ---------------------------------------------------------
       std::vector<size_t> cell_offset( n_cells + 1 , 0 );
       for(size_t i=0;i<n_cells;i++)
@@ -196,12 +199,23 @@ namespace exaStamp
         }
       }
 
+      // --- method dedr builds bond forces from the model's process_dEdr callback. Some models provide
+      // the callback with terms that are not the bond derivatives of their energy (many-body models whose
+      // energy is not written per bond): check once against the projected decomposition on an isolated
+      // cluster cut from the configuration, inside one virial sphere that encloses all its bonds, where any
+      // valid decomposition gives the same stress -sum_i r_i (x) f_i / V.
+      if( ! projected_method && ! ctx.dedr_checked )
+      {
+        check_dedr( config, n_atoms, ctx );
+        ctx.dedr_checked = true;
+      }
+
       // --- stress ------------------------------------------------------------------------
       MethodSphere sphere( ctx.radius , ctx.weight );
       Stress<MethodSphere,Cauchy> cauchy( sphere , &points );
       std::unique_ptr< Stress<MethodSphere,Piola> > piola_stress;
       if( do_piola ) piola_stress = std::make_unique< Stress<MethodSphere,Piola> >( sphere , points0.get() );
-      const bool projected = ( *method == "projected" );
+      const bool projected = projected_method;
       try
       {
         if( n_points > 0 )
@@ -267,6 +281,47 @@ namespace exaStamp
       MPI_Allreduce( MPI_IN_PLACE, counts, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
       lout << "MDStressLab++: " << ctx.weight << " stress (" << *method << ( do_piola ? ", Cauchy + Piola" : ", Cauchy" )
            << ") at " << counts[0] << " points, " << counts[1] << " atoms incl. ghosts, " << t_max << " s" << std::endl;
+    }
+
+    // stress of an isolated cluster (atoms of config within 1.5 x influence distance of atom 0) at its
+    // centre, virial sphere enclosing all bonds, with both decompositions; fatal if they differ
+    inline void check_dedr( const Configuration & config, size_t n_atoms, const MDStressLabContext & ctx )
+    {
+      if( n_atoms < 2 ) return;
+      const MatrixXd & x = config.coordinates.at(Current);
+      const Vector3d c0( x(0,0), x(0,1), x(0,2) );
+      const double rcl = 1.5 * ctx.influence_distance;
+      std::vector<size_t> sel;
+      for( size_t a = 0; a < n_atoms && sel.size() < 200; a++ ) if( ( Vector3d( x(a,0), x(a,1), x(a,2) ) - c0 ).norm() < rcl ) sel.push_back( a );
+      if( sel.size() < 3 ) return;
+      Configuration cl( sel.size() , 0 );
+      cl.species.resize( sel.size() );
+      for( size_t k = 0; k < sel.size(); k++ )
+      {
+        for( int d = 0; d < 3; d++ ) cl.coordinates[Current]( k, d ) = x( sel[k], d );
+        cl.velocities.row(k).setZero();
+        cl.masses(k) = config.masses( sel[k] );
+        cl.species[k] = config.species[ sel[k] ];
+      }
+      ::Grid<Current> pt( 1 );
+      pt.coordinates[0] = c0;
+      MethodSphere big( rcl + 2.0 * ctx.influence_distance + 1.0 , "virial" );
+      Stress<MethodSphere,Cauchy> sd( big , &pt ), sp( big , &pt );
+      try
+      {
+        calculateStress( &cl, *ctx.kim, std::tie(), std::tie(sd), false );
+        calculateStress( &cl, *ctx.kim, std::tie(), std::tie(sp), true );
+      }
+      catch( const std::exception & e )
+      {
+        fatal_error() << "compute_stress_grid_mdstresslab: method dedr fails with model " << ctx.model << " (" << e.what() << "), use method: projected" << std::endl;
+      }
+      const double ref = std::max( sp.field[0].norm() , 1.0e-12 );
+      const double diff = ( sd.field[0] - sp.field[0] ).norm() / ref;
+      ldbg << "compute_stress_grid_mdstresslab: dedr vs projected on a " << sel.size() << "-atom cluster, relative difference " << diff << std::endl;
+      if( diff > 1.0e-3 )   // valid models: ~1e-6 (round-off of the projection)
+        fatal_error() << "compute_stress_grid_mdstresslab: with model " << ctx.model << ", the bond forces of method dedr (process_dEdr) do not "
+                      << "reproduce the model's forces (cluster stress differs from method projected by " << diff * 100.0 << " %): use method: projected" << std::endl;
     }
 
     inline std::string documentation() const override final

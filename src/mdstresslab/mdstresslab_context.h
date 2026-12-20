@@ -37,6 +37,7 @@ namespace exaStamp
     double influence_distance = 0.0;  // model influence distance, angstrom
     double displacement_margin = 0.0; // Piola: extra ghost thickness for displaced atoms, angstrom
     std::shared_ptr<Kim> kim;
+    mutable bool dedr_checked = false;        // method dedr checked against projected on a cluster (first call)
     inline bool initialized() const { return kim != nullptr; }
     // atoms farther than this from a grid point do not contribute to its stress
     inline double halo() const { return radius + 2.0 * influence_distance; }

@@ -59,15 +59,17 @@ namespace exaStamp
     }
   }
 
-  // GetNeighborList callback: only contributing particles (the block atoms) have neighbor lists.
-  // kim_init refuses models that request neighbors of non-contributing particles.
+  // GetNeighborList callback: the block atoms have neighbor lists, and the first ring of padding atoms
+  // too for models that request neighbors of non-contributing particles; the other (outermost)
+  // padding atoms get an empty list.
   static int kim_get_neighbor_list( void * data, int number_of_lists, double const * /*cutoffs*/, int list_index,
                                     int particle, int * number_of_neighbors, int const ** neighbors )
   {
     const KIMBlock * b = static_cast<const KIMThreadContext*>( data )->block;
     if( b == nullptr || list_index < 0 || list_index >= number_of_lists || size_t(list_index) >= b->nl_start.size() ) return 1;
-    if( particle < 0 || particle >= b->ncontrib ) return 1;
+    if( particle < 0 || particle >= b->np ) return 1;
     const std::vector<int> & start = b->nl_start[list_index];
+    if( size_t(particle) + 1 >= start.size() ) { *number_of_neighbors = 0; *neighbors = nullptr; return 0; }
     *number_of_neighbors = start[particle+1] - start[particle];
     *neighbors = b->nl_index[list_index].data() + start[particle];
     return 0;

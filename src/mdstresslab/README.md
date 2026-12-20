@@ -64,6 +64,13 @@ write_snapshot:
 - `method: dedr` builds bond forces from the model's dE/dr (pair and EAM-like models); `method: projected`
   projects the atomic forces on the bonds (any model). Both give the same mean stress; point values differ,
   the bond decomposition of a many-body force not being unique.
+- `method: dedr` relies on the model's `process_dEdr` callback being the bond derivatives of its energy, which some
+  many-body models do not provide. At its first call, `compute_stress_grid_mdstresslab` checks `dedr` against
+  `projected` on an isolated cluster cut from the configuration, inside one averaging sphere that encloses all its
+  bonds, where any valid decomposition gives the same stress; it stops with an error if they differ by more than
+  0.1 %. Si models tested: Stillinger-Weber and Tersoff (`dedr` and `projected`, difference ~1e-6), MEAM (`dedr`
+  refused by the model, use `projected`), SNAP (`dedr` gives the wrong stress, 500 % off: caught by the check,
+  use `projected`).
 - `piola: true` also gives the Piola stress, at the same grid-space points in the reference configuration.
   It needs `grid_t0`, the reference positions of the same particles in the same layout, and `backup_r_lt` for
   the reference xform; see `data/samples/mdstresslab/pore_collapse.msp`. Reference positions are taken at

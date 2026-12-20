@@ -34,6 +34,7 @@ under the License.
 
 #include <omp.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -240,6 +241,47 @@ Host only: one model instance per OpenMP thread.
         }
         if( q != ctx.nbh_owner.size() ) fatal_error() << "kim_force: unexpected neighbor list order" << std::endl;
         a_base += n;
+      }
+
+      // models that need the neighbors of non-contributing particles: complete lists for the first ring
+      // (the padding atoms added above), found in the cells around theirs; their own new neighbors form
+      // the second ring, added with empty lists. The ghost layer is 2 x cutoff thick (kim_init).
+      if( info.noncontrib_neighbors )
+      {
+        const int n1 = blk.np;
+        const ssize_t ns = static_cast<ssize_t>( std::ceil( rmax / ( grid->cell_size() * domain->xform_min_scale() ) ) );
+        for( int la = blk.ncontrib; la < n1; ++la )
+        {
+          const size_t c = blk.cell[la];
+          const unsigned int pa = blk.part[la];
+          const IJK loc = grid_index_to_ijk( dims, c );
+          const Vec3d ra = { ctx.pos[3*la], ctx.pos[3*la+1], ctx.pos[3*la+2] };
+          ctx.nbh_index.clear(); ctx.nbh_d2.clear();
+          for( ssize_t dk = -ns; dk <= ns; ++dk ) for( ssize_t dj = -ns; dj <= ns; ++dj ) for( ssize_t di = -ns; di <= ns; ++di )
+          {
+            const IJK lb_loc = { loc.i + di, loc.j + dj, loc.k + dk };
+            if( lb_loc.i < 0 || lb_loc.j < 0 || lb_loc.k < 0 || lb_loc.i >= dims.i || lb_loc.j >= dims.j || lb_loc.k >= dims.k ) continue;
+            const size_t cb = grid_ijk_to_index( dims, lb_loc );
+            const unsigned int nb = cells[cb].size();
+            for( unsigned int pb = 0; pb < nb; ++pb )
+            {
+              if( cb == c && pb == pa ) continue;
+              const Vec3d rb = position( cells, cb, pb, xform, identity );
+              const Vec3d d = rb - ra;
+              const double d2 = dot( d, d );
+              if( d2 >= rc2 ) continue;
+              bool ins = false;
+              int lb = ctx.index_map.find_or_insert( offsets[cb] + pb, blk.np, ins );
+              if( ins ) lb = add_particle( cb, pb, 0, rb );
+              ctx.nbh_index.push_back( lb ); ctx.nbh_d2.push_back( d2 );
+            }
+          }
+          for( size_t l = 0; l < nlists; ++l )
+          {
+            blk.nl_start[l].push_back( blk.nl_index[l].size() );
+            for( size_t e = 0; e < ctx.nbh_index.size(); ++e ) if( ctx.nbh_d2[e] < cut2[l] ) blk.nl_index[l].push_back( ctx.nbh_index[e] );
+          }
+        }
       }
       for( size_t l = 0; l < nlists; ++l ) blk.nl_start[l].push_back( blk.nl_index[l].size() );
     }

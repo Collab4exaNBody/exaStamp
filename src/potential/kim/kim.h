@@ -43,6 +43,7 @@ namespace exaStamp
     double length_factor = 1.0;          // model length unit -> angstrom
     double energy_factor = 1.0;          // model energy unit -> eV
     bool particle_virial = false;        // model computes partialParticleVirial
+    bool noncontrib_neighbors = false;   // model requests neighbor lists of non-contributing particles
   };
 
   // Open addressing map: grid particle index (cell_particle_offset[cell]+p) -> index in the KIM cluster
@@ -60,7 +61,9 @@ namespace exaStamp
   };
 
   // Cluster of one block of cells, kept from one neighbor list update to the next: the block
-  // atoms (contributing) first, then their neighbors (not contributing)
+  // atoms (contributing) first, then their neighbors (not contributing). For models that request
+  // neighbors of non-contributing particles, the neighbors of the block atoms (first ring) also have
+  // complete lists, and their own neighbors (second ring) are added with empty lists.
   struct KIMBlock
   {
     int np = 0;
@@ -69,7 +72,7 @@ namespace exaStamp
     std::vector<int> contributing;
     std::vector<size_t> cell;            // grid cell of each cluster particle
     std::vector<unsigned int> part;      // index in its cell
-    std::vector< std::vector<int> > nl_start;   // [list][ncontrib+1], CSR neighbor lists of the block atoms
+    std::vector< std::vector<int> > nl_start;   // [list][nlisted+1], CSR neighbor lists (block atoms, then first ring)
     std::vector< std::vector<int> > nl_index;   // [list][...]
   };
 

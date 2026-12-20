@@ -158,8 +158,10 @@ compute_force:
       }
 
       // --- neighbor lists. kim_force evaluates the model on blocks of cells: the block atoms are
-      // contributing, their neighbors are not. That is exact as long as the model never needs the
-      // neighbors of a non-contributing particle.
+      // contributing, their neighbors are not. When the model also needs the neighbors of
+      // non-contributing particles, kim_force gives complete lists to the neighbors of the block atoms
+      // (first ring) and adds their own neighbors (second ring): the model then sees every particle
+      // it can reach from a contributing one through two neighbor links.
       {
         int nlists = 0;
         const double * cutoffs = nullptr;
@@ -167,15 +169,15 @@ compute_force:
         kim_model->GetNeighborListPointers( &nlists, &cutoffs, &no_noncontrib_nbh );
         for( int i = 0; i < nlists; ++i )
         {
-          if( ! no_noncontrib_nbh[i] )
-            fatal_error() << "kim_init: model " << name << " requests neighbors of non-contributing particles (list " << i
-                          << "), not supported by kim_force" << std::endl;
+          if( ! no_noncontrib_nbh[i] ) info.noncontrib_neighbors = true;
           info.nl_cutoffs.push_back( cutoffs[i] * info.length_factor );
           info.cutoff = std::max( info.cutoff, info.nl_cutoffs.back() );
         }
         double influence = 0.0;
         kim_model->GetInfluenceDistance( &influence );
         info.influence_distance = influence * info.length_factor;
+        // second ring: the ghost layer must hold the neighbors of the neighbors of owned atoms
+        if( info.noncontrib_neighbors ) info.influence_distance = std::max( info.influence_distance, 2.0 * info.cutoff );
       }
 
       lout << "KIM species    =";
@@ -183,7 +185,8 @@ compute_force:
       lout << std::endl << "KIM cutoffs    =";
       for( double rc : info.nl_cutoffs ) lout << " " << rc;
       lout << " ang , influence distance = " << info.influence_distance << " ang" << std::endl
-           << "KIM per-atom virial = " << ( info.particle_virial ? "yes" : "no" ) << std::endl;
+           << "KIM per-atom virial = " << ( info.particle_virial ? "yes" : "no" ) << std::endl
+           << "KIM neighbors of non-contributing particles = " << ( info.noncontrib_neighbors ? "yes (two rings of padding atoms)" : "no" ) << std::endl;
 
       KIM::Model::Destroy( &kim_model );
       KIM::Log::PopDefaultVerbosity();
