@@ -1,0 +1,51 @@
+# Cu sigma 5 (310)[001] symmetric tilt bicrystal : the common in-plane box of (310) and (3-10), 4 layers of each grain
+# with 1 ang gaps, the second grain appended on the strained plane lattice (match), near coincident atoms removed.
+species:
+  - Cu: { mass: 63.546 Da, z: 29, charge: 0 e- }
+
+sutton_chen_force:
+  rcut: 7.29 ang
+  parameters: { c: 3.317E+01, epsilon: 3.605E-21 J, a0: 0.327E-09 m, n: 9.050E+00, m: 5.005E+00 }
+
+compute_force: sutton_chen_force
+
+setup_system:
+  - domain: { cell_size: 9 ang, periodic: [ true, true, true ], expandable: false }
+  - oriented_lattice:
+      crystal: { structure: FCC, a: 3.615 ang, types: [ Cu ] }
+      orientation: { plane: [ 3, 1, 0 ], x_direction: [ 0, 0, 1 ], orthogonal: true }
+      bicrystal:
+        plane: [ 3, -1, 0 ]
+        x_direction: [ 0, 0, 1 ]
+        orthogonal: true
+        parallel: { first: [ 0, 0, 1 ], second: [ 0, 0, 1 ] }
+        max_strain: 0.001
+        min_length: 15 ang
+        max_length: 25 ang
+        layers: 4
+        gap: 1.0 ang
+      repeat: [ 1, 1, 4 ]
+      termination: auto
+  - oriented_lattice:
+      append: true
+      crystal: { structure: FCC, a: 3.615 ang, types: [ Cu ] }
+      orientation: { plane: [ 3, -1, 0 ], x_direction: [ 0, 0, 1 ], orthogonal: true }
+      termination: auto
+      match: { max_strain: 0.001 }
+      gap: 1.0 ang
+      layers: 4
+      min_distance: 1.8 ang
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: oriented_cu_sigma5_tilt.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
