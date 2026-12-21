@@ -55,7 +55,7 @@ add_subdirectory(ljexp6rf)
 
 # ======================================================= #
 # ======= Machine Learning Interatomic Potentials ======= #
-# DeePMD, MTP, n2p2, PACE, POD, polymlp, SNAP (+ legacy / LAMMPS ports), YE3T and their shared utils: mlips/CMakeLists.txt
+# DeePMD, MTP, n2p2, PACE, POD, polymlp, SNAP (+ legacy / LAMMPS ports, optimized kernel), YE3T and their shared utils: mlips/CMakeLists.txt
 add_subdirectory(mlips)
 # ======================================================= #
 

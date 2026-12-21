@@ -52,6 +52,8 @@ struct ZBLParms
 
   double r1;
   double rc;
+  bool fp32 = false;   // optional key fp32: evaluate the pair function in single precision (r, force and energy
+                       // accumulation stay in double), like LAMMPS-KOKKOS mixed precision
 
   static constexpr double pzbl = 0.23;
   static constexpr double a0 = 0.46850;
@@ -77,11 +79,12 @@ namespace YAML
       using onika::physics::Quantity;
       v = exaStamp::ZBLParms{};
       if( !node.IsMap() ) { return false; }
-      exaStamp::check_yaml_keys( node , { "r1", "rc" } , "zbl parameters" );
+      exaStamp::check_yaml_keys( node , { "r1", "rc", "fp32" } , "zbl parameters" );
       if( ! node["r1"] ) { return false; }
       if( ! node["rc"] ) { return false; }
       v.r1 = node["r1"].as<Quantity>().convert();
       v.rc = node["rc"].as<Quantity>().convert();
+      if( node["fp32"] ) v.fp32 = node["fp32"].as<bool>();
       return true;
     }
   };
@@ -91,225 +94,146 @@ namespace exaStamp
 {
 using namespace exanb;
 
-ONIKA_HOST_DEVICE_FUNC inline double e_zbl(const ZBLParms& p, double r, double d1a, double d2a, double d3a, double d4a, double zze)
+// math functions in the precision T (single precision versions on host and device)
+template<class T> ONIKA_HOST_DEVICE_FUNC inline T zbl_exp(T x) { if constexpr ( sizeof(T) == 4 ) return expf(x); else return exp(x); }
+template<class T> ONIKA_HOST_DEVICE_FUNC inline T zbl_pow(T x, T y) { if constexpr ( sizeof(T) == 4 ) return powf(x,y); else return pow(x,y); }
+template<class T> ONIKA_HOST_DEVICE_FUNC inline T zbl_sqrt(T x) { if constexpr ( sizeof(T) == 4 ) return sqrtf(x); else return sqrt(x); }
+
+template<class T>
+ONIKA_HOST_DEVICE_FUNC inline T e_zbl(const ZBLParms& p, T r, T d1a, T d2a, T d3a, T d4a, T zze)
 {
+  T rinv = T(1)/r;
 
-  double d1aij = d1a;
-  double d2aij = d2a;
-  double d3aij = d3a;
-  double d4aij = d4a;
-  double zzeij = zze;
-  double rinv = 1.0/r;
+  T sum = T(p.c1)*zbl_exp(-d1a*r);
+  sum += T(p.c2)*zbl_exp(-d2a*r);
+  sum += T(p.c3)*zbl_exp(-d3a*r);
+  sum += T(p.c4)*zbl_exp(-d4a*r);
 
-  double sum = p.c1*exp(-d1aij*r);
-  sum += p.c2*exp(-d2aij*r);
-  sum += p.c3*exp(-d3aij*r);
-  sum += p.c4*exp(-d4aij*r);
-
-  double result = zzeij*sum*rinv;
-
-  return result;  
-
+  return zze*sum*rinv;
 }
 
-ONIKA_HOST_DEVICE_FUNC inline double dzbldr(const ZBLParms& p, double r, double d1a, double d2a, double d3a, double d4a, double zze)
+template<class T>
+ONIKA_HOST_DEVICE_FUNC inline T dzbldr(const ZBLParms& p, T r, T d1a, T d2a, T d3a, T d4a, T zze)
 {
+  T rinv = T(1)/r;
 
-  double d1aij = d1a;
-  double d2aij = d2a;
-  double d3aij = d3a;
-  double d4aij = d4a;
-  double zzeij = zze;
-  double rinv = 1.0/r;
+  T e1 = zbl_exp(-d1a*r);
+  T e2 = zbl_exp(-d2a*r);
+  T e3 = zbl_exp(-d3a*r);
+  T e4 = zbl_exp(-d4a*r);
 
-  double e1 = exp(-d1aij*r);
-  double e2 = exp(-d2aij*r);
-  double e3 = exp(-d3aij*r);
-  double e4 = exp(-d4aij*r);
+  T sum = T(p.c1)*e1;
+  sum += T(p.c2)*e2;
+  sum += T(p.c3)*e3;
+  sum += T(p.c4)*e4;
 
-  double sum = p.c1*e1;
-  sum += p.c2*e2;
-  sum += p.c3*e3;
-  sum += p.c4*e4;
+  T sum_p = -T(p.c1)*d1a*e1;
+  sum_p -= T(p.c2)*d2a*e2;
+  sum_p -= T(p.c3)*d3a*e3;
+  sum_p -= T(p.c4)*d4a*e4;
 
-  double sum_p = -p.c1*d1aij*e1;
-  sum_p -= p.c2*d2aij*e2;
-  sum_p -= p.c3*d3aij*e3;
-  sum_p -= p.c4*d4aij*e4;
-
-  double result = zzeij*(sum_p - sum*rinv)*rinv;
-
-  return result;
+  return zze*(sum_p - sum*rinv)*rinv;
 }
 
-ONIKA_HOST_DEVICE_FUNC inline double d2zbldr2(const ZBLParms& p, double r, double d1a, double d2a, double d3a, double d4a, double zze) {
+template<class T>
+ONIKA_HOST_DEVICE_FUNC inline T d2zbldr2(const ZBLParms& p, T r, T d1a, T d2a, T d3a, T d4a, T zze)
+{
+  T rinv = T(1)/r;
 
-  double d1aij = d1a;
-  double d2aij = d2a;
-  double d3aij = d3a;
-  double d4aij = d4a;
-  double zzeij = zze;
-  double rinv = 1.0/r;
+  T e1 = zbl_exp(-d1a*r);
+  T e2 = zbl_exp(-d2a*r);
+  T e3 = zbl_exp(-d3a*r);
+  T e4 = zbl_exp(-d4a*r);
 
-  double e1 = exp(-d1aij*r);
-  double e2 = exp(-d2aij*r);
-  double e3 = exp(-d3aij*r);
-  double e4 = exp(-d4aij*r);
+  T sum = T(p.c1)*e1;
+  sum += T(p.c2)*e2;
+  sum += T(p.c3)*e3;
+  sum += T(p.c4)*e4;
 
-  double sum = p.c1*e1;
-  sum += p.c2*e2;
-  sum += p.c3*e3;
-  sum += p.c4*e4;
+  T sum_p = T(p.c1)*e1*d1a;
+  sum_p += T(p.c2)*e2*d2a;
+  sum_p += T(p.c3)*e3*d3a;
+  sum_p += T(p.c4)*e4*d4a;
 
-  double sum_p = p.c1*e1*d1aij;
-  sum_p += p.c2*e2*d2aij;
-  sum_p += p.c3*e3*d3aij;
-  sum_p += p.c4*e4*d4aij;
+  T sum_pp = T(p.c1)*e1*d1a*d1a;
+  sum_pp += T(p.c2)*e2*d2a*d2a;
+  sum_pp += T(p.c3)*e3*d3a*d3a;
+  sum_pp += T(p.c4)*e4*d4a*d4a;
 
-  double sum_pp = p.c1*e1*d1aij*d1aij;
-  sum_pp += p.c2*e2*d2aij*d2aij;
-  sum_pp += p.c3*e3*d3aij*d3aij;
-  sum_pp += p.c4*e4*d4aij*d4aij;
+  return zze*(sum_pp + T(2)*sum_p*rinv + T(2)*sum*rinv*rinv)*rinv;
+}
 
-  double result = zzeij*(sum_pp + 2.0*sum_p*rinv +
-                         2.0*sum*rinv*rinv)*rinv;
+// ZBL with the switching polynomial between r1 and rc, all in precision T:
+//   e = t^3 (sw3 + sw4 t) + sw5, dedr = t^2 (sw1 + sw2 t), t = r - r1, with e = -Fc, dedr = -Fc', d2edr2 = -Fc''
+//   at t = tc = rc - r1:  A = (-3Fc' + tc Fc'')/tc^2 , B = (2Fc' - tc Fc'')/tc^3 , C = -Fc + tc/2 Fc' - tc^2/12 Fc''
+template<class T>
+ONIKA_HOST_DEVICE_FUNC inline void zbl_compute_energy_t(const ZBLParms& p, unsigned int za, unsigned int zb, T rij, T& e, T& de)
+{
+  const T qqr2e = T(14.399645);
+  const T qelectron = T(1);
 
-  return result;
+  T ainv = ( zbl_pow( T(za) , T(p.pzbl) ) + zbl_pow( T(zb) , T(p.pzbl) ) ) / T(p.a0);
+
+  T d1a = T(p.d1)*ainv;
+  T d2a = T(p.d2)*ainv;
+  T d3a = T(p.d3)*ainv;
+  T d4a = T(p.d4)*ainv;
+  T zze = T(za) * T(zb) * qqr2e * qelectron * qelectron;
+
+  T cut_global = T(p.rc);
+  T cut_inner = T(p.r1);
+  T tc = cut_global-cut_inner;
+  T fc = e_zbl(p, cut_global, d1a, d2a, d3a, d4a, zze);
+  T fcp = dzbldr(p, cut_global, d1a, d2a, d3a, d4a, zze);
+  T fcpp = d2zbldr2(p, cut_global, d1a, d2a, d3a, d4a, zze);
+
+  T swa = (-T(3)*fcp + tc*fcpp)/(tc*tc);
+  T swb = ( T(2)*fcp - tc*fcpp)/(tc*tc*tc);
+  T swc = -fc + (tc/T(2))*fcp - (tc*tc/T(12))*fcpp;
+
+  T sw1 = swa;
+  T sw2 = swb;
+  T sw3 = swa/T(3);
+  T sw4 = swb/T(4);
+  T sw5 = swc;
+
+  T rsq = rij * rij;
+  T cut_innersq = cut_inner * cut_inner;
+  T cut_globalsq = cut_global * cut_global;
+
+  if (rsq < cut_globalsq) {
+    T r = zbl_sqrt(rsq);
+    de = dzbldr(p,r,d1a,d2a,d3a,d4a,zze);
+    if (rsq > cut_innersq) {
+      T t = r - cut_inner;
+      de += t*t * (sw1 + sw2*t);
+    }
+    e = e_zbl(p, r, d1a, d2a, d3a, d4a, zze);
+    e += sw5;
+    if (rsq > cut_innersq) {
+      T t = r - cut_inner;
+      e += t*t*t * (sw3 + sw4*t);
+    }
+  }
 }
 
 ONIKA_HOST_DEVICE_FUNC inline void zbl_compute_energy(const ZBLParms& p, const PairPotentialMinimalParameters& pair, double rij, double& e, double& de)
 {
   assert( rij > 0. );
-  
-  double qqr2e = 14.399645;
-  double qelectron = 1.0;
-  
-  double ainv = ( pow( pair.m_atom_a.m_z , p.pzbl ) + pow( pair.m_atom_b.m_z , p.pzbl ) ) / p.a0;
-  
-  double d1a = p.d1*ainv;
-  double d2a = p.d2*ainv;
-  double d3a = p.d3*ainv;
-  double d4a = p.d4*ainv;
-  double zze = pair.m_atom_a.m_z * pair.m_atom_b.m_z * qqr2e * qelectron * qelectron;
-
-  // std::cout << "qqr2e     = " << qqr2e << std::endl;
-  // std::cout << "qelectron = " << qelectron << std::endl;
-  // std::cout << "ainv      = " << ainv << std::endl;
-  // std::cout << "d1a       = " << d1a << std::endl;
-  // std::cout << "d2a       = " << d2a << std::endl;
-  // std::cout << "d3a       = " << d3a << std::endl;
-  // std::cout << "d4a       = " << d4a << std::endl;
-  // std::cout << "zze       = " << zze << std::endl << std::endl;
-  
-  // e =  t^3 (sw3 + sw4*t) + sw5
-  //   = A/3*t^3 + B/4*t^4 + C
-  // sw3 = A/3
-  // sw4 = B/4
-  // sw5 = C
-
-  // dedr = t^2 (sw1 + sw2*t)
-  //      = A*t^2 + B*t^3
-  // sw1 = A
-  // sw2 = B
-
-  // de2dr2 = 2*A*t + 3*B*t^2
-
-  // Require that at t = tc:
-  // e = -Fc
-  // dedr = -Fc'
-  // d2edr2 = -Fc''
-
-  // Hence:
-  // A = (-3Fc' + tc*Fc'')/tc^2
-  // B = ( 2Fc' - tc*Fc'')/tc^3
-  // C = -Fc + tc/2*Fc' - tc^2/12*Fc''
-  double cut_global=p.rc;
-  double cut_inner=p.r1;
-  double tc = cut_global-cut_inner;  
-  double fc = e_zbl(p, cut_global, d1a, d2a, d3a, d4a, zze);
-  double fcp = dzbldr(p, cut_global, d1a, d2a, d3a, d4a, zze);
-  double fcpp = d2zbldr2(p, cut_global, d1a, d2a, d3a, d4a, zze);
-  
-  double swa = (-3.0*fcp + tc*fcpp)/(tc*tc);
-  double swb = ( 2.0*fcp - tc*fcpp)/(tc*tc*tc);
-  double swc = -fc + (tc/2.0)*fcp - (tc*tc/12.0)*fcpp;
-
-  double sw1 = swa;
-  double sw2 = swb;
-  double sw3 = swa/3.0;
-  double sw4 = swb/4.0;
-  double sw5 = swc;
-
-  // std::cout << "cut_global = " << cut_global << std::endl;
-  // std::cout << "cut_inner  = " << cut_inner << std::endl;
-  // std::cout << "tc         = " << tc << std::endl;
-  // std::cout << "fc         = " << fc << std::endl;
-  // std::cout << "fcp        = " << fcp << std::endl;
-  // std::cout << "fcpp       = " << fcpp << std::endl;
-  // std::cout << "sw1        = " << sw1 << std::endl;
-  // std::cout << "sw2        = " << sw2 << std::endl;
-  // std::cout << "sw3        = " << sw3 << std::endl;
-  // std::cout << "sw4        = " << sw4 << std::endl;
-  // std::cout << "sw5        = " << sw5 << std::endl << std::endl << std::endl;  
-  
-  double r,t,rsq,cut_innersq,cut_globalsq;
-  double eswitch;
-  double fswitch;
-  
-  rsq = rij * rij;
-  cut_innersq = cut_inner * cut_inner;
-  cut_globalsq = cut_global * cut_global;  
-
-  // std::cout << "rsq          = " << rsq << std::endl;
-  // std::cout << "cut_innersq  = " << cut_innersq << std::endl;
-  // std::cout << "cut_globalsq = " << cut_globalsq << std::endl << std::endl << std::endl;
-  
-  if (rsq < cut_globalsq) {
-    r = sqrt(rsq);
-    de = dzbldr(p,r,d1a,d2a,d3a,d4a,zze);
-
-    if (rsq > cut_innersq) {
-      t = r - cut_inner;
-      fswitch = t*t * (sw1 + sw2*t);
-
-      // std::cout << "t       = " << t << std::endl;
-      // std::cout << "de      = " << de << std::endl;
-      
-      de += fswitch;
-
-      // std::cout << "fswitch = " << fswitch << std::endl;
-      // std::cout << "de      = " << de << std::endl;
-      
-    }
-
-    //    de *= -1.0/r;
-    //    if (rsq < cut_innersq) {
-    //    std::cout << "rsq     = " << rsq << std::endl;      
-    //    std::cout << "de      = " << de << std::endl << std::endl;
-    //    std::cout << "rsq , de      = " << rsq << " " << de << std::endl;    
-      //    }
-    e = e_zbl(p, r, d1a, d2a, d3a, d4a, zze);
-
-    // if (r < 3.2) {
-    //   std::cout << "rij   = " << r << std::endl;
-    //   std::cout << "e_zbl = " << e << std::endl << std::endl;
-    // }    
-    e += sw5;
-
-
-    if (rsq > cut_innersq) {
-      t = r - cut_inner;
-      eswitch = t*t*t * (sw3 + sw4*t);
-      e += eswitch;
-    }
-
-  }
-
   static const double conv_energy_inv =  1e-4 * onika::physics::elementaryCharge / onika::physics::atomicMass;
-
-  e *= conv_energy_inv;
-  de *= conv_energy_inv;
-
+  if( p.fp32 )
+  {
+    float ef = 0.0f , def = 0.0f;
+    zbl_compute_energy_t<float>( p, pair.m_atom_a.m_z, pair.m_atom_b.m_z, float(rij), ef, def );
+    e = double(ef) * conv_energy_inv;
+    de = double(def) * conv_energy_inv;
+  }
+  else
+  {
+    zbl_compute_energy_t<double>( p, pair.m_atom_a.m_z, pair.m_atom_b.m_z, rij, e, de );
+    e *= conv_energy_inv;
+    de *= conv_energy_inv;
+  }
 }
 
 }

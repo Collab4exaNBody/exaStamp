@@ -38,6 +38,8 @@ add_subdirectory(pod)
 add_subdirectory(polymlp)
 # Spectral Neighbor Analysis Potential
 add_subdirectory(snap)
+# Spectral Neighbor Analysis Potential (staged GPU-oriented force kernel)
+add_subdirectory(snapoptim)
 # Spectral Neighbor Analysis Potential (Legacy version)
 add_subdirectory(snaplegacy)
 # Spectral Neighbor Analysis Potential (external source version)
