@@ -49,7 +49,30 @@ namespace exaStamp
     e = 4. * p.epsilon * (ratio12-ratio6) ;
     de = ( -24. * p.epsilon * (2.*ratio12-ratio6) ) / r;
   }
-  
+
+  // Force-only r^2 form, used by lj_compute_force_ell on the steps that need no energy nor virial
+  // (USTAMP_POTENTIAL_FORCE_R2 in potential.h). Same formula as LAMMPS lj/cut: one division, no square root.
+  // lj_force_r2 returns (dE/dr)/r, the de/r of lj_compute_energy: f_i += lj_force_r2(d2) * (r_j - r_i).
+  struct LennardJonesR2Parms
+  {
+    double lj1 = 0.0; // 48 epsilon sigma^12
+    double lj2 = 0.0; // 24 epsilon sigma^6
+  };
+
+  inline LennardJonesR2Parms lj_force_r2_params(const LennardJonesParms& p)
+  {
+    const double s6 = p.sigma * p.sigma * p.sigma * p.sigma * p.sigma * p.sigma;
+    return LennardJonesR2Parms{ 48. * p.epsilon * s6 * s6 , 24. * p.epsilon * s6 };
+  }
+
+  ONIKA_HOST_DEVICE_FUNC
+  inline double lj_force_r2(const LennardJonesR2Parms& p, double d2)
+  {
+    const double r2inv = 1.0 / d2;
+    const double r6inv = r2inv * r2inv * r2inv;
+    return r6inv * ( p.lj2 - p.lj1 * r6inv ) * r2inv;
+  }
+
 }
 
 // Yaml conversion operators, allows to read potential parameters from config file

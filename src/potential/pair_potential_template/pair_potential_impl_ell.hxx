@@ -25,6 +25,10 @@ under the License.
 // Limits: no pair weights (compact_nbh_weight), chunk size 1, full lists. Use it in place of the
 // <potential>_compute_force operator, e.g. 'compute_force: lj_compute_force_ell' with a lj_compute_force_ell block.
 // Copied from the ELL scheme of exaNBody branch hip-optim-lj (lennard_jones_force_ell), generalized to all pair potentials.
+// Energy and virial: computed only when trigger_thermo_state is true (or absent), as LAMMPS does on its eflag/vflag
+// steps; the other steps compute forces only. On those steps a potential that defines USTAMP_POTENTIAL_FORCE_R2 (and
+// USTAMP_POTENTIAL_FORCE_R2_PARAMS) in its potential.h uses that r^2 form instead of ForceOp (e.g. LJ: one division,
+// no square root, like LAMMPS lj/cut), unless force_r2 is false. The r^2 form changes round-off only.
 
 #define OPERATOR_NAME_STR USTAMP_STR(OPERATOR_NAME)
 #define PRIV_NAMESPACE_NAME USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_details)
@@ -120,6 +124,57 @@ namespace exaStamp
         }
       }
     };
+
+#   ifdef USTAMP_POTENTIAL_FORCE_R2
+    using EllR2Params = decltype( USTAMP_POTENTIAL_FORCE_R2_PARAMS( USTAMP_POTENTIAL_PARAMS{} ) );
+
+    // force-only steps: block = cell, one thread per particle, f_i += (dE/dr)/r (d2) * (r_j - r_i)
+    template<class CellsT, class XFormT>
+    struct EllPairForceR2Functor
+    {
+      CellsT m_cells;
+      const size_t * m_offset = nullptr;
+      const EllPackedPos * m_pos = nullptr;
+      const uint32_t * m_nbh = nullptr;
+      const uint32_t * m_count = nullptr;
+      size_t m_stride = 0;
+      IJK m_dims = {0,0,0};
+      double m_rcut2 = 0.0;
+      XFormT m_xform = {};
+      EllR2Params m_p = {};
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
+      {
+        const size_t cell = grid_ijk_to_index( m_dims , IJK{ c.x , c.y , c.z } );
+        const unsigned int n = m_cells[cell].size();
+        double * __restrict__ fx = m_cells[cell][field::fx];
+        double * __restrict__ fy = m_cells[cell][field::fy];
+        double * __restrict__ fz = m_cells[cell][field::fz];
+        const size_t base = m_offset[cell];
+        for(unsigned int p=ONIKA_CU_THREAD_IDX; p<n; p+=ONIKA_CU_BLOCK_SIZE)
+        {
+          const size_t i = base + p;
+          const EllPackedPos a = m_pos[i];
+          const unsigned int nn = m_count[i];
+          double sx = 0.0, sy = 0.0, sz = 0.0;
+          for(unsigned int j=0;j<nn;j++)
+          {
+            const EllPackedPos b = m_pos[ m_nbh[ size_t(j) * m_stride + i ] ];
+            const Vec3d dr = m_xform.transformCoord( Vec3d{ b.x - a.x , b.y - a.y , b.z - a.z } );
+            const double d2 = norm2(dr);
+            if( d2 > 0.0 && d2 <= m_rcut2 )
+            {
+              const double de_r = USTAMP_POTENTIAL_FORCE_R2( m_p , d2 );
+              sx += de_r * dr.x;
+              sy += de_r * dr.y;
+              sz += de_r * dr.z;
+            }
+          }
+          fx[p] += sx; fy[p] += sy; fz[p] += sz;
+        }
+      }
+    };
+#   endif
   }
 }
 
@@ -136,6 +191,10 @@ namespace onika
     { static inline constexpr bool CudaCompatible = true; };
     template<class CellsT, class XFormT, bool E, bool V> struct BlockParallelForFunctorTraits< exaStamp::PRIV_NAMESPACE_NAME::EllPairForceFunctor<CellsT,XFormT,E,V> >
     { static inline constexpr bool CudaCompatible = USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_ell_cuda); };
+#   ifdef USTAMP_POTENTIAL_FORCE_R2
+    template<class CellsT, class XFormT> struct BlockParallelForFunctorTraits< exaStamp::PRIV_NAMESPACE_NAME::EllPairForceR2Functor<CellsT,XFormT> >
+    { static inline constexpr bool CudaCompatible = USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_ell_cuda); };
+#   endif
   }
 }
 
@@ -165,6 +224,8 @@ namespace exaStamp
     ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is rebuilt at every call"} );
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( EllNeighborsCache         , ell_neighbors        , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"energy and virial needed at this step (absent: always computed)"} );
+    ADD_SLOT( bool                      , force_r2             , INPUT , true , DocString{"steps without energy/virial: use the potential's r^2 force form if it has one"} );
 
     EllBuffer<EllPackedPos> m_pos;
 
@@ -172,7 +233,8 @@ namespace exaStamp
     inline std::string documentation() const override final
     {
       return std::string("Same as ") + USTAMP_STR(USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_compute_force))
-           + ", with ELL neighbor lists decoded once per list rebuild (faster GPU pair loop, identical results). No pair weights.";
+           + ", with ELL neighbor lists decoded once per list rebuild (faster GPU pair loop), energy and virial only on the steps"
+           " that need them (trigger_thermo_state), r^2 force form on the other steps if the potential has one. No pair weights.";
     }
 
     inline void execute() override final
@@ -226,19 +288,50 @@ namespace exaStamp
       onika::parallel::ParallelExecutionSpace<3> force_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
       onika::parallel::block_parallel_for( all_cells, PRIV_NAMESPACE_NAME::EllPackPositionsFunctor<CellsT>{ cells, offset, m_pos.data(), dims }, parallel_execution_context("pack") );
 
-      // 3. pair forces
+      // 3. pair forces: energy and virial only when needed (trigger_thermo_state true or absent)
       const double rcut2 = (*rcut) * (*rcut);
+      const bool need_ev = ! trigger_thermo_state.has_value() || *trigger_thermo_state;
+      if( need_ev ) launch_force<has_ep_field,has_virial_field>( force_cells, cells, offset, ell, dims, rcut2, force_op );
+#     ifdef USTAMP_POTENTIAL_FORCE_R2
+      else if( *force_r2 ) launch_force_r2( force_cells, cells, offset, ell, dims, rcut2, USTAMP_POTENTIAL_FORCE_R2_PARAMS( *parameters ) );
+#     endif
+      else launch_force<false,false>( force_cells, cells, offset, ell, dims, rcut2, force_op );
+    }
+
+  private:
+    template<bool HasEp, bool HasVirial, class CellsT>
+    inline void launch_force( const onika::parallel::ParallelExecutionSpace<3>& force_cells, CellsT cells, const size_t * offset,
+                              const EllNeighbors& ell, IJK dims, double rcut2, const ForceOp& force_op )
+    {
       if( domain->xform_is_identity() )
       {
-        using F = PRIV_NAMESPACE_NAME::EllPairForceFunctor<CellsT,NullXForm,has_ep_field,has_virial_field>;
+        using F = PRIV_NAMESPACE_NAME::EllPairForceFunctor<CellsT,NullXForm,HasEp,HasVirial>;
         onika::parallel::block_parallel_for( force_cells, F{ cells, offset, m_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, NullXForm{}, force_op }, parallel_execution_context("force") );
       }
       else
       {
-        using F = PRIV_NAMESPACE_NAME::EllPairForceFunctor<CellsT,LinearXForm,has_ep_field,has_virial_field>;
+        using F = PRIV_NAMESPACE_NAME::EllPairForceFunctor<CellsT,LinearXForm,HasEp,HasVirial>;
         onika::parallel::block_parallel_for( force_cells, F{ cells, offset, m_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, LinearXForm{ domain->xform() }, force_op }, parallel_execution_context("force") );
       }
     }
+
+#   ifdef USTAMP_POTENTIAL_FORCE_R2
+    template<class CellsT>
+    inline void launch_force_r2( const onika::parallel::ParallelExecutionSpace<3>& force_cells, CellsT cells, const size_t * offset,
+                                 const EllNeighbors& ell, IJK dims, double rcut2, const PRIV_NAMESPACE_NAME::EllR2Params& rp )
+    {
+      if( domain->xform_is_identity() )
+      {
+        using F = PRIV_NAMESPACE_NAME::EllPairForceR2Functor<CellsT,NullXForm>;
+        onika::parallel::block_parallel_for( force_cells, F{ cells, offset, m_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, NullXForm{}, rp }, parallel_execution_context("force") );
+      }
+      else
+      {
+        using F = PRIV_NAMESPACE_NAME::EllPairForceR2Functor<CellsT,LinearXForm>;
+        onika::parallel::block_parallel_for( force_cells, F{ cells, offset, m_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, LinearXForm{ domain->xform() }, rp }, parallel_execution_context("force") );
+      }
+    }
+#   endif
   };
 
   namespace TemplateHelper
