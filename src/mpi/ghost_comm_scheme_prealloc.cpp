@@ -33,6 +33,8 @@ under the License.
 #include <exanb/mpi/update_ghosts_comm_manager.h>
 
 #include <mpi.h>
+#include <cstring>
+#include <type_traits>
 #include <onika/mpi/data_types.h>
 
 /*
@@ -303,6 +305,12 @@ namespace exaStamp
       std::vector< MPI_Request > requests( total_requests , MPI_REQUEST_NULL );
       total_requests = 0;
 
+      // Receive into host buffers, then copy into m_receives. m_receives is managed memory (CudaMMVector), and with
+      // GPU-aware MPI (MPICH_GPU_SUPPORT_ENABLED=1) Cray MPICH's GTL fails on managed buffers between two ranks of
+      // the same node (hsa_agent_get_info error 4100). Only a few KB per rebuild: the copy costs nothing.
+      static_assert( std::is_same_v< GhostCellReceiveScheme , uint64_t > );
+      std::vector< std::vector<uint64_t> > receive_buffer( nprocs );
+
       // alocate receive buffers and start async receives and sends
       size_t active_recvs=0, active_sends=0;
       for(int p=0;p<nprocs;p++)
@@ -312,8 +320,8 @@ namespace exaStamp
         {
           if( recv_count[p] > 0 )
           {
-            //receive_buffer[p].resize( recv_count[p] );
-            MPI_Irecv( comm_scheme.m_partner[p].m_receives.data() /*receive_buffer[p].data()*/ , recv_count[p], mpi_datatype<uint64_t>(), p, comm_tag, comm, & requests[total_requests++] );
+            receive_buffer[p].resize( recv_count[p] );
+            MPI_Irecv( receive_buffer[p].data() , recv_count[p], mpi_datatype<uint64_t>(), p, comm_tag, comm, & requests[total_requests++] );
             ++ active_recvs;
           }
           if( send_count[p] > 0 )
@@ -343,6 +351,12 @@ namespace exaStamp
       std::vector<MPI_Status> request_status_array( total_requests );
       MPI_Waitall( total_requests , requests.data() , request_status_array.data() );
       for(auto & sbuf : send_buffer) sbuf.clear();
+      for(int p=0;p<nprocs;p++)
+      {
+        if( p != rank && recv_count[p] > 0 )
+          std::memcpy( comm_scheme.m_partner[p].m_receives.data() , receive_buffer[p].data() , recv_count[p] * sizeof(uint64_t) );
+      }
+      receive_buffer.clear();
       active_sends = 0;
       active_recvs = 0;
       /********************************************************************/
