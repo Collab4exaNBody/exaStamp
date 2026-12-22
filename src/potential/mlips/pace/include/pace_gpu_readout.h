@@ -45,6 +45,7 @@ under the License.
 #include <map>
 #include <queue>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace exaStamp
@@ -53,7 +54,7 @@ namespace exaStamp
   {
     static constexpr int kPaceRow = 64;                // entries per row = threads per block
     static constexpr uint16_t kPaceConj = 0x8000;
-    static constexpr int kPaceMaxHigh = 6;             // largest rank
+    static constexpr int kPaceMaxHigh = 8;             // largest rank
 
     // host tables; NS: source slots of the kernel (slot NS holds the constant 1)
     struct PaceReadoutTables
@@ -62,6 +63,7 @@ namespace exaStamp
       std::string why;
       int NS = 0, np = 0;                   // np: densities
       int npair = 0, nleaf = 0, nhigh = 0;  // before padding (information)
+      int max_rank = 0;                     // of the monomials taken one by one
       std::vector<uint16_t> pair_f;         // [row][2][64] factors a, b
       std::vector<double> pair_c;           // [row][np][64]
       std::vector<int> pair_row;            // [row][2] first leaf line, number of leaf lines
@@ -172,6 +174,7 @@ namespace exaStamp
       // rows of higher ranks
       std::stable_sort( high.begin(), high.end(), [](const Mono& a, const Mono& b) { return a.f.size() > b.f.size(); } );
       F.nhigh = int( high.size() );
+      F.max_rank = high.empty() ? 0 : int( high[0].f.size() );
       for(int r=0;r*R<F.nhigh;r++)
       {
         F.high_rank.push_back( int( high[r*R].f.size() ) );
@@ -276,7 +279,16 @@ namespace exaStamp
       }
     }
 
-    template<int NS, int NP>
+    // f( integral_constant D ) for the rank D = d of a row, 4 <= d <= MR
+    template<int D, int MR, class F>
+    ONIKA_HOST_DEVICE_FUNC inline __attribute__((always_inline)) void pace_for_rank( int d, const F& f )
+    {
+      if constexpr ( D < MR ) { if( d == D ) f( std::integral_constant<int,D>{} ); else pace_for_rank<D+1,MR>( d , f ); }
+      else f( std::integral_constant<int,MR>{} );
+    }
+
+    // MR: largest rank of the model (the registers of the largest compiled rank are paid by every model)
+    template<int NS, int NP, int MR>
     struct PaceReadoutFunctor
     {
       mlip_ace::AceView t;
@@ -330,7 +342,8 @@ namespace exaStamp
           {
             const uint16_t* f = rv.high_f + size_t(r)*kPaceMaxHigh*R + s;
             const int d = rv.high_rank[r];
-            const double v = d == 4 ? pace_high_value<4>( A , f ) : ( d == 5 ? pace_high_value<5>( A , f ) : pace_high_value<6>( A , f ) );
+            double v = 0.0;
+            pace_for_rank<4,MR>( d , [&]( auto D ) __attribute__((always_inline)) { v = pace_high_value<decltype(D)::value>( A , f ); } );
             for(int p=0;p<NP;p++) rho[p] += rv.high_c[ ( size_t(r)*NP + p ) * R + s ] * v;
           }
         }
@@ -381,9 +394,7 @@ namespace exaStamp
             const int d = rv.high_rank[r];
             double th = 0.0;
             for(int p=0;p<NP;p++) th += w[p] * rv.high_c[ ( size_t(r)*NP + p ) * R + s ];
-            if( d == 4 ) pace_high_adjoint<4>( A , W , f , th );
-            else if( d == 5 ) pace_high_adjoint<5>( A , W , f , th );
-            else pace_high_adjoint<6>( A , W , f , th );
+            pace_for_rank<4,MR>( d , [&]( auto D ) __attribute__((always_inline)) { pace_high_adjoint<decltype(D)::value>( A , W , f , th ); } );
           }
         }
         ONIKA_CU_BLOCK_SYNC();
@@ -397,6 +408,6 @@ namespace onika
 {
   namespace parallel
   {
-    template<int NS, int NP> struct BlockParallelForFunctorTraits< exaStamp::pace_gpu::PaceReadoutFunctor<NS,NP> > { static inline constexpr bool CudaCompatible = true; };
+    template<int NS, int NP, int MR> struct BlockParallelForFunctorTraits< exaStamp::pace_gpu::PaceReadoutFunctor<NS,NP,MR> > { static inline constexpr bool CudaCompatible = true; };
   }
 }

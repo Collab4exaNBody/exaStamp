@@ -45,6 +45,8 @@ namespace exaStamp
     ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( exaStamp::EllNeighborsCache  , ell_neighbors   , INPUT_OUTPUT , exaStamp::EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+    ADD_SLOT( bool                      , single_pass     , INPUT        , true , DocString{"GPU, ELL list: bonds gathered in one pass, without counting them first (more memory)"} );
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"GPU: the virial is computed only when true (thermo, dump, restart, ... due at this step); always computed if absent"} );
     ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED );
     ADD_SLOT( PodContext                , pod_ctx         , INPUT_OUTPUT , REQUIRED , DocString{"model built by pod_init"} );
@@ -94,17 +96,19 @@ Per-atom energy: the site energy E_i of the model. Per-atom virial: the whole vi
       // GPU: gather, kernels and scatter on the device; else everything on the host (OpenMP)
       const mlip_utils::OnikaLauncher<PodForce> pec{ this };
       const bool gpu = onika::parallel::functor_gpu_support_v< mlip_pod::pod_onika::BasisFunctor<false> > && pec.gpu();
+      const bool want_virial = has_virial_field && ( trigger_thermo_state.has_value() ? *trigger_thermo_state : true );
       mlip_utils::MlipEllOptions ell_opt;
       if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
       {
         ell_opt.ell = & ell_neighbors->state();
         ell_opt.build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
         ell_opt.streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+        ell_opt.single_pass = *single_pass;
       }
-      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.type_map, T.ne, T.rcut, has_virial_field, ctx.flat, bv, out, pec, &ell_opt );
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.type_map, T.ne, T.rcut, want_virial, ctx.flat, bv, out, pec, &ell_opt );
       else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.type_map, T.rcut, has_virial_field, ctx.flat, bv, out, nth );
       mlip_pod::pod_onika_compute( T, ctx.buf, bv, out, gpu, ctx.mem_gb, pec );
-      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, want_virial, pec );
       else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
     }
   };

@@ -79,6 +79,17 @@ namespace exaStamp
       double* virial_atom = nullptr;          // [n_nodes][6] xx yy zz xy xz yz, or nullptr
     };
 
+    // array of the device gather that the host never reads: device memory (EllBuffer), grown without copy or initialization.
+    // A copy starts empty (the contexts that hold a FlatBonds stay copyable), the gather fills it again
+    template<class T>
+    struct GatherBuffer : public exaStamp::EllBuffer<T>
+    {
+      GatherBuffer() = default;
+      GatherBuffer(const GatherBuffer&) {}
+      GatherBuffer& operator = (const GatherBuffer& o) { if( this != &o ) this->release(); return *this; }
+      inline void grow( size_t n ) { this->reserve( n , true ); }
+    };
+
     // storage of the flat arrays, kept from step to step
     struct FlatBonds
     {
@@ -95,20 +106,22 @@ namespace exaStamp
       onika::memory::CudaMMVector<int> elem;        // [ntypes] central atoms of each model type, then insertion cursors
       onika::memory::CudaMMVector<int64_t> part;    // block sums of the bond counts
       // device gather from the ELL list only
-      onika::memory::CudaMMVector<uint32_t> cell_of;   // [n] cell of each particle (refreshed with the ELL list)
-      onika::memory::CudaMMVector<double> pos4;        // [4n] x, y, z, model type (every call)
+      GatherBuffer<uint32_t> cell_of;   // [n] cell of each particle (refreshed with the ELL list)
+      GatherBuffer<double> pos4;        // [4n] x, y, z, model type (every call)
       uint64_t ell_builds_seen = std::numeric_limits<uint64_t>::max();
       // single-pass gather: slots by the lengths of the ELL rows and central atoms, refreshed with the ELL list
-      onika::memory::CudaMMVector<int64_t> cap_offset;
-      onika::memory::CudaMMVector<int> cap_central;
-      onika::memory::CudaMMVector<int> nb;             // [n] bonds of each atom (every call)
+      GatherBuffer<int64_t> cap_offset;
+      GatherBuffer<int> cap_central;
+      GatherBuffer<int> nb;             // [n] bonds of each atom (every call)
+      GatherBuffer<int> cap_nbh;        // nbh and rij of the ELL gather (with unused slots if single pass)
+      GatherBuffer<double> cap_rij;
       uint64_t cap_builds_seen = std::numeric_limits<uint64_t>::max();
       int cap_ncentral = 0;
       int64_t cap_nbonds = 0;
     };
 
     // device gather candidates from the shared ELL list (include/exaStamp/ell_neighbors.h) instead of the chunk streams:
-    // decoded once per neighbor list build, one thread per particle; same bonds in the same order (the ELL rows keep
+    // decoded once per neighbor list build, one thread per particle (the host must not read the bonds: device memory); same bonds in the same order (the ELL rows keep
     // the stream order). Needs chunk size 1.
     struct MlipEllOptions
     {
@@ -535,8 +548,13 @@ namespace exaStamp
       }
     };
 
-    // grows v to n elements at least (shrinking or keeping the size touches no element: no host access to device data)
-    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
+    // grows v to n elements at least, contents lost (keeping the size touches no element: no host access to device data)
+    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n)
+    {
+      if( v.size() >= n ) return;
+      onika::memory::CudaMMVector<T>().swap( v );
+      v.resize( n + n / 16 );
+    }
 
     // device version of gather_bonds. ntypes: number of model types. pec: launcher of the calling operator
     // (mlip_onika_launch.h). Central atoms are ordered by model type in bv.central_atoms.
@@ -574,13 +592,13 @@ namespace exaStamp
         ell.update( grid, chunk_neighbors, ell_opt->build_id, ell_opt->streams_on_gpu, gl, pec.gpu(),
                     [&pec](){ return pec.op->parallel_execution_context("mlip_ell"); }, "mlip_flat_bonds" );
         if( ell.stride() != n_nodes ) fatal_error() << "MLIP flat bonds: ELL list of " << ell.stride() << " atoms for " << n_nodes << std::endl;
-        if( fb.ell_builds_seen != ell.m_nb_builds || fb.cell_of.size() < n_nodes )
+        if( fb.ell_builds_seen != ell.m_nb_builds || fb.cell_of.capacity() < n_nodes )
         {
-          grow( fb.cell_of, std::max( n_nodes , size_t(1) ) );
+          fb.cell_of.grow( std::max( n_nodes , size_t(1) ) );
           pec.flat( ncells , EllCellOfFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), fb.cell_of.data() } , "mlip_ell_cell_of" );
           fb.ell_builds_seen = ell.m_nb_builds;
         }
-        grow( fb.pos4, 4 * std::max( n_nodes , size_t(1) ) );
+        fb.pos4.grow( 4 * std::max( n_nodes , size_t(1) ) );
         pec.flat( n_nodes , EllPackFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), fb.cell_of.data(),
                                                                             fb.sp_type.data(), int( species_type.size() ), fb.pos4.data(), fb.type.data() } , "mlip_ell_pack" );
         GatherEllFunctor ef;
@@ -588,9 +606,9 @@ namespace exaStamp
         ef.dims = grid.dimension(); ef.gl = gl; ef.xform = domain.xform(); ef.identity = domain.xform_is_identity(); ef.rc2 = rcut * rcut;
         if( ell_opt->single_pass )
         {
-          if( fb.cap_builds_seen != ell.m_nb_builds || fb.cap_offset.size() < n_nodes + 1 )
+          if( fb.cap_builds_seen != ell.m_nb_builds || fb.cap_offset.capacity() < n_nodes + 1 )
           {
-            grow( fb.cap_offset, n_nodes + 1 );
+            fb.cap_offset.grow( n_nodes + 1 );
             EllCapFunctor cf;
             cf.pos4 = fb.pos4.data(); cf.cell_of = fb.cell_of.data(); cf.ecount = ell.count(); cf.dims = grid.dimension(); cf.gl = gl;
             cf.offset = fb.cap_offset.data(); cf.elem = fb.elem.data();
@@ -604,20 +622,20 @@ namespace exaStamp
               for(size_t b=0;b<nblk;b++) { const int64_t s = fb.part[b]; fb.part[b] = fb.cap_nbonds; fb.cap_nbonds += s; }
               pec.flat( nblk , ScanOffsetFunctor{ fb.cap_offset.data(), fb.part.data(), n_nodes } , "mlip_gather_scan" );
             }
-            grow( fb.cap_central, std::max( fb.cap_ncentral , 1 ) );
+            fb.cap_central.grow( std::max( fb.cap_ncentral , 1 ) );
             cf.central = fb.cap_central.data();
             pec.flat( n_nodes , cf , "mlip_gather_slots" );
             fb.cap_builds_seen = ell.m_nb_builds;
           }
-          grow( fb.nb, std::max( n_nodes , size_t(1) ) );
-          grow( fb.nbh, std::max( fb.cap_nbonds , int64_t(1) ) );
-          grow( fb.rij, 3 * std::max( fb.cap_nbonds , int64_t(1) ) );
-          ef.offset = fb.cap_offset.data(); ef.nb = fb.nb.data(); ef.j = fb.nbh.data(); ef.rij = fb.rij.data();
+          fb.nb.grow( std::max( n_nodes , size_t(1) ) );
+          fb.cap_nbh.grow( std::max( fb.cap_nbonds , int64_t(1) ) );
+          fb.cap_rij.grow( 3 * std::max( fb.cap_nbonds , int64_t(1) ) );
+          ef.offset = fb.cap_offset.data(); ef.nb = fb.nb.data(); ef.j = fb.cap_nbh.data(); ef.rij = fb.cap_rij.data();
           ef.f = fb.f.data(); ef.energy_atom = fb.energy_atom.data(); ef.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
           pec.flat( n_nodes , ef , "mlip_gather_fill" );
           bv = BondsView{};
           bv.n_central = fb.cap_ncentral; bv.central_atoms = fb.cap_central.data(); bv.n_nodes = int( n_nodes );
-          bv.type = fb.type.data(); bv.offset = fb.cap_offset.data(); bv.j = fb.nbh.data(); bv.rij = fb.rij.data(); bv.nb = fb.nb.data();
+          bv.type = fb.type.data(); bv.offset = fb.cap_offset.data(); bv.j = fb.cap_nbh.data(); bv.rij = fb.cap_rij.data(); bv.nb = fb.nb.data();
           out = OutputsView{};
           out.f = fb.f.data(); out.energy_atom = fb.energy_atom.data(); out.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
           return;
@@ -634,14 +652,14 @@ namespace exaStamp
           pec.flat( nblk , ScanOffsetFunctor{ fb.offset.data(), fb.part.data(), n_nodes } , "mlip_gather_scan" );
         }
         grow( fb.central_atoms, std::max( ncentral , 1 ) );
-        grow( fb.nbh, std::max( nbonds , int64_t(1) ) );
-        grow( fb.rij, 3 * std::max( nbonds , int64_t(1) ) );
-        ef.central_atoms = fb.central_atoms.data(); ef.j = fb.nbh.data(); ef.rij = fb.rij.data();
+        fb.cap_nbh.grow( std::max( nbonds , int64_t(1) ) );
+        fb.cap_rij.grow( 3 * std::max( nbonds , int64_t(1) ) );
+        ef.central_atoms = fb.central_atoms.data(); ef.j = fb.cap_nbh.data(); ef.rij = fb.cap_rij.data();
         ef.f = fb.f.data(); ef.energy_atom = fb.energy_atom.data(); ef.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
         pec.flat( n_nodes , ef , "mlip_gather_fill" );
         bv = BondsView{};
         bv.n_central = ncentral; bv.central_atoms = fb.central_atoms.data(); bv.n_nodes = int( n_nodes );
-        bv.type = fb.type.data(); bv.offset = fb.offset.data(); bv.j = fb.nbh.data(); bv.rij = fb.rij.data();
+        bv.type = fb.type.data(); bv.offset = fb.offset.data(); bv.j = fb.cap_nbh.data(); bv.rij = fb.cap_rij.data();
         out = OutputsView{};
         out.f = fb.f.data(); out.energy_atom = fb.energy_atom.data(); out.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
         return;

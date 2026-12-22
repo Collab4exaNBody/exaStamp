@@ -54,6 +54,8 @@ namespace exaStamp
     ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( exaStamp::EllNeighborsCache  , ell_neighbors   , INPUT_OUTPUT , exaStamp::EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+    ADD_SLOT( bool                      , single_pass     , INPUT        , true , DocString{"GPU, ELL list: bonds gathered in one pass, without counting them first (more memory)"} );
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"GPU: energies and virial are computed only when true (thermo, dump, restart, ... due at this step); always computed if absent"} );
     ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED );
     ADD_SLOT( Ye3tContext               , ye3t_ctx        , INPUT_OUTPUT , REQUIRED , DocString{"model built by ye3t_init"} );
@@ -108,15 +110,19 @@ Per-atom energy: the atomic energy E_i of the model. Per-atom virial: the whole 
       const bool gpu = onika::parallel::functor_gpu_support_v< mlip_ace::ace_onika::BasisFunctor > && pec.gpu();
       
       auto T0 = std::chrono::steady_clock::now();
+      const bool need_ev = trigger_thermo_state.has_value() ? *trigger_thermo_state : true;
+      const bool want_virial = has_virial_field && need_ev;
       mlip_utils::MlipEllOptions ell_opt;
       if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
       {
         ell_opt.ell = & ell_neighbors->state();
         ell_opt.build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
         ell_opt.streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+        ell_opt.single_pass = *single_pass;
       }
-      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.ntypes(), ctx.rcut, has_virial_field, ctx.flat, bv, out, pec, &ell_opt );
+      if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.ntypes(), ctx.rcut, want_virial, ctx.flat, bv, out, pec, &ell_opt );
       else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.rcut, has_virial_field, ctx.flat, bv, out, nth );
+      if( gpu && !need_ev && !ctx.tagged ) out.energy_atom = nullptr;   // forces only (the tagged kernel always adds its energy)
       if( prof ) tg += std::chrono::duration<double>( std::chrono::steady_clock::now() - T0 ).count();
       int n_rho = 0;
       if( ctx.tables )
@@ -131,7 +137,9 @@ Per-atom energy: the atomic energy E_i of the model. Per-atom virial: the whole 
         {
           const bool first = !m_gpu_tables.built;
           fast = pace_gpu::pace_gpu_prepare( T, m_gpu_tables );
-          if( first ) lout << "ye3t_force: " << ( fast ? std::string("register-resident GPU kernels") : "shared ACE GPU kernels (" + m_gpu_tables.why + ")" ) << std::endl;
+          if( first ) lout << "ye3t_force: " << ( fast ? "register-resident GPU kernels, shape lmax " + std::to_string( m_gpu_tables.LM ) + " nradmax " + std::to_string( m_gpu_tables.NR ) + " nradbase " + std::to_string( m_gpu_tables.NB )
+                                                        + ( m_gpu_tables.readout.ok ? ", readout: " + std::to_string( m_gpu_tables.readout.npair ) + " shared pairs, " + std::to_string( m_gpu_tables.readout.nleaf ) + " leaves, "
+                                                            + std::to_string( m_gpu_tables.readout.nhigh ) + " products of rank > 3" : ", tree readout (" + m_gpu_tables.readout.why + ")" ) : "shared ACE GPU kernels (" + m_gpu_tables.why + ")" ) << std::endl;
         }
         if( fast )
         {
@@ -164,7 +172,7 @@ Per-atom energy: the atomic energy E_i of the model. Per-atom virial: the whole 
         mlip_ye3t::ye3t_tagged_compute( *ctx.tagged, ctx.tbuf, bv, out, gpu, ctx.mem_gb, pec );
       }
       T0 = std::chrono::steady_clock::now();
-      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, has_virial_field, pec );
+      if( gpu ) mlip_utils::scatter_outputs_gpu( *grid, ctx.flat, want_virial, pec, need_ev );
       else mlip_utils::scatter_outputs( *grid, ctx.flat, nth );
       if( prof ) { ts += std::chrono::duration<double>( std::chrono::steady_clock::now() - T0 ).count(); std::fprintf( stderr, "YE3T_PROF gather %.3f s scatter %.3f s\n", tg, ts ); }
     }

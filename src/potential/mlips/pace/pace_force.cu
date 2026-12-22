@@ -52,6 +52,7 @@ namespace exaStamp
     ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( exaStamp::EllNeighborsCache  , ell_neighbors   , INPUT_OUTPUT , exaStamp::EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+    ADD_SLOT( bool                      , single_pass     , INPUT        , false , DocString{"GPU, ELL list: bonds gathered in one pass, without counting them first (more memory; slower for PACE: its basis kernel reads the bonds of 64 atoms at a time, faster when they are contiguous)"} );
     ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
     ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED );
     ADD_SLOT( PaceContext               , pace_ctx        , INPUT_OUTPUT , REQUIRED , DocString{"model built by pace_init"} );
@@ -104,6 +105,7 @@ Per-atom energy: the atomic energy E_i of the model. Per-atom virial: the whole 
         ell_opt.ell = & ell_neighbors->state();
         ell_opt.build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
         ell_opt.streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+        ell_opt.single_pass = *single_pass;
       }
       if( gpu ) mlip_utils::gather_bonds_gpu( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.ntypes(), ctx.rcut, want_virial, ctx.flat, bv, out, pec, &ell_opt );
       else mlip_utils::gather_bonds( *grid, *chunk_neighbors, *domain, ctx.species_type, ctx.rcut, want_virial, ctx.flat, bv, out, nth );

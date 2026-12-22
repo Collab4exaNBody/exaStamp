@@ -46,7 +46,8 @@ under the License.
 #include <cstring>
 
 // compiled shapes (LM, NR, NB)
-#define PACE_GPU_SHAPES(X) X(6,5,16)
+// the first that fits the model is used: smallest first
+#define PACE_GPU_SHAPES(X) X(4,4,4) X(6,5,16)
 
 namespace exaStamp
 {
@@ -107,7 +108,7 @@ namespace exaStamp
         {
           const int i = ch.order[c0+a];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           double ar[NR][L+1], ai[NR][L+1], a1[NB];
 #         pragma unroll
           for(int n=0;n<NR;n++)
@@ -186,7 +187,7 @@ namespace exaStamp
         const int B = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
         const int i = ch.order[c0+a];
         const int64_t b0 = bv.offset[i];
-        const int jnum = int( bv.offset[i+1] - b0 );
+        const int jnum = int( bv.end( i ) - b0 );
         const AceBond& b = t.bonds[0];
         // shared: dense dE/dA of the atom times the norms; reused for the final reduction
         static constexpr int NSH = ( NW > 9 * kPaceWave ) ? NW : 9 * kPaceWave;
@@ -306,8 +307,13 @@ namespace exaStamp
         const size_t nblk = ( size_t(nc) + kPaceWave - 1 ) / kPaceWave * ( LM + 1 );
         onika::parallel::block_parallel_for( nblk , PaceBasisFunctor<LM,NR,NB>{ tv, bv, ch, fv, c0, nc } , pec.op->parallel_execution_context("pace_basis") , bo );
         if( !team ) pec.flat( nc , ReadoutFunctor{ tv, bv, ch, out, c0 } , "ace_readout" );
-        else if( F.readout.np == 1 ) onika::parallel::block_parallel_for( size_t(nc) , PaceReadoutFunctor<NS,1>{ tv, bv, ch, out, rv, c0 } , pec.op->parallel_execution_context("pace_readout") , bo );
-        else onika::parallel::block_parallel_for( size_t(nc) , PaceReadoutFunctor<NS,2>{ tv, bv, ch, out, rv, c0 } , pec.op->parallel_execution_context("pace_readout") , bo );
+        else
+        {
+          auto run = [&]( const auto& f ) { onika::parallel::block_parallel_for( size_t(nc) , f , pec.op->parallel_execution_context("pace_readout") , bo ); };
+          const bool r6 = F.readout.max_rank <= 6;
+          if( F.readout.np == 1 ) { if( r6 ) run( PaceReadoutFunctor<NS,1,6>{ tv, bv, ch, out, rv, c0 } ); else run( PaceReadoutFunctor<NS,1,kPaceMaxHigh>{ tv, bv, ch, out, rv, c0 } ); }
+          else { if( r6 ) run( PaceReadoutFunctor<NS,2,6>{ tv, bv, ch, out, rv, c0 } ); else run( PaceReadoutFunctor<NS,2,kPaceMaxHigh>{ tv, bv, ch, out, rv, c0 } ); }
+        }
         if( out.virial_atom != nullptr )
           onika::parallel::block_parallel_for( size_t(nc) , PaceForcesFunctor<LM,NR,NB,true>{ tv, bv, ch, out, fv, c0 } , pec.op->parallel_execution_context("pace_forces") , bo );
         else
