@@ -1,3 +1,10 @@
+# Regression tests for compute_cnp and compute_carbon_lae (compare.py checks the values)
+# Layout: analysis_particle/<operator>/<variant>.msp
+AddRegressionTestFlat("${CMAKE_CURRENT_SOURCE_DIR}/analysis_particle/cnp")
+AddRegressionTestFlat("${CMAKE_CURRENT_SOURCE_DIR}/analysis_particle/carbon_lae")
+# stats_file time series of the analysis operators (check_stats.py checks the values)
+AddRegressionTestFlat("${CMAKE_CURRENT_SOURCE_DIR}/analysis_particle/stats_files")
+
 # Regression tests for testing analytics library
 # Layout: analytics/<variant>.msp
 AddRegressionTestFlat("${CMAKE_CURRENT_SOURCE_DIR}/analytics")
