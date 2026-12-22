@@ -1,0 +1,17 @@
+includes:
+  - baseline.yaml
+
+setup_system:
+  - domain:
+      cell_size: 4.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_lammps_data:
+      file: bcc.lmp
+      atom_style: atomic
+
+# compare.py: bcc.ref
+simulation_epilog:
+  - compute_cnp: { rcut: 3.4 ang }
+  - timestep_file: "bcc.xyz"
+  - write_xyz: { fields: [ id, cnp ] }
