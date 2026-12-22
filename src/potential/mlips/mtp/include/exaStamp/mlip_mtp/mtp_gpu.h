@@ -164,7 +164,7 @@ namespace exaStamp
           {
             const int i = ch.order[ch.c0+a];
             const int ti = One ? 0 : bv.type[i];
-            const int64_t b1 = bv.offset[i+1];
+            const int64_t b1 = bv.end( i );
             double acc[S::ND];
 #           pragma unroll
             for(int e=0;e<S::ND;e++) acc[e] = 0.0;
@@ -228,7 +228,7 @@ namespace exaStamp
           {
             const int i = ch.order[ch.c0+a];
             const int ti = One ? 0 : bv.type[i];
-            const int64_t b1 = bv.offset[i+1];
+            const int64_t b1 = bv.end( i );
             const double* G = ch.G + a * size_t(v.nmom);
             double g[S::ND];
 #           pragma unroll

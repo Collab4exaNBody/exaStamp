@@ -67,6 +67,8 @@ namespace exaStamp
       const int64_t* offset = nullptr;  // [n_nodes+1] bonds of atom i: offset[i] .. offset[i+1]
       const int* j = nullptr;           // [nbonds] flat index of the neighbour
       const double* rij = nullptr;      // [nbonds][3] r_j - r_i
+      const int* nb = nullptr;          // single-pass gather: bonds of atom i: offset[i] .. offset[i] + nb[i], then unused slots
+      ONIKA_HOST_DEVICE_FUNC inline int64_t end(size_t i) const { return nb != nullptr ? offset[i] + nb[i] : offset[i+1]; }
     };
 
     // outputs, in eV and eV/ang (added into, zeroed by the gather)
@@ -96,6 +98,13 @@ namespace exaStamp
       onika::memory::CudaMMVector<uint32_t> cell_of;   // [n] cell of each particle (refreshed with the ELL list)
       onika::memory::CudaMMVector<double> pos4;        // [4n] x, y, z, model type (every call)
       uint64_t ell_builds_seen = std::numeric_limits<uint64_t>::max();
+      // single-pass gather: slots by the lengths of the ELL rows and central atoms, refreshed with the ELL list
+      onika::memory::CudaMMVector<int64_t> cap_offset;
+      onika::memory::CudaMMVector<int> cap_central;
+      onika::memory::CudaMMVector<int> nb;             // [n] bonds of each atom (every call)
+      uint64_t cap_builds_seen = std::numeric_limits<uint64_t>::max();
+      int cap_ncentral = 0;
+      int64_t cap_nbonds = 0;
     };
 
     // device gather candidates from the shared ELL list (include/exaStamp/ell_neighbors.h) instead of the chunk streams:
@@ -106,6 +115,8 @@ namespace exaStamp
       exaStamp::EllNeighbors* ell = nullptr;
       const uint64_t* build_id = nullptr;   // slot chunk_neighbors_build_id (nullptr: rebuilt at every call)
       bool streams_on_gpu = false;          // slot chunk_neighbors_on_gpu
+      // no counting pass: the slots of an atom are those of its ELL row (more memory), the kernels must use BondsView::end
+      bool single_pass = false;
     };
 
     // species map given as a pointer and a size (gather_bonds takes any container with size() and data())
@@ -428,6 +439,7 @@ namespace exaStamp
       double* f = nullptr;              // fill pass, zeroed
       double* energy_atom = nullptr;
       double* virial_atom = nullptr;
+      int* nb = nullptr;                // single pass: bond counts; offset and central_atoms are given
 
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
       {
@@ -439,6 +451,7 @@ namespace exaStamp
           f[3*i] = 0.0; f[3*i+1] = 0.0; f[3*i+2] = 0.0;
           energy_atom[i] = 0.0;
           if( virial_atom != nullptr ) for(int k=0;k<6;k++) virial_atom[6*i+k] = 0.0;
+          if( nb != nullptr ) nb[i] = 0;
         }
         const IJK loc_a = grid_index_to_ijk( dims, cell_of[i] );
         if( loc_a.i < gl || loc_a.j < gl || loc_a.k < gl || loc_a.i >= dims.i - gl || loc_a.j >= dims.j - gl || loc_a.k >= dims.k - gl ) return;
@@ -460,7 +473,35 @@ namespace exaStamp
           ++ q;
         }
         if( !fill ) { offset[i+1] = q; ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ); }
+        else if( nb != nullptr ) nb[i] = int( q - offset[i] );
         else central_atoms[ ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ) ] = int( i );
+      }
+    };
+
+    // single-pass gather, after a build of the ELL list: slots of each atom (its ELL row if it is a central atom) and number of
+    // central atoms per type, then (central != nullptr) the central atoms ordered by type
+    struct EllCapFunctor
+    {
+      const double* pos4 = nullptr;
+      const uint32_t* cell_of = nullptr;
+      const uint32_t* ecount = nullptr;
+      exanb::IJK dims;
+      ssize_t gl = 0;
+      int64_t* offset = nullptr;
+      int* elem = nullptr;
+      int* central = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+      {
+        using namespace exanb;
+        const IJK c = grid_index_to_ijk( dims, cell_of[i] );
+        const int ta = int( pos4[4*i+3] );
+        const bool in = ta >= 0 && c.i >= gl && c.j >= gl && c.k >= gl && c.i < dims.i - gl && c.j < dims.j - gl && c.k < dims.k - gl;
+        if( central == nullptr )
+        {
+          offset[i+1] = in ? ecount[i] : 0;
+          if( in ) ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 );
+        }
+        else if( in ) central[ ONIKA_CU_ATOMIC_ADD( elem[ta] , 1 ) ] = int( i );
       }
     };
 
@@ -545,6 +586,42 @@ namespace exaStamp
         GatherEllFunctor ef;
         ef.pos4 = fb.pos4.data(); ef.cell_of = fb.cell_of.data(); ef.enbh = ell.nbh(); ef.ecount = ell.count(); ef.stride = ell.stride();
         ef.dims = grid.dimension(); ef.gl = gl; ef.xform = domain.xform(); ef.identity = domain.xform_is_identity(); ef.rc2 = rcut * rcut;
+        if( ell_opt->single_pass )
+        {
+          if( fb.cap_builds_seen != ell.m_nb_builds || fb.cap_offset.size() < n_nodes + 1 )
+          {
+            grow( fb.cap_offset, n_nodes + 1 );
+            EllCapFunctor cf;
+            cf.pos4 = fb.pos4.data(); cf.cell_of = fb.cell_of.data(); cf.ecount = ell.count(); cf.dims = grid.dimension(); cf.gl = gl;
+            cf.offset = fb.cap_offset.data(); cf.elem = fb.elem.data();
+            pec.flat( n_nodes , cf , "mlip_gather_slots" );
+            fb.cap_ncentral = 0;
+            for(int t=0;t<ntypes;t++) { const int n = fb.elem[t]; fb.elem[t] = fb.cap_ncentral; fb.cap_ncentral += n; }
+            fb.cap_nbonds = 0;
+            if( n_nodes > 0 )
+            {
+              pec.flat( nblk , ScanSumFunctor{ fb.cap_offset.data(), fb.part.data(), n_nodes } , "mlip_gather_scan" );
+              for(size_t b=0;b<nblk;b++) { const int64_t s = fb.part[b]; fb.part[b] = fb.cap_nbonds; fb.cap_nbonds += s; }
+              pec.flat( nblk , ScanOffsetFunctor{ fb.cap_offset.data(), fb.part.data(), n_nodes } , "mlip_gather_scan" );
+            }
+            grow( fb.cap_central, std::max( fb.cap_ncentral , 1 ) );
+            cf.central = fb.cap_central.data();
+            pec.flat( n_nodes , cf , "mlip_gather_slots" );
+            fb.cap_builds_seen = ell.m_nb_builds;
+          }
+          grow( fb.nb, std::max( n_nodes , size_t(1) ) );
+          grow( fb.nbh, std::max( fb.cap_nbonds , int64_t(1) ) );
+          grow( fb.rij, 3 * std::max( fb.cap_nbonds , int64_t(1) ) );
+          ef.offset = fb.cap_offset.data(); ef.nb = fb.nb.data(); ef.j = fb.nbh.data(); ef.rij = fb.rij.data();
+          ef.f = fb.f.data(); ef.energy_atom = fb.energy_atom.data(); ef.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
+          pec.flat( n_nodes , ef , "mlip_gather_fill" );
+          bv = BondsView{};
+          bv.n_central = fb.cap_ncentral; bv.central_atoms = fb.cap_central.data(); bv.n_nodes = int( n_nodes );
+          bv.type = fb.type.data(); bv.offset = fb.cap_offset.data(); bv.j = fb.nbh.data(); bv.rij = fb.rij.data(); bv.nb = fb.nb.data();
+          out = OutputsView{};
+          out.f = fb.f.data(); out.energy_atom = fb.energy_atom.data(); out.virial_atom = want_virial_atom ? fb.virial_atom.data() : nullptr;
+          return;
+        }
         ef.offset = fb.offset.data(); ef.elem = fb.elem.data();
         pec.flat( n_nodes , ef , "mlip_gather_count" );
         int ncentral = 0;
@@ -690,6 +767,7 @@ namespace onika
     template<class CellsT, bool V> struct ParallelForFunctorTraits< exaStamp::mlip_utils::ScatterCellFunctor<CellsT,V> > { static inline constexpr bool CudaCompatible = true; };
     template<class CellsT> struct ParallelForFunctorTraits< exaStamp::mlip_utils::EllCellOfFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
     template<class CellsT> struct ParallelForFunctorTraits< exaStamp::mlip_utils::EllPackFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct ParallelForFunctorTraits< exaStamp::mlip_utils::EllCapFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::mlip_utils::GatherEllFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::mlip_utils::ScanSumFunctor > { static inline constexpr bool CudaCompatible = true; };
     template<> struct ParallelForFunctorTraits< exaStamp::mlip_utils::ScanOffsetFunctor > { static inline constexpr bool CudaCompatible = true; };
