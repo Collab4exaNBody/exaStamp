@@ -18,5 +18,7 @@
 # lib/ + include/: Polyhedral Template Matching library (MIT, see PTM_LICENSE),
 # https://github.com/pmla/polyhedral-template-matching
 set(exaStampAnalysisParticle_LINK_LIBRARIES exaStampCompute exanbGridCellParticles exaStampThermoState exanbDefBox exanbIO exanbParticleNeighbors exaStampParticleSpecies)
+# compute_carbon_lae uses the (header only) bond list of the reactive potentials
+set(exaStampAnalysisParticle_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src/potential/reactive/common/include)
 onika_add_plugin(exaStampAnalysisParticle ${CMAKE_CURRENT_SOURCE_DIR})
 
