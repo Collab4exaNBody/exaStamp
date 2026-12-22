@@ -1,0 +1,18 @@
+includes:
+  - baseline.yaml
+
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_lammps_data:
+      file: graphene_test.lmp
+      atom_style: atomic
+
+# compare.py: graphene_test_table1.ref, graphene_test_r10.ref
+simulation_epilog:
+  - compute_carbon_lae: { max_ring_size: 8, ring_stats: true, coordination_field: coord }
+  - compute_carbon_lae: { legacy_rules: true, lae_field: lae_legacy, ring_field_prefix: nring }
+  - timestep_file: "graphene_test.xyz"
+  - write_xyz: { fields: [ id, carbon_lae, lae_legacy, coord, "nring.*" ] }

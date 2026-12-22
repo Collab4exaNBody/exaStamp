@@ -29,6 +29,7 @@ under the License.
 #include <exanb/compute/compute_cell_particles.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h>
 #include <exaStamp/analysis_particle/bounded_pair_buffer.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <ptm_functions.h>
 #include <ptm_constants.h>
@@ -39,6 +40,8 @@ under the License.
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <sstream>
+#include <string>
 
 // Polyhedral Template Matching (Larsen, Schmidt, Schiotz, MSMSE 24 (2016) 055007, vendored library in
 // lib/ and include/): structure type (FCC, HCP, BCC, ICO, SC), lattice orientation and RMSD per
@@ -139,11 +142,18 @@ namespace exaStamp
     ADD_SLOT( onika::memory::CudaMMVector<double> , ptm_struct_type , OUTPUT , DocString{"Per-particle structure type (0 none, 1 FCC, 2 HCP, 3 BCC, 4 ICO, 5 SC), indexed by cell_particle_offset[cell] + particle"} );
     ADD_SLOT( onika::memory::CudaMMVector<double> , ptm_orientation , OUTPUT , DocString{"Per-particle orientation quaternion (w,x,y,z), 4 values per particle, same indexing"} );
     ADD_SLOT( onika::memory::CudaMMVector<double> , ptm_rmsd , OUTPUT , DocString{"Per-particle RMSD (negative if no match), same indexing"} );
+    ADD_SLOT( long , timestep , INPUT , 0 );
+    ADD_SLOT( double , physical_time , INPUT , 0.0 );
+    ADD_SLOT( std::string , stats_file , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool , stats_append , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
     ADD_SLOT( long , ptm_n_matched , OUTPUT , DocString{"Number of matched particles on this rank"} );
 
     std::vector<ptm_local_handle_t> m_thread_handles;
 
   public:
+    // runs for its log and files even if its outputs are not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
@@ -211,6 +221,9 @@ namespace exaStamp
                                          , posfields, std::index_sequence<>{} );
       }
 
+      static constexpr int n_types = 6;
+      static const char* type_names[n_types] = { "other", "FCC", "HCP", "BCC", "ICO", "SC" };
+      unsigned long long type_count[n_types] = {};
       size_t n_matched = 0;
       size_t n_owned = 0;
       double rmsd_sum = 0.0;
@@ -226,6 +239,7 @@ namespace exaStamp
         {
           const size_t p = cell_particle_offset[cell] + q;
           ++n_owned;
+          ++ type_count[ static_cast<int>( (*ptm_struct_type)[p] ) ];
           if( (*ptm_struct_type)[p] != static_cast<double>(PTM_MATCH_NONE) )
           {
             ++n_matched;
@@ -240,11 +254,25 @@ namespace exaStamp
       // log: totals over all ranks
       double sums[4] = { double(n_matched), double(n_owned), rmsd_sum, angle_sum };
       MPI_Allreduce( MPI_IN_PLACE, sums, 4, MPI_DOUBLE, MPI_SUM, *mpi );
+      MPI_Allreduce( MPI_IN_PLACE, type_count, n_types, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
       const long g_matched = static_cast<long>( sums[0] );
       lout << "compute_ptm: " << g_matched << " / " << static_cast<long>(sums[1]) << " particles matched"
            << ( g_matched>0 ? ( ", mean rmsd=" + std::to_string(sums[2]/sums[0])
                                  + ", mean |angle from identity|=" + std::to_string(sums[3]/sums[0]) + " deg" )
                              : std::string() ) << std::endl;
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi, &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        std::ostringstream columns, values;
+        values.precision( 8 );
+        columns << "atoms"; values << static_cast<long>( sums[1] );
+        for(int t=0;t<n_types;t++) { columns << "," << type_names[t]; values << "," << type_count[t]; }
+        columns << ",mean_rmsd,mean_angle_deg";
+        values << "," << ( g_matched>0 ? sums[2]/sums[0] : 0.0 ) << "," << ( g_matched>0 ? sums[3]/sums[0] : 0.0 );
+        write_stats_line( "compute_ptm" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -256,11 +284,20 @@ orientation quaternion (w,x,y,z) and RMSD per particle, from the 18 nearest neig
 Writes the flat buffers ptm_struct_type, ptm_orientation and ptm_rmsd; use ptm_fields to copy them
 into grid fields. A match with an RMSD above rmsd_cutoff is reported as no structure. Host only.
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms, the number of atoms
+of each structure type and, over the matched atoms, the mean RMSD and rotation angle from the identity.
+A run starts a new file, unless stats_append is true: an existing file is then continued, without its lines at or
+after the current timestep.
+
 Usage example:
 
 compute_ptm:
   rcut: 3.6 ang
   rmsd_cutoff: 0.1
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_ptm: { rcut: 3.6 ang, stats_file: "ptm.csv" }
 
 )EOF";
     }

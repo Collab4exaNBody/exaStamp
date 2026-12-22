@@ -29,6 +29,7 @@ under the License.
 
 #include <exaStamp/analysis_particle/grains/grain_segmentation_algo.h>
 #include <exaStamp/analysis_particle/grains/grain_quat_math.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <ptm_constants.h>
 #include <ptm_quat.h>
@@ -42,8 +43,9 @@ under the License.
 #include <cmath>
 #include <limits>
 #include <cstdint>
-#include <fstream>
 #include <iomanip>
+#include <sstream>
+#include <string>
 
 // Grain segmentation, pass (ii): Node-Pair-Sampling clustering of crystalline atoms (edges: bonds to PTM
 // template neighbors with the same structure, disorientation under the threshold of pass (i)), then
@@ -223,7 +225,6 @@ namespace exaStamp
   template<class GridT>
   class ComputeGrainClusters : public OperatorNode
   {
-    std::string m_grains_file_started; // grains_file already started by this run
     ADD_SLOT( MPI_Comm , mpi , INPUT , MPI_COMM_WORLD );
     ADD_SLOT( GridT   , grid , INPUT_OUTPUT );
     ADD_SLOT( GhostCommunicationScheme , ghost_comm_scheme , INPUT , REQUIRED , DocString{"Scheme of the last ghost update"} );
@@ -244,8 +245,11 @@ namespace exaStamp
     ADD_SLOT( unsigned int , color_seed , INPUT , 1u , DocString{"Seed of the random grain colors"} );
     ADD_SLOT( std::string , grain_id_field , INPUT , std::string("grain_id") , DocString{"Output grain-id field (0-based, -1 = none)"} );
     ADD_SLOT( std::string , grain_color_field , INPUT , std::string("grain_color") , DocString{"Output RGB grain-color field"} );
-    ADD_SLOT( std::string , grains_file , INPUT , std::string("") , DocString{"CSV file with one line per grain and per call (timestep, id, atoms, structure, mean orientation quaternion, color), written by rank 0. Truncated at the first call of the run, appended to afterwards. Empty: no file"} );
-    ADD_SLOT( long , timestep , INPUT , 0 , DocString{"Timestep written in the grains_file lines"} );
+    ADD_SLOT( std::string , grains_file , INPUT , std::string("") , DocString{"CSV file with one line per grain and per call (timestep, time, id, atoms, structure, mean orientation quaternion, color). Empty: no file"} );
+    ADD_SLOT( long , timestep , INPUT , 0 );
+    ADD_SLOT( double , physical_time , INPUT , 0.0 );
+    ADD_SLOT( std::string , stats_file , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool , stats_append , INPUT , false , DocString{"Continue an existing stats_file and grains_file (restart) instead of starting new ones"} );
     ADD_SLOT( long , n_grains , OUTPUT );
     ADD_SLOT( long , n_orphans_adopted , OUTPUT );
     ADD_SLOT( std::vector<long>   , grain_atom_count  , OUTPUT , DocString{"Atoms of each grain, adopted orphans included, indexed by grain id"} );
@@ -253,6 +257,9 @@ namespace exaStamp
     ADD_SLOT( std::vector<double> , grain_orientation , OUTPUT , DocString{"Mean lattice orientation of each grain, quaternion (w,x,y,z) in the fundamental zone, 4 values per grain"} );
 
   public:
+    // runs for its log and files even if its outputs are not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       MPI_Comm comm = *mpi;
@@ -832,18 +839,27 @@ namespace exaStamp
       const std::vector<double> gquat = grain_mean_orientations( comm, ngrains, mgrain, mid, mtype, mquat, gstruct );
       if( rank == 0 && ! grains_file->empty() )
       {
-        // first call of the run (or new file name): start a new file, append afterwards
-        const bool new_file = ( *grains_file != m_grains_file_started );
-        std::ofstream out( *grains_file, new_file ? std::ios::trunc : std::ios::app );
-        if( ! out ) { fatal_error() << "compute_grain_clusters: cannot write " << *grains_file << std::endl; }
-        if( new_file ) { out << "timestep,grain_id,atoms,structure,qw,qx,qy,qz,r,g,b\n"; m_grains_file_started = *grains_file; }
-        out << std::setprecision(8);
+        std::vector<std::string> lines;
         for(long g=0; g<ngrains; g++)
         {
-          out << *timestep << ',' << g << ',' << gsize[g] << ',' << gstruct[g];
-          for(int c=0;c<4;c++) out << ',' << gquat[4*g+c];
-          out << ',' << colors[g].x << ',' << colors[g].y << ',' << colors[g].z << '\n';
+          std::ostringstream values;
+          values << std::setprecision(8) << g << ',' << gsize[g] << ',' << gstruct[g];
+          for(int c=0;c<4;c++) values << ',' << gquat[4*g+c];
+          values << ',' << colors[g].x << ',' << colors[g].y << ',' << colors[g].z;
+          lines.push_back( values.str() );
         }
+        write_stats_lines( "compute_grain_clusters" , *grains_file , *stats_append , *timestep , *physical_time
+                         , "grain_id,atoms,structure,qw,qx,qy,qz,r,g,b" , lines );
+      }
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        long in_grains = 0, largest = 0;
+        for(long g=0; g<ngrains; g++) { in_grains += gsize[g]; largest = std::max( largest , static_cast<long>( gsize[g] ) ); }
+        std::ostringstream values;
+        values << std::setprecision(8) << n_atoms << ',' << ngrains << ',' << in_grains << ',' << ( ngrains>0 ? double(in_grains)/ngrains : 0.0 )
+               << ',' << largest << ',' << adopted;
+        write_stats_line( "compute_grain_clusters" , *stats_file , *stats_append , *timestep , *physical_time
+                        , "atoms,grains,atoms_in_grains,mean_grain_atoms,largest_grain_atoms,orphans_adopted" , values.str() );
       }
       grain_atom_count->assign( gsize.begin(), gsize.end() );
       grain_structure->assign( gstruct.begin(), gstruct.end() );
@@ -870,6 +886,11 @@ grain_id field (0-based, -1 = none, ghosts included) and a grain_color field, an
 (atom count, structure, mean orientation) in the grain_* output slots and, if grains_file is set, in
 a CSV file. Needs a ghost communication scheme (run after a ghost update).
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms, of grains and of atoms in
+grains, the mean and largest grain sizes and the number of adopted orphans. A run starts new stats_file and
+grains_file, unless stats_append is true: existing files are then continued, without their lines at or after the
+current timestep.
+
 With handle_coherent_interfaces (default), HCP grains with coherent bonds to FCC grains (stacking
 faults, twin planes) are merged into them: FCC grains on both sides of a stacking fault become one
 grain, a twin plane joins one of the two twins (the side with more coherent bonds) and the twin
@@ -882,6 +903,14 @@ ptm_fields: { struct_field: ptm_type, orient_field: ptm_orientation }
 ghost_update_opt: { opt_fields: [ ptm_type, ptm_orientation ] }
 compute_grain_bond_misorientation: { rcut: 3.6 ang }
 compute_grain_clusters: { min_grain_atom_count: 100, orphan_adoption: true }
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_ptm
+  - ptm_fields
+  - ghost_update_opt
+  - compute_grain_bond_misorientation
+  - compute_grain_clusters: { stats_file: "grains_stats.csv", grains_file: "grains.csv" }
 
 )EOF";
     }

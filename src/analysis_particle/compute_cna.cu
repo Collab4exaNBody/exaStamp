@@ -29,12 +29,15 @@ under the License.
 #include <exanb/compute/compute_cell_particles.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h>
 #include <exaStamp/analysis_particle/bounded_pair_buffer.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <omp.h>
 #include <mpi.h>
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <sstream>
+#include <string>
 
 // Adaptive-cutoff Common Neighbor Analysis: FCC, HCP, ICO (12 neighbors) and BCC (14 neighbors).
 // Output uses the PTM_MATCH_* numbering of compute_ptm (0 none, 1 FCC, 2 HCP, 3 BCC, 4 ICO).
@@ -164,9 +167,16 @@ namespace exaStamp
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
     ADD_SLOT( double              , rcut_max        , INPUT_OUTPUT , 0.0 , DocString{"Updated max rcut"} );
     ADD_SLOT( onika::memory::CudaMMVector<double> , cna_struct_type , OUTPUT , DocString{"Per-particle structure type (0 none, 1 FCC, 2 HCP, 3 BCC, 4 ICO), indexed by cell_particle_offset[cell] + particle"} );
+    ADD_SLOT( long , timestep , INPUT , 0 );
+    ADD_SLOT( double , physical_time , INPUT , 0.0 );
+    ADD_SLOT( std::string , stats_file , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool , stats_append , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
     ADD_SLOT( long , cna_n_matched , OUTPUT , DocString{"Number of matched particles on this rank"} );
 
   public:
+    // runs for its log and files even if its outputs are not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
@@ -216,7 +226,9 @@ namespace exaStamp
                                          , posfields, std::index_sequence<>{} );
       }
 
-      size_t n_matched = 0, n_owned = 0;
+      static constexpr int n_types = 5;
+      static const char* type_names[n_types] = { "other", "FCC", "HCP", "BCC", "ICO" };
+      unsigned long long counts[n_types+1] = {}; // atoms of each type, then all atoms
       const size_t * const cell_particle_offset = grid->cell_particle_offset_data();
       for(ssize_t k=gl;k<dims.k-gl;k++)
       for(ssize_t j=gl;j<dims.j-gl;j++)
@@ -227,16 +239,25 @@ namespace exaStamp
         for(size_t q=0;q<np;q++)
         {
           const size_t p = cell_particle_offset[cell] + q;
-          ++n_owned;
-          if( (*cna_struct_type)[p] != CNA_MATCH_NONE ) { ++n_matched; }
+          ++ counts[ static_cast<int>( (*cna_struct_type)[p] ) ];
+          ++ counts[ n_types ];
         }
       }
-      *cna_n_matched = static_cast<long>(n_matched);
+      *cna_n_matched = static_cast<long>( counts[n_types] - counts[0] );
 
       // log: totals over all ranks
-      unsigned long long counts[2] = { n_matched, n_owned };
-      MPI_Allreduce( MPI_IN_PLACE, counts, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
-      lout << "compute_cna: " << counts[0] << " / " << counts[1] << " particles matched" << std::endl;
+      MPI_Allreduce( MPI_IN_PLACE, counts, n_types+1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
+      lout << "compute_cna: " << counts[n_types] - counts[0] << " / " << counts[n_types] << " particles matched" << std::endl;
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi, &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        std::ostringstream columns, values;
+        columns << "atoms"; values << counts[n_types];
+        for(int t=0;t<n_types;t++) { columns << "," << type_names[t]; values << "," << counts[t]; }
+        write_stats_line( "compute_cna" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -247,9 +268,18 @@ Adaptive-cutoff Common Neighbor Analysis: FCC, HCP, BCC and ICO. Writes a flat p
 buffer, cna_struct_type (0 none, 1 FCC, 2 HCP, 3 BCC, 4 ICO, same numbering as compute_ptm).
 Use cna_fields to copy it into a grid field.
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms and the number of
+atoms of each structure type.
+A run starts a new file, unless stats_append is true: an existing file is then continued, without its lines at or
+after the current timestep.
+
 Usage example:
 
 compute_cna: { rcut: 5.0 ang }
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_cna: { rcut: 5.0 ang, stats_file: "cna.csv" }
 
 )EOF";
     }

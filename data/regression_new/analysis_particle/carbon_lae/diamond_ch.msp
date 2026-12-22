@@ -1,0 +1,26 @@
+includes:
+  - baseline.yaml
+
+# the H atoms are ignored: same as vacancies
+species:
+  - C: { mass: 12.011 Da, z: 6, charge: 0 e- }
+  - H: { mass: 1.008 Da, z: 1, charge: 0 e- }
+
+global:
+  carbon_type: C
+
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_lammps_data:
+      file: diamond_ch.lmp
+      atom_style: atomic
+
+# compare.py: diamond_ch_table1.ref, diamond_ch_r10.ref
+simulation_epilog:
+  - compute_carbon_lae: { max_ring_size: 8, ring_stats: true, coordination_field: coord }
+  - compute_carbon_lae: { legacy_rules: true, lae_field: lae_legacy, ring_field_prefix: nring }
+  - timestep_file: "diamond_ch.xyz"
+  - write_xyz: { fields: [ id, carbon_lae, lae_legacy, coord, "nring.*" ] }

@@ -1,0 +1,24 @@
+# compute_carbon_lae, no interactions
+species:
+  - C: { mass: 12.011 Da, z: 6, charge: 0 e- }
+
+compute_force: nop
+
+# empty grid: only sets rcut_max and ghost_dist_max
+init_parameters:
+  - compute_carbon_lae
+
+chunk_neighbors:
+  config:
+    chunk_size: 1
+    build_particle_offset: true
+
+global:
+  rcut_bond: 1.85 ang
+  max_ring_size: 10
+  dt: 1.0e-3 ps
+  rcut_inc: 0.2 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1
