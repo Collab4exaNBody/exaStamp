@@ -41,6 +41,7 @@ under the License.
 #ifdef USTAMP_POTENTIAL_EAM_MM // operator compiled only if potential is multimaterial
 
 #include "eam_force_op_multimat.h"
+#include "eam_ell.h"
 
 #ifndef USTAMP_POTENTIAL_EAM_MM_INIT_TYPES
 #define USTAMP_POTENTIAL_EAM_MM_INIT_TYPES(p,nt,pe) /**/
@@ -107,6 +108,14 @@ namespace exaStamp
     ADD_SLOT( GridParticleLocks     , particle_locks      , INPUT_OUTPUT , OPTIONAL , DocString{"particle spin locks"} );
 
     ADD_SLOT( EamScratch            , eam_scratch      , PRIVATE );
+
+    // ELL path (eam_ell.h): full lists only, chunk size 1, no particle locks
+    ADD_SLOT( bool                  , use_ell          , INPUT , true , DocString{"use the shared ELL neighbor list for the rho and force passes (full lists, chunk size 1)"} );
+    ADD_SLOT( uint64_t              , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is rebuilt at every call"} );
+    ADD_SLOT( bool                  , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache     , ell_neighbors    , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+
+    EllBuffer< PRIV_NAMESPACE_NAME::EamEllPos > m_ell_pos;
   public:
 
     // Operator execution
@@ -171,6 +180,13 @@ namespace exaStamp
 
       auto c_rho_emb_field = grid->field_const_accessor( field_rho_dEmb );
       const auto * c_rho_emb_ptr = c_rho_emb_field.m_flat_array_ptr;
+
+      if( *use_ell && ! *eam_symmetry && chunk_neighbors->m_chunk_size == 1 && chunk_neighbors->m_cell_stream.size() == n_cells )
+      {
+        if( domain->xform_is_identity() ) execute_ell( log_energy, NullXForm{}, rho_emb_field, rho_emb_ptr, c_rho_emb_ptr );
+        else                              execute_ell( log_energy, LinearXForm{domain->xform()}, rho_emb_field, rho_emb_ptr, c_rho_emb_ptr );
+        return;
+      }
 
       // execute the 2 passes
       auto compute_eam_force = [&]( const auto& cp_xform , const auto& cp_locks , auto cp_emb_fields , auto force_buf )
@@ -254,6 +270,70 @@ namespace exaStamp
         else                      compute_eam_xform_locks( exanb::LinearXForm{domain->xform()} , exanb::ComputePairOptionalLocks<false>{} );
       }
 
+    }
+
+  private:
+    template<class XFormT, class RhoEmbFieldT>
+    inline void execute_ell( bool log_energy, const XFormT& xform, const RhoEmbFieldT& rho_emb_field, double * rho_emb_ptr, const double * c_rho_emb_ptr )
+    {
+      using onika::parallel::block_parallel_for;
+      using onika::parallel::ParallelExecutionSpace;
+      const bool on_gpu = ( global_cuda_ctx() != nullptr ) && global_cuda_ctx()->has_devices();
+
+      // ELL list after a neighbor list rebuild, all cells (rho is also computed for the ghosts)
+      EllNeighbors & ell = ell_neighbors->state();
+      const bool streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+      ell.update( *grid, *chunk_neighbors, chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr,
+                  streams_on_gpu, 0, on_gpu, [this](){ return parallel_execution_context("nbh_build"); }, "eam_multimat_ell" );
+
+      const size_t nall = grid->number_of_particles();
+      const IJK dims = grid->dimension();
+      const ssize_t gl = grid->ghost_layers();
+      const size_t * offset = grid->cell_particle_offset_data();
+      auto cells = grid->cells();
+      using CellsT = decltype(cells);
+      if( on_gpu ) grid->check_cells_are_gpu_addressable();
+      m_ell_pos.reserve( nall , on_gpu );
+      const ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
+      const ParallelExecutionSpace<3> inner_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
+      const double rcut2 = (*rcut) * (*rcut);
+      const uint8_t * pair_enabled = eam_scratch->m_pair_enabled.data();
+
+      block_parallel_for( all_cells, PRIV_NAMESPACE_NAME::EamEllPackFunctor<CellsT>{ cells, offset, m_ell_pos.data(), dims }, parallel_execution_context("ell_pack") );
+
+      if( *eam_rho )
+      {
+        onika::parallel::parallel_memset( rho_emb_ptr , nall , 0.0 , parallel_execution_context() );
+        using F = PRIV_NAMESPACE_NAME::EamEllRhoFunctor<CellsT,XFormT>;
+        block_parallel_for( *eam_ghost ? all_cells : inner_cells,
+                            F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, rho_emb_ptr },
+                            parallel_execution_context("ell_rho") );
+      }
+
+      if( *eam_rho2emb )
+      {
+        Rho2EmbOp rho2emb_op { *parameters , pair_enabled };
+        if( log_energy ) compute_cell_particles( *grid , *eam_ghost , rho2emb_op , make_field_tuple_from_field_set( cp_emb_fields_energy_v , rho_emb_field ) , parallel_execution_context() );
+        else             compute_cell_particles( *grid , *eam_ghost , rho2emb_op , make_field_tuple_from_field_set( cp_emb_fields_v , rho_emb_field ) , parallel_execution_context() );
+      }
+
+      if( *eam_force )
+      {
+        auto vir_field = grid->field_accessor(field::virial);
+        using VirFieldT = decltype(vir_field);
+        auto acc = grid->cells_accessor();
+        using AccT = decltype(acc);
+        if( log_energy )
+        {
+          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,true>;
+          block_parallel_for( inner_cells, F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
+        }
+        else
+        {
+          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,false>;
+          block_parallel_for( inner_cells, F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
+        }
+      }
     }
 
   };
