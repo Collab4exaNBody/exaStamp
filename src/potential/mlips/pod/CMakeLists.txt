@@ -30,3 +30,4 @@ if(EXASTAMP_MLIP_POD_BUILD)
 endif()
 
 onika_add_plugin(exaStampMlipPOD ${CMAKE_CURRENT_SOURCE_DIR})
+exastamp_gpu_kernel_tuning(exaStampMlipPOD)   # cmake/GpuKernelTuning.cmake

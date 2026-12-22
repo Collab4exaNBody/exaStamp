@@ -21,3 +21,4 @@
 set(exaStampREBO_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 set(exaStampREBO_INCLUDE_DIRS ${EXASTAMP_REACTIVE_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
 onika_add_plugin(exaStampREBO ${CMAKE_CURRENT_SOURCE_DIR})
+exastamp_gpu_kernel_tuning(exaStampREBO)   # cmake/GpuKernelTuning.cmake

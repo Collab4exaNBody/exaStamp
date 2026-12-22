@@ -48,6 +48,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(AddSingleTest)
 include(AddRegressionTestSimple)
+include(GpuKernelTuning)
 
 # ======================================
 # === exaStamp package specializations ===

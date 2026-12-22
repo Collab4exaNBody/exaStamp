@@ -24,5 +24,6 @@ macro(AddEAMPotential EamPotDir PluginName)
   list(APPEND ${PluginName}_LINK_LIBRARIES exaStampEAM exaStampPotential exanbParticleNeighbors)
   list(APPEND ${PluginName}_EXTERNAL_SRCS ${EAM_POTENTIAL_TEMPALE_SRCS})
   onika_add_plugin(${PluginName} ${EamPotDir})
+  exastamp_gpu_kernel_tuning(${PluginName})   # cmake/GpuKernelTuning.cmake
 endmacro()
 

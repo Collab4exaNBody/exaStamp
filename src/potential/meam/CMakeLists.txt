@@ -41,4 +41,6 @@ endif()
 set(exaStampMEAM_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors lennard_jones)
 
 onika_add_plugin(exaStampMEAM ${CMAKE_CURRENT_SOURCE_DIR})
+# no exastamp_gpu_kernel_tuning: with a 256-thread bound the MEAM kernel takes more registers and runs 1.5x slower
+# (MI300A, Sn 1.05M atoms: 3.6 -> 5.6 s for 50 steps); its scratch arrays spill either way.
 
