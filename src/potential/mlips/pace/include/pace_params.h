@@ -21,6 +21,7 @@ under the License.
 
 #include <exaStamp/mlip_utils/ace/ace_tables.h>
 #include <exaStamp/mlip_utils/mlip_flat_bonds.h>
+#include "pace_gpu_tables.h"
 #include <exaStamp/yaml_check_keys.h>
 #include <yaml-cpp/yaml.h>
 
@@ -50,6 +51,8 @@ namespace exaStamp
     int chunksize = 0;
     mlip_utils::FlatBonds flat;
     mlip_ace::AceBuffers buf;
+    pace_gpu::PaceGpuTables gpu_tables;   // register-resident GPU kernels (pace_gpu.h), built at the first GPU call
+    std::shared_ptr<pace_gpu::PaceGpuWork> gpu_work;   // their device memory
     inline int ntypes() const { int n = 0; for(int t : species_type) n = std::max( n , t + 1 ); return n; }
   };
 }
