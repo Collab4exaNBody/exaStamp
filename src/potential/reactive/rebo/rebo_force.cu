@@ -65,8 +65,15 @@ namespace exaStamp
     ADD_SLOT( bool                      , mixed_precision , INPUT , false , DocString{"evaluate the g(cos) splines in float"} );
     ADD_SLOT( bool                      , print_energy    , INPUT , false , DocString{"print the total REBO energy (eV)"} );
     ADD_SLOT( rebo::ReboWork            , rebo_work       , PRIVATE );
+    ADD_SLOT( bool                      , use_ell         , INPUT , true , DocString{"bond candidates from the shared ELL list (decoded once per neighbor list build) instead of the chunk streams at every call; same bonds. Needs chunk size 1, else the streams are used"} );
+    ADD_SLOT( bool                      , bond_sublist    , INPUT , true , DocString{"with the ELL list: candidates within max(rcmax) + rcut_inc, kept from one neighbor list build to the next (same bonds, fewer candidates). Needs rcut_inc and chunk_neighbors_build_id"} );
+    ADD_SLOT( double                    , rcut_inc        , INPUT , OPTIONAL , DocString{"neighbor list skin (the bond sub-list radius adds it)"} );
+    ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
+    ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache         , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
-    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
+    // device arrays: grown with a prefetch (managed memory, MI250X: no page faults in the kernels)
+    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
 
   public:
     inline void execute() override final
@@ -90,7 +97,20 @@ namespace exaStamp
         if( el == "C" ) sp_type[s] = 0; else if( el == "H" ) sp_type[s] = 1;
       }
 
-      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, rebo::KeepReboBond{ P }, wk.bonds, pec );
+      reactive::BondListOptions opt;
+      if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
+      {
+        opt.ell = & ell_neighbors->state();
+        opt.ell_build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
+        opt.ell_streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+        if( *bond_sublist && opt.ell_build_id != nullptr && rcut_inc.has_value() && *rcut_inc >= 0.0 )
+        {
+          opt.sub = &wk.bond_sub;
+          opt.sub_radius = rcmax_max + *rcut_inc;
+        }
+      }
+      ldbg << "rebo_force: bond candidates from " << ( opt.ell == nullptr ? "the chunk streams" : ( opt.sub != nullptr ? "an ELL sub-list" : "the ELL list" ) ) << std::endl;
+      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, rebo::KeepReboBond{ P }, wk.bonds, pec, opt );
       const size_t n = grid->number_of_particles();
       const size_t na = std::max( n , size_t(1) );
       const size_t nb = std::max( size_t(wk.bonds.nbonds) , size_t(1) );

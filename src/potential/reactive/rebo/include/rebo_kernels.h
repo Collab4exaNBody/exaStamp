@@ -49,6 +49,7 @@ namespace exaStamp
     struct ReboWork
     {
       reactive::BondList bonds;
+      reactive::EllSubList bond_sub;                         // ELL candidates within max rcmax + skin (bond_sublist)
       onika::memory::CudaMMVector<ReboParamsRO> params;      // [1], device addressable copy of the parameters
       onika::memory::CudaMMVector<double> x, f, eatom, nC, nH, conj, CdN;
       onika::memory::CudaMMVector<int64_t> tag;
