@@ -316,7 +316,7 @@ namespace exaStamp
             if( tr == 0 ) { ch.Wre[ch.ia(q,a)] += Gr; ch.Wim[ch.ia(q,a)] -= Gi; }
             else { ch.Wre[ch.ia(q,a)] += tr * Gr; ch.Wim[ch.ia(q,a)] += tr * Gi; }
           }
-          out.energy_atom[i] += t.e0[mu] + e;
+          if( out.energy_atom != nullptr ) out.energy_atom[i] += t.e0[mu] + e;
           if( P == 1 && rho[0] >= t.rho_lim[mu] ) ONIKA_CU_ATOMIC_ADD( ch.flags[0] , 1 );
         }
       };
