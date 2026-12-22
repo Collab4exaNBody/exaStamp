@@ -27,6 +27,8 @@ under the License.
 #include <onika/parallel/block_parallel_for.h>
 #include <onika/cuda/cuda_context.h>
 #include <onika/cuda/cuda_error.h>
+#include <onika/memory/allocator.h>
+#include <onika/scg/operator.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -78,6 +80,32 @@ namespace exaStamp
 #       endif
       }
     };
+
+    // Grows a work array (never shrinks) with 1/8 headroom, so that small fluctuations of a count (bonds, matrix
+    // entries) do not reallocate at every step. With a GPU and managed memory (not unified), the grown array is then
+    // prefetched to the device in bulk: resize() initialises the new elements on the host, and the kernels would
+    // otherwise migrate the pages one GPU fault at a time (seconds for the GBs of the QEq pattern on MI250X).
+    template<class T>
+    static inline void grow_device( onika::memory::CudaMMVector<T>& v, size_t n )
+    {
+      if( v.size() >= n ) return;
+      v.resize( n + n / 8 );
+#     ifdef ONIKA_CUDA_VERSION
+      auto* ctx = onika::scg::OperatorNode::global_cuda_ctx();
+      if( ctx != nullptr && ctx->has_devices() && ! onika::memory::GenericHostAllocator::unified_memory() && v.data() != nullptr )
+      {
+        if( ONIKA_CU_MEM_PREFETCH( v.data(), v.size() * sizeof(T), 0, 0 ) != onikaSuccess )
+        {
+#         if defined(ONIKA_HIP_VERSION)
+          (void) hipGetLastError();   // not managed memory: nothing to move
+#         else
+          (void) cudaGetLastError();
+#         endif
+        }
+        ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );   // onika streams do not wait for the null stream
+      }
+#     endif
+    }
 
     template<class F>
     struct DeviceKernel

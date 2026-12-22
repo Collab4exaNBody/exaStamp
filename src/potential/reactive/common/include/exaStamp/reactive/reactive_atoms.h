@@ -106,7 +106,7 @@ namespace exaStamp
           cells[c][field::fx][p] += f[3*i] * conv;
           cells[c][field::fy][p] += f[3*i+1] * conv;
           cells[c][field::fz][p] += f[3*i+2] * conv;
-          cells[c][field::ep][p] += eatom[i] * conv;
+          if( eatom != nullptr ) cells[c][field::ep][p] += eatom[i] * conv;
           if constexpr ( HasVirial )
           {
             const onika::math::Vec3d fi = { f[3*i] * conv, f[3*i+1] * conv, f[3*i+2] * conv };

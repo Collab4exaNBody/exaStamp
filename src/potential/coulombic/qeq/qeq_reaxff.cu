@@ -47,6 +47,7 @@ under the License.
 #include <exaStamp/reactive/reaxff_params.h>
 
 #include <mpi.h>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -62,21 +63,127 @@ namespace exaStamp
   {
     static constexpr double COULOMB_EV_ANG = 14.4;       // e^2/(4 pi eps0) in eV.ang, rounded as in the reference codes
     static constexpr size_t kBlock = 16;                  // atoms per thread of the vector kernels
+    static constexpr unsigned int kLanes = 16;            // GPU threads per matrix row (lane groups of the *Lanes kernels)
+
+    // sum over the kLanes consecutive lanes of a group (lane 0 of the group gets the total). GPU only: every lane of the
+    // group must call it. Groups never straddle a wavefront (kLanes divides the warp size).
+    template<unsigned int W = kLanes>
+    ONIKA_HOST_DEVICE_FUNC inline double lane_group_sum( double v )
+    {
+#     if defined(__HIP_DEVICE_COMPILE__)
+      for(unsigned int d=W/2;d>0;d/=2) v += __shfl_down( v, d, W );
+#     elif defined(__CUDA_ARCH__)
+      for(unsigned int d=W/2;d>0;d/=2) v += __shfl_down_sync( 0xffffffffu, v, d, W );
+#     endif
+      return v;
+    }
+
+    // column matrix matvec on GPU: kColLanes lanes per row, lane g on the entries c = g mod kColLanes. With kSlice rows
+    // per slice and kColLanes * kSlice lanes per wavefront, a wavefront reads kColLanes * kSlice consecutive entries
+    static constexpr unsigned int kColLanes = 8;
+    static inline unsigned int column_rows_per_block()
+    {
+      const unsigned int bs = std::min( unsigned(ONIKA_CU_MAX_THREADS_PER_BLOCK) , unsigned( onika::parallel::ParallelExecutionContext::gpu_block_size() ) );
+      return std::max( bs / kColLanes , 1u );
+    }
+
+    // rows handled by one block of the *Lanes kernels: the host sizes the grid with rows_per_block, the kernel loops if
+    // the block it gets is smaller (any block size multiple of kLanes works)
+    static inline unsigned int lanes_rows_per_block()
+    {
+      const unsigned int bs = std::min( unsigned(ONIKA_CU_MAX_THREADS_PER_BLOCK) , unsigned( onika::parallel::ParallelExecutionContext::gpu_block_size() ) );
+      return std::max( bs / kLanes , 1u );
+    }
 
     struct QEqParamsRO
     {
       const double* chi = nullptr;      // [ntypes]
       const double* eta = nullptr;
       const double* gamma = nullptr;
+      const double* shld = nullptr;      // [ntypes*ntypes] (gamma_i gamma_j)^-3/2, from ShieldingTableFunctor
       int ntypes = 0;
       double Tap[8] = {0,0,0,0,0,0,0,0};
       double coul = COULOMB_EV_ANG;      // e^2/(4 pi eps0) of the matrix (eV.ang)
+    };
+
+    // matrix value of a pair at distance^2 d2 (same arithmetic as CoulombMatrixFunctor)
+    ONIKA_HOST_DEVICE_FUNC inline double coulomb_value( const QEqParamsRO* P, int ti, int tj, double d2 )
+    {
+      const double r = sqrt( d2 );
+      const double shld = P->shld[ ti * P->ntypes + tj ];
+      double Taper = P->Tap[7] * r + P->Tap[6];
+      Taper = Taper * r + P->Tap[5];
+      Taper = Taper * r + P->Tap[4];
+      Taper = Taper * r + P->Tap[3];
+      Taper = Taper * r + P->Tap[2];
+      Taper = Taper * r + P->Tap[1];
+      Taper = Taper * r + P->Tap[0];
+      const double denom = pow( r * r * r + shld, 1.0/3.0 );
+      return Taper * P->coul / denom;
+    }
+
+    // Column matrix (sliced ELLPACK), see reactive::build_column_list: rows in slices of kSlice, column-major in a
+    // slice: entry c of row i at ( (i/kSlice) * cap + c ) * kSlice + i%kSlice, cnt[i] entries. Consecutive rows at
+    // consecutive addresses (coalesced), and a slice in one contiguous block (plain column-major over all n rows puts
+    // the entries of a row n apart: one page per entry, the TLB misses made the matvec 2x slower than CSR).
+    // flags[0]: rows over cap, flags[1]: longest of them.
+    static constexpr size_t kSlice = 8;
+    ONIKA_HOST_DEVICE_FUNC inline size_t column_index( size_t i, size_t c, size_t cap )
+    {
+      return ( ( i / kSlice ) * cap + c ) * kSlice + ( i % kSlice );
+    }
+    struct EmitCoulombColumn
+    {
+      static constexpr bool kColumn = true;
+      int* j = nullptr; double* val = nullptr; uint32_t* cnt = nullptr; unsigned int* flags = nullptr;
+      int64_t cap = 0; const QEqParamsRO* P = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline bool active() const { return j != nullptr; }
+      ONIKA_HOST_DEVICE_FUNC inline void col( size_t i, int64_t c, uint32_t jf, int ti, int tj, const Vec3d&, double d2 ) const
+      {
+        if( c >= cap ) return;
+        const size_t q = column_index( i, size_t(c), size_t(cap) );
+        j[q] = int( jf );
+        val[q] = coulomb_value( P, ti, tj, d2 );
+      }
+      ONIKA_HOST_DEVICE_FUNC inline void end_row( size_t i, int64_t entries ) const
+      {
+        cnt[i] = uint32_t( entries < cap ? entries : cap );
+        if( entries > cap )
+        {
+          ONIKA_CU_ATOMIC_ADD( flags[0] , 1u );
+          ONIKA_CU_ATOMIC_MAX( flags[1] , static_cast<unsigned int>( entries ) );
+        }
+      }
+    };
+    struct ColumnMatrix
+    {
+      using emit_type = EmitCoulombColumn;
+      size_t cap = 0, n = 0;
+      onika::memory::CudaMMVector<int> j;
+      onika::memory::CudaMMVector<double> val;
+      onika::memory::CudaMMVector<uint32_t> cnt;
+      reactive::DeviceArray<unsigned int> flags;
+      const QEqParamsRO* P = nullptr;
+      inline EmitCoulombColumn make_emit( size_t n_nodes, bool gpu )
+      {
+        n = n_nodes;
+        const size_t nv = std::max( cap * ( ( n + kSlice - 1 ) / kSlice ) * kSlice , size_t(1) );
+        reactive::grow_device( j, nv );
+        reactive::grow_device( val, nv );
+        reactive::grow_device( cnt, std::max( n , size_t(1) ) );
+        flags.resize( 2, gpu );
+        flags.host()[0] = flags.host()[1] = 0; flags.to_device( 2 );
+        return EmitCoulombColumn{ j.data(), val.data(), cnt.data(), flags.data(), int64_t(cap), P };
+      }
+      inline bool complete() { flags.to_host( 2 ); return flags.host()[0] == 0; }
+      inline size_t longest() const { return flags.m_host[1]; }
     };
 
     struct QEqWork
     {
       reactive::BondList H;                                 // matrix rows (CSR over all atoms, used for owned rows)
       onika::memory::CudaMMVector<double> Hval;             // [nnz]
+      ColumnMatrix Hc;                                      // the matrix in column storage (ell_matrix)
       onika::memory::CudaMMVector<char> local;              // [n]
       onika::memory::CudaMMVector<int64_t> tag;             // [n]
       onika::memory::CudaMMVector<double> x, b, r, d, q, p;   // [2n] columns s,t interleaved: x[2i] = s_i, x[2i+1] = t_i
@@ -84,6 +191,7 @@ namespace exaStamp
       onika::memory::CudaMMVector<double> s_hist, t_hist;   // [4n]
       reactive::DeviceArray<double> red;                    // reduction accumulators
       onika::memory::CudaMMVector<double> chi, eta, gamma;  // per species
+      onika::memory::CudaMMVector<double> shld;             // per species pair
       reactive::FlatGhostExchanger ghosts;
       onika::memory::CudaMMVector<int64_t> prev_key;        // [n] previous call: particle id of owned atoms, -1 else
       size_t prev_n = 0;
@@ -105,6 +213,17 @@ namespace exaStamp
       }
     };
 
+    // shielding per species pair, on the device (same pow as the per-entry evaluation it replaces: same values)
+    struct ShieldingTableFunctor
+    {
+      const double* gamma = nullptr; int nt = 0; double* shld = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t k ) const
+      {
+        const int ti = int(k) / nt, tj = int(k) % nt;
+        shld[k] = pow( gamma[ti] * gamma[tj], -1.5 );
+      }
+    };
+
     // matrix values of the owned rows (calculate_H)
     struct CoulombMatrixFunctor
     {
@@ -119,7 +238,7 @@ namespace exaStamp
           const int tj = H.type[ H.j[q] ];
           const double* d = H.rij + 3*q;
           const double r = sqrt( d[0]*d[0] + d[1]*d[1] + d[2]*d[2] );
-          const double shld = pow( P->gamma[ti] * P->gamma[tj], -1.5 );
+          const double shld = P->shld[ ti * P->ntypes + tj ];
           double Taper = P->Tap[7] * r + P->Tap[6];
           Taper = Taper * r + P->Tap[5];
           Taper = Taper * r + P->Tap[4];
@@ -129,6 +248,65 @@ namespace exaStamp
           Taper = Taper * r + P->Tap[0];
           const double denom = pow( r * r * r + shld, 1.0/3.0 );
           val[q] = Taper * P->coul / denom;
+        }
+      }
+    };
+
+    // ELL builds: the fill pass of the pattern writes the matrix values directly (no rij), same arithmetic as
+    // CoulombMatrixFunctor (same values)
+    struct EmitCoulomb
+    {
+      static constexpr bool kColumn = false;
+      int* j = nullptr; double* val = nullptr; const QEqParamsRO* P = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline bool active() const { return j != nullptr; }
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( int64_t q, uint32_t jf, int ti, int tj, const Vec3d&, double d2 ) const
+      {
+        j[q] = int( jf );
+        val[q] = coulomb_value( P, ti, tj, d2 );
+      }
+    };
+    struct EmitCoulombFactory
+    {
+      using emit_type = EmitCoulomb;
+      static constexpr bool kRij = false;
+      onika::memory::CudaMMVector<double>* Hval = nullptr; const QEqParamsRO* P = nullptr;
+      template<class BL> inline EmitCoulomb operator () ( BL& bl ) const
+      {
+        const size_t nv = std::max( size_t(bl.nbonds) , size_t(1) );
+        reactive::grow_device( *Hval, nv );
+        return EmitCoulomb{ bl.j.data(), Hval->data(), P };
+      }
+    };
+
+    // same as CoulombMatrixFunctor with kLanes threads per row: consecutive lanes on consecutive entries (coalesced)
+    struct CoulombMatrixLanesFunctor
+    {
+      reactive::BondListView H; const char* local = nullptr; const QEqParamsRO* P = nullptr; double* val = nullptr;
+      size_t n = 0; unsigned int rows_per_block = 1;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t blk ) const
+      {
+        const unsigned int t = ONIKA_CU_THREAD_IDX, lane = t % kLanes, groups = ONIKA_CU_BLOCK_SIZE / kLanes;
+        for(unsigned int g=t/kLanes; g<rows_per_block; g+=groups)
+        {
+          const size_t i = blk * rows_per_block + g;
+          if( i >= n || !local[i] ) continue;
+          const int ti = H.type[i];
+          for(int64_t q=H.offset[i]+lane;q<H.offset[i+1];q+=kLanes)
+          {
+            const int tj = H.type[ H.j[q] ];
+            const double* d = H.rij + 3*q;
+            const double r = sqrt( d[0]*d[0] + d[1]*d[1] + d[2]*d[2] );
+            const double shld = P->shld[ ti * P->ntypes + tj ];
+            double Taper = P->Tap[7] * r + P->Tap[6];
+            Taper = Taper * r + P->Tap[5];
+            Taper = Taper * r + P->Tap[4];
+            Taper = Taper * r + P->Tap[3];
+            Taper = Taper * r + P->Tap[2];
+            Taper = Taper * r + P->Tap[1];
+            Taper = Taper * r + P->Tap[0];
+            const double denom = pow( r * r * r + shld, 1.0/3.0 );
+            val[q] = Taper * P->coul / denom;
+          }
         }
       }
     };
@@ -170,6 +348,95 @@ namespace exaStamp
           y1 += val[q] * x[2*j+1];
         }
         y[2*i] = y0; y[2*i+1] = y1;
+      }
+    };
+
+    // same as MatvecFunctor (same sum order) on the column matrix: a thread per row, coalesced reads
+    struct MatvecColumnFunctor
+    {
+      const int* jc = nullptr; const double* val = nullptr; const uint32_t* cnt = nullptr; size_t cap = 0;
+      const char* local = nullptr; const double* eta_i = nullptr; const double* x = nullptr; double* y = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+      {
+        if( !local[i] ) return;
+        double y0 = eta_i[i] * x[2*i], y1 = eta_i[i] * x[2*i+1];
+        const unsigned int nc = cnt[i];
+        for(unsigned int c=0;c<nc;c++)
+        {
+          const size_t q = column_index( i, c, cap );
+          const int j = jc[q];
+          y0 += val[q] * x[2*j];
+          y1 += val[q] * x[2*j+1];
+        }
+        y[2*i] = y0; y[2*i+1] = y1;
+      }
+    };
+
+    // same as MatvecColumnFunctor with kColLanes threads per row (sum order as the lane kernels: partial sums, then a
+    // reduction over the lanes)
+    struct MatvecColumnLanesFunctor
+    {
+      const int* jc = nullptr; const double* val = nullptr; const uint32_t* cnt = nullptr; size_t cap = 0;
+      const char* local = nullptr; const double* eta_i = nullptr; const double* x = nullptr; double* y = nullptr;
+      size_t n = 0; unsigned int rows_per_block = 1;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t blk ) const
+      {
+        const unsigned int t = ONIKA_CU_THREAD_IDX, lane = t % kColLanes, groups = ONIKA_CU_BLOCK_SIZE / kColLanes;
+        for(unsigned int g=t/kColLanes; g<rows_per_block; g+=groups)
+        {
+          const size_t i = blk * rows_per_block + g;
+          const bool row = i < n && local[i];
+          double y0 = 0.0, y1 = 0.0;
+          if( row )
+          {
+            const unsigned int nc = cnt[i];
+            for(unsigned int c=lane;c<nc;c+=kColLanes)
+            {
+              const size_t q = column_index( i, c, cap );
+              const int j = jc[q];
+              const double v = val[q];
+              y0 += v * x[2*j];
+              y1 += v * x[2*j+1];
+            }
+          }
+          y0 = lane_group_sum<kColLanes>( y0 );
+          y1 = lane_group_sum<kColLanes>( y1 );
+          if( row && lane == 0 ) { y[2*i] = eta_i[i] * x[2*i] + y0; y[2*i+1] = eta_i[i] * x[2*i+1] + y1; }
+        }
+      }
+    };
+
+    // same as MatvecFunctor with kLanes threads per row (partial sums per lane, then a lane-group reduction: the sum order
+    // differs from the scalar kernel, results differ in the last bits)
+    struct MatvecLanesFunctor
+    {
+      reactive::BondListView H; const double* val = nullptr; const char* local = nullptr; const double* eta_i = nullptr;
+      const double* x = nullptr; double* y = nullptr;
+      size_t n = 0; unsigned int rows_per_block = 1;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t blk ) const
+      {
+        const unsigned int t = ONIKA_CU_THREAD_IDX, lane = t % kLanes, groups = ONIKA_CU_BLOCK_SIZE / kLanes;
+        // every lane of a group runs the same number of outer iterations (g depends only on t/kLanes): the shuffles
+        // below are reached by the whole group
+        for(unsigned int g=t/kLanes; g<rows_per_block; g+=groups)
+        {
+          const size_t i = blk * rows_per_block + g;
+          const bool row = i < n && local[i];
+          double y0 = 0.0, y1 = 0.0;
+          if( row )
+          {
+            for(int64_t q=H.offset[i]+lane;q<H.offset[i+1];q+=kLanes)
+            {
+              const int j = H.j[q];
+              const double v = val[q];
+              y0 += v * x[2*j];
+              y1 += v * x[2*j+1];
+            }
+          }
+          y0 = lane_group_sum( y0 );
+          y1 = lane_group_sum( y1 );
+          if( row && lane == 0 ) { y[2*i] = eta_i[i] * x[2*i] + y0; y[2*i+1] = eta_i[i] * x[2*i+1] + y1; }
+        }
       }
     };
 
@@ -273,11 +540,17 @@ namespace exaStamp
     ADD_SLOT( bool                      , consistent_coulomb, INPUT , false , DocString{"matrix Coulomb constant 332.06371/23.02 = 14.4250 eV.ang, consistent with the ReaxFF energy (332.06371 kcal/mol.ang, chi and eta x 23.02): the charges then minimise the reported energy and the forces are its exact gradient. Default false: 14.4, as the reference codes (forces not exactly conservative)"} );
     ADD_SLOT( long                      , maxiter           , INPUT , 200 , DocString{"maximum CG iterations"} );
     ADD_SLOT( bool                      , verbose           , INPUT , false , DocString{"print iterations and charge sums"} );
+    ADD_SLOT( bool                      , lane_kernels      , INPUT , true , DocString{"GPU: matrix values and products with 16 threads per row (false: one thread per row)"} );
+    ADD_SLOT( bool                      , use_ell           , INPUT , true , DocString{"pair candidates from the shared ELL list (decoded once per neighbor list build) instead of the chunk streams at every call; needs chunk size 1, else the streams are used"} );
+    ADD_SLOT( long                      , ell_matrix        , INPUT , -1 , DocString{"with use_ell: matrix in sliced column (ELLPACK) storage, written in one pass (no count pass) and read by a thread per row, coalesced on GPU. -1: on GPU only, 0: never, 1: always. Same entries and sums as the CSR matrix with lane_kernels false"} );
+    ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
+    ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache         , ell_neighbors     , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
     ADD_SLOT( double                    , rcut_max          , INPUT_OUTPUT , 0.0 );
     ADD_SLOT( long                      , qeq_iterations    , OUTPUT , DocString{"matrix-vector products of the last call (s and t solves)"} );
     ADD_SLOT( qeq::QEqWork              , qeq_work          , PRIVATE );
 
-    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
+    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
 
     inline void load_parameters()
     {
@@ -320,6 +593,21 @@ namespace exaStamp
       }
     }
 
+    // bond list options with the ELL candidates of the shared list when enabled and possible
+    inline reactive::BondListOptions bond_list_options( bool reverse, bool owned_rows_only )
+    {
+      reactive::BondListOptions o; o.reverse = reverse; o.owned_rows_only = owned_rows_only;
+      if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
+      {
+        o.ell = & ell_neighbors->state();
+        o.ell_build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
+        o.ell_streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+      }
+      ldbg << pathname() << ": pair candidates from " << ( o.ell != nullptr ? "the ELL list" : "the chunk streams" ) << " (chunk size "
+           << chunk_neighbors->m_chunk_size << ", build id " << ( chunk_neighbors_build_id.has_value() ? "present" : "absent" ) << ")" << std::endl;
+      return o;
+    }
+
   public:
     inline void execute() override final
     {
@@ -346,13 +634,38 @@ namespace exaStamp
         Pv.Tap[1] = 140.0 * a3 * b3 / d7;
         Pv.Tap[0] = (-35.0*a3*b2*b2 + 21.0*a2*b3*b2 - 7.0*a*b3*b3 + b3*b3*b) / d7;
       }
+      {
+        const size_t nt = wk.chi.size();
+        if( wk.shld.size() != nt * nt )
+        {
+          wk.shld.assign( nt * nt, 0.0 );
+          pec.flat( nt * nt , ShieldingTableFunctor{ wk.gamma.data(), int(nt), wk.shld.data() } , "qeq_shielding_table" );
+        }
+        Pv.shld = wk.shld.data();
+      }
       onika::memory::CudaMMVector<QEqParamsRO> Pmm( 1, Pv );
       const QEqParamsRO* P = Pmm.data();
 
-      // matrix pattern: all neighbours within swb, species index as type
+      // matrix pattern: all neighbours within swb, species index as type. Owned rows only (the matrix kernels skip the
+      // ghost rows) and no reverse indices (unused here; O(entries x row length) for ~370-entry rows)
       std::vector<int> sp_type( species->size() );
       for(size_t s=0;s<sp_type.size();s++) sp_type[s] = int(s);
-      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, reactive::KeepWithinCutoff{ (*swb) * (*swb) }, wk.H, pec );
+      // ELL candidates: matrix values written by the fill pass (no rij); chunk streams: rij, then CoulombMatrix*Functor
+      const reactive::BondListOptions hopt = bond_list_options( /*reverse*/ false, /*owned_rows_only*/ true );
+      const bool values_in_fill = hopt.ell != nullptr;
+      const bool column = values_in_fill && ( *ell_matrix > 0 || ( *ell_matrix < 0 && pec.gpu() ) );
+      if( column )
+      {
+        wk.Hc.P = P;
+        reactive::build_column_list( *grid, *chunk_neighbors, *domain, sp_type, reactive::KeepWithinCutoff{ (*swb) * (*swb) }, wk.H, pec,
+                                     hopt, wk.Hc );
+        ldbg << "qeq_reaxff: column matrix, " << wk.Hc.cap << " entries per row" << std::endl;
+      }
+      else
+      {
+        reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, reactive::KeepWithinCutoff{ (*swb) * (*swb) }, wk.H, pec,
+                                  hopt, qeq::EmitCoulombFactory{ &wk.Hval, P } );
+      }
       const reactive::BondListView Hv = wk.H.view();
       const size_t n = grid->number_of_particles();
       const size_t na = std::max( n , size_t(1) );
@@ -364,7 +677,13 @@ namespace exaStamp
 
       QEqGatherFunctor<typename GridT::CellParticles> ga{ grid->cells(), grid->cell_particle_offset_data(), grid->dimension(), ssize_t( grid->ghost_layers() ), wk.local.data(), wk.tag.data() };
       pec.flat( grid->number_of_cells() , ga , "qeq_gather" );
-      pec.flat( n , CoulombMatrixFunctor{ Hv, wk.local.data(), P, wk.Hval.data() } , "qeq_coulomb_matrix" );
+      const bool lanes = *lane_kernels && pec.gpu();       // lane-group kernels (GPU only)
+      const unsigned int rpb = lanes_rows_per_block();
+      const unsigned int crpb = column_rows_per_block();
+      const size_t nrowblk = ( n + rpb - 1 ) / rpb;
+      if( values_in_fill ) {}
+      else if( lanes ) pec.block( nrowblk , CoulombMatrixLanesFunctor{ Hv, wk.local.data(), P, wk.Hval.data(), n, rpb } , "qeq_coulomb_matrix" );
+      else             pec.flat( n , CoulombMatrixFunctor{ Hv, wk.local.data(), P, wk.Hval.data() } , "qeq_coulomb_matrix" );
 
       // history of the owned atoms: kept in flat order if the owned atoms did not move in the flat order, else remapped
       bool same_order = wk.has_prev && wk.prev_n == n;
@@ -427,7 +746,10 @@ namespace exaStamp
       auto matvec = [&](onika::memory::CudaMMVector<double>& x, onika::memory::CudaMMVector<double>& y)
       {
         to_ghosts( x, 2 );
-        pec.flat( n , MatvecFunctor{ Hv, wk.Hval.data(), wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
+        if( column && lanes ) pec.block( ( n + crpb - 1 ) / crpb , MatvecColumnLanesFunctor{ wk.Hc.j.data(), wk.Hc.val.data(), wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data(), n, crpb } , "qeq_matvec" );
+        else if( column ) pec.flat( n , MatvecColumnFunctor{ wk.Hc.j.data(), wk.Hc.val.data(), wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
+        else if( lanes ) pec.block( nrowblk , MatvecLanesFunctor{ Hv, wk.Hval.data(), wk.local.data(), wk.eta_i.data(), x.data(), y.data(), n, rpb } , "qeq_matvec" );
+        else             pec.flat( n , MatvecFunctor{ Hv, wk.Hval.data(), wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
       };
 
       // fused preconditioned conjugate gradient on the columns s, t (a column stops when converged)
@@ -488,5 +810,15 @@ namespace exaStamp
   ONIKA_AUTORUN_INIT(qeq_reaxff)
   {
     OperatorNodeFactory::instance()->register_factory( "qeq_reaxff", make_grid_variant_operator<QEqReaxFFTmpl> );
+  }
+}
+
+namespace onika
+{
+  namespace parallel
+  {
+    template<> struct BlockParallelForFunctorTraits< exaStamp::qeq::CoulombMatrixLanesFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::qeq::MatvecLanesFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::qeq::MatvecColumnLanesFunctor > { static inline constexpr bool CudaCompatible = true; };
   }
 }

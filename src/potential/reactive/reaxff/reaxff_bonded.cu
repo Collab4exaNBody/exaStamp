@@ -57,8 +57,29 @@ namespace exaStamp
     ADD_SLOT( bool                      , print_energies  , INPUT , false , DocString{"print the energy terms (kcal/mol)"} );
     ADD_SLOT( long                      , timestep        , INPUT , 0 );
     ADD_SLOT( reaxff::ReaxFFWork        , reaxff_work     , INPUT_OUTPUT , reaxff::ReaxFFWork{} , DocString{"bond orders of the last evaluation, read by the bond analysis operators (reaxff_bonds_dump, reaxff_bond_graph)"} );
+    ADD_SLOT( bool                      , use_ell         , INPUT , true , DocString{"pair candidates from the shared ELL list (decoded once per neighbor list build) instead of the chunk streams at every call; needs chunk size 1, else the streams are used"} );
+    ADD_SLOT( bool                      , bond_sublist    , INPUT , true , DocString{"with the ELL list: bonds and hydrogen bonds from the ELL candidates within max(bond_cut, hbond_cut) + rcut_inc, kept from one neighbor list build to the next (same lists, fewer candidates). Needs rcut_inc and chunk_neighbors_build_id"} );
+    ADD_SLOT( double                    , rcut_inc        , INPUT , OPTIONAL , DocString{"neighbor list skin (the bond sub-list radius adds it)"} );
+    ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
+    ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache         , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
-    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
+    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
+
+    // bond list options with the ELL candidates of the shared list when enabled and possible
+    inline reactive::BondListOptions bond_list_options( bool reverse, bool owned_rows_only )
+    {
+      reactive::BondListOptions o; o.reverse = reverse; o.owned_rows_only = owned_rows_only;
+      if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
+      {
+        o.ell = & ell_neighbors->state();
+        o.ell_build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
+        o.ell_streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+      }
+      ldbg << pathname() << ": pair candidates from " << ( o.ell != nullptr ? "the ELL list" : "the chunk streams" ) << " (chunk size "
+           << chunk_neighbors->m_chunk_size << ", build id " << ( chunk_neighbors_build_id.has_value() ? "present" : "absent" ) << ")" << std::endl;
+      return o;
+    }
 
   public:
     inline void execute() override final
@@ -71,8 +92,24 @@ namespace exaStamp
       reaxff::ReaxFFWork& wk = *reaxff_work;
 
       // bonds: r <= bond_cut and BO' >= bo_cut, owned and ghost atoms
-      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, ctx.species_type, reaxff::KeepBond{ P }, wk.bonds, pec );
-      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, ctx.species_type, reaxff::KeepHBond{ P }, wk.hbonds, pec );
+      // and hydrogen bonds: both lists from one pass over the ELL candidates (two passes over the streams otherwise)
+      const double band_key[3] = { P->bo_cut, P->bond_cut, double( P->tapered ) };
+      if( wk.bo_band_for != P || wk.bo_band.size() != 2 * size_t(P->nt) * size_t(P->nt) || ! std::equal( band_key, band_key + 3, wk.bo_band_key ) )
+      {
+        reaxff::bond_distance_band( P, wk.bo_band );
+        wk.bo_band_for = P; std::copy( band_key, band_key + 3, wk.bo_band_key );
+        for(int ti=0;ti<P->nt;ti++) for(int tj=0;tj<P->nt;tj++)
+          ldbg << "reaxff_bonded: bond band " << ti << "-" << tj << " : r^2 in [" << wk.bo_band[2*(ti*P->nt+tj)] << " , " << wk.bo_band[2*(ti*P->nt+tj)+1] << "]" << std::endl;
+      }
+      reactive::BondListOptions bonds_opt = bond_list_options( true, false );
+      if( *bond_sublist && bonds_opt.ell != nullptr && bonds_opt.ell_build_id != nullptr && rcut_inc.has_value() && *rcut_inc >= 0.0 )
+      {
+        bonds_opt.sub = &wk.bond_sub;
+        bonds_opt.sub_radius = std::max( P->bond_cut, P->hbond_cut ) + *rcut_inc;
+        ldbg << pathname() << ": bond candidates within " << bonds_opt.sub_radius << " (sub-list of the ELL list)" << std::endl;
+      }
+      reactive::build_bond_lists2( *grid, *chunk_neighbors, *domain, ctx.species_type, reaxff::KeepBond{ P, wk.bo_band.data() }, wk.bonds,
+                                   reaxff::KeepHBond{ P }, wk.hbonds, pec, bonds_opt );
       const size_t n = grid->number_of_particles();
       const size_t nb = std::max( size_t(wk.bonds.nbonds) , size_t(1) );
       const size_t na = std::max( n , size_t(1) );
