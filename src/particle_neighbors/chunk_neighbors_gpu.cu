@@ -68,6 +68,7 @@ under the License.
 #include <exanb/particle_neighbors/chunk_neighbors_host_write_accessor.h>
 #include <exanb/particle_neighbors/chunk_neighbors_execute.h>
 
+#include <exaStamp/ell_neighbors.h>
 #include <chrono>
 #include <cstring>
 #include <algorithm>
@@ -76,9 +77,18 @@ namespace exaStamp
 {
   using namespace exanb;
 
-  template<class CellT, bool Fill>
+  // Ell = true (operator chunk_neighbors_ell): no streams, the neighbors are written as flat particle indices into
+  // an ELL list ([slot * m_ell_stride + particle], same order as the streams), with their count; m_ell_max gets the
+  // largest count (the list is redone wider if it exceeds m_ell_width).
+  template<class CellT, bool Fill, bool Ell=false>
   struct ChunkNeighborsGpuFunctor
   {
+    uint32_t * m_ell_nbh = nullptr;
+    uint32_t * m_ell_count = nullptr;
+    size_t m_ell_stride = 0;
+    unsigned int m_ell_width = 0;
+    unsigned int * m_ell_max = nullptr;
+
     const CellT * m_cells = nullptr;
     IJK m_dims = {0,0,0};
     ssize_t m_ghost_layers = 0;
@@ -238,6 +248,11 @@ namespace exaStamp
             const Vec3d dr = m_xform_identity ? d : m_xform * d;
             const double d2 = dr.x*dr.x + dr.y*dr.y + dr.z*dr.z;
             if( !( d2 > 0.0 && d2 <= m_rcut2 ) ) continue;
+            if constexpr ( Ell )
+            {
+              const uint32_t slot = n_nbh + cnt;
+              if( slot < m_ell_width ) m_ell_nbh[ size_t(slot) * m_ell_stride + gp ] = static_cast<uint32_t>( m_particle_start[cell_b] + p_b );
+            }
             if( cnt == 0 )
             {
               ++ n_cells_b;
@@ -274,6 +289,11 @@ namespace exaStamp
               cell_stream[ ( n_a + 1 + p_a ) * 2 + 1 ] = n_sym >> 16;
             }
           }
+        }
+        else if constexpr ( Ell )
+        {
+          m_ell_count[gp] = n_nbh;
+          ONIKA_CU_ATOMIC_MAX( *m_ell_max , n_nbh );
         }
         else
         {
@@ -366,8 +386,8 @@ namespace onika
 {
   namespace parallel
   {
-    template<class CellT, bool Fill>
-    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<CellT,Fill> >
+    template<class CellT, bool Fill, bool Ell>
+    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<CellT,Fill,Ell> >
     {
       static inline constexpr bool CudaCompatible = true;
     };
@@ -399,6 +419,7 @@ namespace exaStamp
     ADD_SLOT( bool                , subcell_pruning , INPUT , true  , DocString{"skip AMR sub-cells whose particle bounding box is out of range (same lists, fewer distance tests)"} );
     ADD_SLOT( bool                , statistics      , INPUT , false , DocString{"print the mean number of distance and box tests per particle (debug output)"} );
     ADD_SLOT( bool                , chunk_neighbors_on_gpu , INPUT_OUTPUT , false , DocString{"true if the streams were written by the GPU: ELL kernels then decode them in place (include/exaStamp/ell_neighbors.h)"} );
+    ADD_SLOT( bool                , prefetch_cells  , INPUT , false , DocString{"managed memory only (not with unified memory): prefetch the particle cells and the AMR sub-grid arrays to the GPU before the first kernel, in bulk (hipMemPrefetchAsync), instead of migrating them page by page on GPU faults after the CPU passes of the rebuild"} );
     ADD_SLOT( ChunkNeighborsScratchStorage, chunk_neighbors_scratch, PRIVATE );
 
     onika::memory::CudaMMVector<uint64_t> m_particle_start;
@@ -441,6 +462,47 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       const size_t n_cells = grid->number_of_cells();
       const auto * cells = grid->cells();
       const unsigned int num_offset_tables = config->build_particle_offset ? ( config->dual_particle_offset ? 2 : 1 ) : 0;
+
+      // optional bulk prefetch of what the CPU passes of the rebuild (move_particles, rebuild_amr) wrote in managed memory
+      double prefetch_ms = 0.0; size_t prefetch_ranges = 0, prefetch_bytes = 0, prefetch_errors = 0;
+      if( *prefetch_cells && gpu_enabled && ! onika::memory::GenericHostAllocator::unified_memory() )
+      {
+        const auto tp = clk::now();
+        std::vector< std::pair<uintptr_t,uintptr_t> > ranges;
+        ranges.reserve( n_cells + 3 );
+        for(size_t c=0;c<n_cells;c++)
+        {
+          if( cells[c].capacity() == 0 || cells[c].storage_ptr() == nullptr ) continue;
+          const uintptr_t p = reinterpret_cast<uintptr_t>( cells[c].storage_ptr() );
+          ranges.push_back( { p , p + cells[c].storage_size() } );
+        }
+        auto add_range = [&ranges]( const void* p , size_t bytes ) { if( p != nullptr && bytes > 0 ) ranges.push_back( { reinterpret_cast<uintptr_t>(p) , reinterpret_cast<uintptr_t>(p) + bytes } ); };
+        add_range( cells , n_cells * sizeof(CellT) );
+        add_range( amr->sub_grid_start().data() , amr->sub_grid_start().size() * sizeof( amr->sub_grid_start()[0] ) );
+        add_range( amr->sub_grid_cells().data() , amr->sub_grid_cells().size() * sizeof( amr->sub_grid_cells()[0] ) );
+        // one call per run of adjacent or overlapping allocations (never across a gap: it may not be managed memory)
+        std::sort( ranges.begin() , ranges.end() );
+        size_t i = 0;
+        while( i < ranges.size() )
+        {
+          uintptr_t s = ranges[i].first , e = ranges[i].second;
+          size_t j = i + 1;
+          while( j < ranges.size() && ranges[j].first <= e ) { e = std::max( e , ranges[j].second ); ++ j; }
+          if( ONIKA_CU_MEM_PREFETCH( s , e - s , 0 , 0 ) != onikaSuccess )
+          {
+            ++ prefetch_errors;   // not managed memory: skipped, and the sticky error cleared
+#           if defined(ONIKA_CUDA_VERSION) && defined(ONIKA_HIP_VERSION)
+            (void) hipGetLastError();
+#           elif defined(ONIKA_CUDA_VERSION)
+            (void) cudaGetLastError();
+#           endif
+          }
+          ++ prefetch_ranges; prefetch_bytes += e - s;
+          i = j;
+        }
+        ONIKA_CU_DEVICE_SYNCHRONIZE();   // onika streams are non-blocking: finish the prefetches before the first kernel
+        prefetch_ms = std::chrono::duration<double,std::milli>( clk::now() - tp ).count();
+      }
 
       // flat particle indexing
       m_particle_start.resize( n_cells + 1 );
@@ -591,7 +653,8 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
 
       ldbg << "chunk_neighbors_gpu: particles="<<n_particles<<" pool="<<pool_bytes<<" bytes (pool kept "<<m_pool_reused<<", reallocated "<<m_pool_reallocated<<"), dyn_alloc="<<chunk_neighbors->m_nb_dyn_alloc
            <<", max_nbh="<<max_nbh<<", prune="<<count_func.m_prune<<" sigma2="<<count_func.m_sigma2<<" n_sub="<<n_sub_total
-           <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count()
+           <<", prefetch="<<prefetch_ms<<" ms ("<<prefetch_ranges<<" ranges, "<<prefetch_bytes/1048576<<" MiB, "<<prefetch_errors<<" errors)"
+           <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count() - prefetch_ms
            <<" ms, count="<<std::chrono::duration<double,std::milli>(t1-tb).count()
            <<" ms, host="<<std::chrono::duration<double,std::milli>(t2-t1).count()
            <<" ms, fill="<<std::chrono::duration<double,std::milli>(t3-t2).count()<<" ms"<<std::endl;
@@ -646,10 +709,135 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
     }
   };
 
+  // chunk_neighbors_ell : the neighbor lists of chunk_neighbors_gpu (same pairs, same order: cells in k,j,i order,
+  // particles in index order, sub-cell pruning), written directly into the shared ELL list of the ELL kernels
+  // (include/exaStamp/ell_neighbors.h, slot ell_neighbors) by one kernel, instead of encoded streams that every ELL
+  // kernel decodes after each rebuild. The chunk neighbor streams are left empty (no cell has a stream): only for
+  // graphs whose neighbor consumers are all ELL kernels (LJ-family *_compute_force_ell, EAM, SW, mlips, reactive),
+  // a consumer that would have to decode streams stops with an error. Chunk size 1, full lists, ghosts included.
+  template<typename GridT>
+  struct ChunkNeighborsEll : public OperatorNode
+  {
+    using CellT = typename GridT::CellParticles;
+
+    ADD_SLOT( GridT               , grid            , INPUT_OUTPUT );
+    ADD_SLOT( AmrGrid             , amr             , INPUT );
+    ADD_SLOT( AmrSubCellPairCache , amr_grid_pairs  , INPUT );
+    ADD_SLOT( Domain              , domain          , INPUT );
+    ADD_SLOT( double              , nbh_dist_lab    , INPUT );
+    ADD_SLOT( GridChunkNeighbors  , chunk_neighbors , INPUT_OUTPUT );
+    ADD_SLOT( bool                , subcell_pruning , INPUT , true , DocString{"skip AMR sub-cells whose particle bounding box is out of range (same lists, fewer distance tests)"} );
+    ADD_SLOT( double              , width_headroom  , INPUT , 0.15 , DocString{"ELL width = largest neighbor count of the previous build x (1 + headroom), a list that overflows is redone"} );
+    ADD_SLOT( bool                , chunk_neighbors_on_gpu , INPUT_OUTPUT , false );
+    ADD_SLOT( EllNeighborsCache   , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+
+    onika::memory::CudaMMVector<double> m_cell_bbox;
+    onika::memory::CudaMMVector<double> m_sub_bbox;
+    unsigned int m_last_max = 0;
+    size_t m_nb_redo = 0;
+
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+Neighbor lists written directly as the ELL list of the ELL kernels (same lists as chunk_neighbors_gpu, no
+encoded streams, no decode). Select it with 'chunk_neighbors_impl: chunk_neighbors_ell'. All neighbor list
+consumers of the graph must be ELL kernels: the chunk neighbor streams stay empty.
+)EOF";
+    }
+
+    inline void execute () override final
+    {
+      using clk = std::chrono::high_resolution_clock;
+      const auto t0 = clk::now();
+      const bool gpu_enabled = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
+      *chunk_neighbors_on_gpu = gpu_enabled;
+      const IJK dims = grid->dimension();
+      const size_t n_cells = grid->number_of_cells();
+      const auto * cells = grid->cells();
+      if( gpu_enabled ) grid->check_cells_are_gpu_addressable();
+
+      // the ELL indices are grid particle offsets: refresh them (the particle layout changed with the rebuild)
+      grid->rebuild_particle_offsets();
+      const size_t nall = grid->number_of_particles();
+      const size_t * offsets = grid->cell_particle_offset_data();
+      static_assert( sizeof(size_t) == sizeof(uint64_t) );
+
+      // empty chunk lists with the right number of cells: consumers check the cell count and chunk size
+      chunk_neighbors->clear();
+      chunk_neighbors->set_number_of_cells( n_cells );
+      chunk_neighbors->set_chunk_size( 1 );
+
+      ChunkNeighborsGpuFunctor<CellT,false,true> func = {};
+      func.m_cells = cells;
+      func.m_dims = dims;
+      func.m_ghost_layers = grid->ghost_layers();
+      func.m_max_gap = amr_grid_pairs->cell_layers();
+      func.m_rcut2 = (*nbh_dist_lab) * (*nbh_dist_lab);
+      func.m_xform = domain->xform();
+      func.m_xform_identity = is_identity( domain->xform() );
+      func.m_particle_start = reinterpret_cast<const uint64_t*>( offsets );
+
+      const bool amr_ok = amr->sub_grid_start().size() == n_cells + 1 && ! amr->sub_grid_cells().empty();
+      const size_t * sg_start = amr_ok ? amr->sub_grid_start().data() : nullptr;
+      const uint32_t * sg_cells = amr_ok ? amr->sub_grid_cells().data() : nullptr;
+      const size_t n_sub_total = amr_ok ? ( amr->sub_grid_start()[n_cells] + n_cells ) : n_cells;
+      if( *subcell_pruning )
+      {
+        m_cell_bbox.resize( n_cells * 6 );
+        m_sub_bbox.resize( n_sub_total * 6 );
+        SubCellBBoxFunctor<CellT> bbox_func = { cells, sg_start, sg_cells, m_cell_bbox.data(), m_sub_bbox.data() };
+        onika::parallel::block_parallel_for( n_cells , bbox_func , parallel_execution_context("chunk_nbh_bbox") );
+      }
+      func.m_sg_start = sg_start;
+      func.m_sg_cells = sg_cells;
+      func.m_cell_bbox = m_cell_bbox.data();
+      func.m_sub_bbox = m_sub_bbox.data();
+      func.m_sigma2 = xform_min_sigma2( domain->xform() );
+      func.m_prune_rcut2 = func.m_rcut2 * ( 1.0 + 1.0e-9 );
+      func.m_prune = *subcell_pruning;
+
+      EllNeighbors & ell = ell_neighbors->state();
+      ell.m_overflow.reserve( 1 , false );
+      unsigned int width = std::max( 8u , static_cast<unsigned int>( m_last_max * ( 1.0 + std::max( 0.0 , *width_headroom ) ) ) + 1 );
+      const auto t1 = clk::now();
+      for(int pass=0; pass<2; pass++)
+      {
+        ell.m_stride = nall;
+        ell.m_width = width;
+        ell.m_nbh.reserve( ell.m_stride * size_t(width) , gpu_enabled );
+        ell.m_count.reserve( ell.m_stride , gpu_enabled );
+        ell.m_overflow.data()[0] = 0;
+        func.m_ell_nbh = ell.m_nbh.data();
+        func.m_ell_count = ell.m_count.data();
+        func.m_ell_stride = ell.m_stride;
+        func.m_ell_width = width;
+        func.m_ell_max = ell.m_overflow.data();
+        onika::parallel::block_parallel_for( n_cells , func , parallel_execution_context("chunk_nbh_ell") );
+        const unsigned int max_nbh = ell.m_overflow.data()[0];
+        m_last_max = max_nbh;
+        if( max_nbh <= width ) break;
+        width = max_nbh;   // second pass with the exact width
+        ++ m_nb_redo;
+      }
+      chunk_neighbors->m_max_neighbors = ell.m_width;
+      ell.m_ncells = n_cells;
+      ell.m_gl = 0;
+      ell.m_chunk_neighbors = static_cast<const void*>( chunk_neighbors.get_pointer() );
+      ell.m_direct = true;
+      ell.m_direct_pending = true;
+      ++ ell.m_nb_builds;
+      const auto t2 = clk::now();
+      using ms_t = std::chrono::duration<double,std::milli>;
+      ldbg << "chunk_neighbors_ell: particles="<<nall<<" max_nbh="<<m_last_max<<" width="<<ell.m_width<<" (redone "<<m_nb_redo<<" times so far), bbox="
+           << ms_t(t1-t0).count()<<" ms, build="<<ms_t(t2-t1).count()<<" ms, "<<(ell.m_stride*size_t(ell.m_width)*sizeof(uint32_t))/1048576<<" MiB"<<std::endl;
+    }
+  };
+
   // === register factories ===
   ONIKA_AUTORUN_INIT(chunk_neighbors_gpu)
   {
     OperatorNodeFactory::instance()->register_factory( "chunk_neighbors_gpu", make_grid_variant_operator< ChunkNeighborsGpu > );
+    OperatorNodeFactory::instance()->register_factory( "chunk_neighbors_ell", make_grid_variant_operator< ChunkNeighborsEll > );
   }
 
 }

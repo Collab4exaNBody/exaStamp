@@ -64,22 +64,39 @@ namespace exaStamp
   using exanb::IJK;
   using exanb::GridChunkNeighbors;
 
-  // Device buffer: managed memory, allocated but never initialized on the host, so no page goes from the
-  // host to the GPU; on AMD GPUs the new pages are prefetched to the device right after allocation. Grow only.
+  // ELL buffer memory: on AMD GPUs, device memory (hipMalloc) when the buffer is used by GPU kernels. Managed memory
+  // (hipMallocManaged) on MI300A is mapped with small pages: the GPU kernels that gather from it (ELL lists,
+  // packed positions) ran up to 100x slower than on device memory (TLB misses). Environment variable
+  // EXASTAMP_ELL_MEMORY=managed restores managed memory (A/B tests). Without GPU (on_gpu false): managed memory, as
+  // before (host accessible). Grow only, never initialized on the host.
+  inline bool ell_use_device_memory()
+  {
+    static const bool dev = [](){ const char* e = std::getenv("EXASTAMP_ELL_MEMORY"); return ! ( e != nullptr && std::strcmp(e,"managed") == 0 ); }();
+    return dev;
+  }
+
   template<class T>
   struct EllBuffer
   {
     T * m_ptr = nullptr;
     size_t m_capacity = 0;
     size_t m_nb_alloc = 0;   // number of (re)allocations, for diagnostics
+    bool m_device = false;   // m_ptr from hipMalloc
     EllBuffer() = default;
     EllBuffer(const EllBuffer&) = delete;
     EllBuffer& operator = (const EllBuffer&) = delete;
     ~EllBuffer() { release(); }
     inline void release()
     {
-      if( m_ptr != nullptr ) onika::memory::CudaManagedAllocator<T>{}.deallocate( m_ptr , m_capacity );
-      m_ptr = nullptr; m_capacity = 0;
+      if( m_ptr != nullptr )
+      {
+#       ifdef ONIKA_HIP_VERSION
+        if( m_device ) { (void) hipFree( m_ptr ); }
+        else
+#       endif
+        onika::memory::CudaManagedAllocator<T>{}.deallocate( m_ptr , m_capacity );
+      }
+      m_ptr = nullptr; m_capacity = 0; m_device = false;
     }
     inline void reserve( size_t n , bool on_gpu )
     {
@@ -87,6 +104,14 @@ namespace exaStamp
       release();
       ++ m_nb_alloc;
       m_capacity = n + n / 16;
+#     ifdef ONIKA_HIP_VERSION
+      if( on_gpu && ell_use_device_memory() )
+      {
+        void * p = nullptr;
+        if( hipMalloc( &p , m_capacity * sizeof(T) ) == hipSuccess ) { m_ptr = static_cast<T*>(p); m_device = true; return; }
+        (void) hipGetLastError();   // out of device memory: fall back to managed memory
+      }
+#     endif
       m_ptr = onika::memory::CudaManagedAllocator<T>{}.allocate( m_capacity );
 #     ifdef ONIKA_HIP_VERSION
       // only a hint: where the driver refuses it (e.g. HSA_XNACK=0), pages are placed at first GPU touch
@@ -123,6 +148,8 @@ namespace exaStamp
     size_t m_stride = 0;
     unsigned int m_width = 0;
     unsigned int * m_overflow = nullptr;
+    IJK m_lo = {0,0,0};            // decoded cells: m_lo + [0, m_box) in each direction, 1D index i fastest
+    IJK m_box = {0,0,0};
 
     // decodes the neighbors of particle i (in cell_a) starting at stream, returns the end of its part of the stream
     ONIKA_HOST_DEVICE_FUNC inline const uint16_t * decode_particle( size_t cell_a, size_t i, const uint16_t * __restrict__ stream ) const
@@ -150,9 +177,13 @@ namespace exaStamp
       return stream;
     }
 
-    ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
+    // a 1D launch (one block per cell): onika keeps 1D blocks within ONIKA_CU_MAX_THREADS_PER_BLOCK, while 3D blocks
+    // take the configured gpu_block_dims (256 threads here). Plugins compiled with a 128-thread launch bound (ReaxFF)
+    // instantiate this kernel too: a 3D launch there exceeds the bound (undefined behavior, memory faults seen).
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t idx ) const
     {
-      const size_t cell_a = exanb::grid_ijk_to_index( m_dims , IJK{ c.x , c.y , c.z } );
+      const IJK c = exanb::grid_index_to_ijk( m_box , idx );
+      const size_t cell_a = exanb::grid_ijk_to_index( m_dims , IJK{ m_lo.i + c.i , m_lo.j + c.j , m_lo.k + c.k } );
       const unsigned int np = m_cells[cell_a].size();
       if( np == 0 ) return;
       const auto sinfo = exanb::chunknbh_stream_info( m_streams[cell_a] , np );
@@ -359,6 +390,11 @@ namespace exaStamp
     unsigned int m_width = 0;
     ssize_t m_gl = -1;
     uint64_t m_nb_builds = 0;
+    // direct build (operator chunk_neighbors_ell): the list is written by the neighbor builder itself, the chunk
+    // neighbor streams are left empty. m_direct_pending: built, not yet seen by a consumer (which adopts the
+    // chunk_neighbors_build_id value incremented after the builder ran).
+    bool m_direct = false;
+    bool m_direct_pending = false;
 
     inline const uint32_t * nbh() const { return m_nbh.data(); }
     inline const uint32_t * count() const { return m_count.data(); }
@@ -378,12 +414,22 @@ namespace exaStamp
                         ssize_t gl, bool on_gpu, MakePecT && make_pec, const char* caller )
     {
       using onika::parallel::block_parallel_for;
-      using onika::parallel::ParallelExecutionSpace;
 
       const size_t ncells = grid.number_of_cells();
-      const bool rebuild = ( build_id == nullptr ) || ( *build_id != m_build_id ) || ( ncells != m_ncells ) || ( gl != m_gl )
+      if( m_direct_pending && ncells == m_ncells && m_chunk_neighbors == static_cast<const void*>( &chunk_neighbors ) )
+      {
+        m_build_id = ( build_id != nullptr ) ? *build_id : std::numeric_limits<uint64_t>::max();
+        m_direct_pending = false;
+      }
+      // a list built with fewer excluded ghost layers (m_gl <= gl) holds every list this caller reads
+      const bool rebuild = ( build_id == nullptr && ! m_direct ) || ( build_id != nullptr && *build_id != m_build_id ) || ( ncells != m_ncells ) || ( gl < m_gl )
                         || ( m_chunk_neighbors != static_cast<const void*>( &chunk_neighbors ) );
       if( ! rebuild ) return false;
+      if( m_direct )
+      {
+        onika::fatal_error() << caller << ": the ELL list was built by chunk_neighbors_ell and is out of date for this caller (gl "<<gl<<" < "<<m_gl
+                             <<", or cell count / build id changed), and there are no chunk neighbor streams to rebuild it from" << std::endl;
+      }
       const auto t0 = std::chrono::steady_clock::now();
 
       if( chunk_neighbors.m_chunk_size != 1 )
@@ -408,10 +454,12 @@ namespace exaStamp
       const bool stage = on_gpu && ! streams_on_gpu;
       const uint16_t * const * streams = stage ? m_streams.stage( chunk_neighbors ) : chunk_neighbors.m_cell_stream.data();
       const auto t1 = std::chrono::steady_clock::now();
-      ParallelExecutionSpace<3> build_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
-      block_parallel_for( build_cells,
+      const IJK box = { dims.i - 2*gl , dims.j - 2*gl , dims.k - 2*gl };
+      const size_t n_build_cells = ( box.i > 0 && box.j > 0 && box.k > 0 ) ? size_t(box.i) * box.j * box.k : 0;
+      block_parallel_for( n_build_cells,
                           EllDecodeFunctor<CellsT>{ cells, grid.cell_particle_offset_data(), streams, dims,
-                                                    m_nbh.data(), m_count.data(), m_stride, m_width, m_overflow.data() },
+                                                    m_nbh.data(), m_count.data(), m_stride, m_width, m_overflow.data(),
+                                                    IJK{gl,gl,gl}, box },
                           make_pec() );
       if( m_overflow.data()[0] != 0 )
       {

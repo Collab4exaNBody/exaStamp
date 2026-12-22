@@ -267,7 +267,8 @@ namespace exaStamp
       if( *rcut > 0.0 ) { double de = 0.0; USTAMP_POTENTIAL_COMPUTE( *parameters, pair_params, *rcut, ecut, de ); }
       const ForceOp force_op = ForceOp{ *parameters , pair_params , ecut };
 
-      const bool on_gpu = ( global_cuda_ctx() != nullptr ) && global_cuda_ctx()->has_devices();
+      // the ELL buffers go to device memory when on_gpu: only if the force kernel runs on the GPU
+      const bool on_gpu = ( global_cuda_ctx() != nullptr ) && global_cuda_ctx()->has_devices() && onika::parallel::USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_ell_cuda);
       const ssize_t gl = *ghost ? 0 : grid->ghost_layers();
 
       // 1. ELL list, only after a neighbor list rebuild (which also refreshes the grid particle offsets)
