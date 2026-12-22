@@ -286,7 +286,7 @@ namespace exaStamp
             G[tk[1]] += v3 * tk[2] * v0;
             G[tk[0]] += v3 * tk[2] * v1;
           }
-          out.energy_atom[i] += e;
+          if( out.energy_atom != nullptr ) out.energy_atom[i] += e;
         }
       };
 
