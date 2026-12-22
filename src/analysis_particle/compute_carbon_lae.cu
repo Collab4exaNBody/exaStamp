@@ -33,9 +33,11 @@ under the License.
 #include <exaStamp/reactive/reactive_bond_list.h>
 #include <exaStamp/reactive/reactive_launch.h>
 #include <exaStamp/analysis_particle/shortest_path_rings.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <mpi.h>
 #include <algorithm>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -161,6 +163,10 @@ namespace exaStamp
     ADD_SLOT( std::string               , lae_field         , INPUT , std::string("carbon_lae") , DocString{"Name of the resulting per-particle class field"} );
     ADD_SLOT( std::string               , coordination_field, INPUT , std::string("") , DocString{"If not empty, also store the coordination in this field"} );
     ADD_SLOT( std::string               , ring_field_prefix , INPUT , std::string("") , DocString{"If not empty, search the rings of all atoms and store the number of rings of size L through each atom in the field prefix + L"} );
+    ADD_SLOT( long                      , timestep          , INPUT , 0 );
+    ADD_SLOT( double                    , physical_time     , INPUT , 0.0 );
+    ADD_SLOT( std::string               , stats_file        , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool                      , stats_append      , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
     ADD_SLOT( double                    , rcut_max          , INPUT_OUTPUT , 0.0 , DocString{"Updated max rcut"} );
     ADD_SLOT( double                    , ghost_dist_max    , INPUT_OUTPUT , 0.0 , DocString{"Updated ghost layer thickness"} );
     ADD_SLOT( reactive::BondList        , carbon_bonds      , PRIVATE );
@@ -286,6 +292,19 @@ namespace exaStamp
         for(size_t L=3;L<stride;L++) lout << " " << L << ":" << total[ CARBON_LAE_COUNT + L ] / static_cast<long long>(L); // each ring is seen by its L atoms
         lout << std::endl;
       }
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi , &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        std::ostringstream columns, values;
+        long long natoms = 0;
+        for(int c=0;c<CARBON_LAE_COUNT;c++) natoms += total[c];
+        columns << "atoms"; values << natoms;
+        for(int c=0;c<CARBON_LAE_COUNT;c++) { columns << "," << names[c]; values << "," << total[c]; }
+        if( *ring_stats ) for(size_t L=3;L<stride;L++) { columns << ",ring" << L; values << "," << total[ CARBON_LAE_COUNT + L ] / static_cast<long long>(L); }
+        write_stats_line( "compute_carbon_lae" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -310,6 +329,10 @@ legacy_rules: true selects older rules: rings of any atoms, C3beta needs exactly
 the same choice of rings.
 Owned particles only (run ghost_update_opt on the field if ghosts need it). GPU compatible.
 
+stats_file: one CSV line per call with the timestep, the time and the number of atoms of each class, and of rings
+of each size with ring_stats. A run starts a new file, unless stats_append is true: an existing file is then
+continued, without its lines at or after the current timestep.
+
 The ghost layer must be at least max_ring_size/2 * rcut_bond (7.4 ang by default). Running the operator
 in init_parameters, when the grid is still empty, sets it. Give rcut_bond and max_ring_size in global,
 so that both calls use the same values.
@@ -319,12 +342,17 @@ YAML example:
 global:
   rcut_bond: 1.85 ang
   max_ring_size: 8
+  simulation_analysis_frequency: 100
 
 init_parameters:
   - compute_carbon_lae
 
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_carbon_lae: { ring_stats: true, stats_file: "carbon_lae.csv" }
+
 simulation_epilog:
-  - compute_carbon_lae: { ring_stats: true, coordination_field: coord }
+  - compute_carbon_lae: { coordination_field: coord }
   - timestep_file: "carbon_lae.xyz"
   - write_xyz: { fields: [ id, carbon_lae, coord ] }
 

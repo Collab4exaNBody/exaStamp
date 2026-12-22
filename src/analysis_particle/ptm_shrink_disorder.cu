@@ -30,12 +30,15 @@ under the License.
 #include <exanb/mpi/ghosts_comm_scheme.h>
 #include <exanb/mpi/flat_buffer_ghosts.h>
 #include <exaStamp/analysis_particle/bounded_pair_buffer.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <ptm_constants.h>
 
 #include <mpi.h>
 #include <vector>
 #include <algorithm>
+#include <sstream>
+#include <string>
 
 // After compute_ptm: an unmatched atom takes the structure type shared by a majority of its neighbors
 // within rcut, repeated n_iterations times. Keeps strained lattice around defects crystalline.
@@ -98,9 +101,16 @@ namespace exaStamp
     ADD_SLOT( onika::memory::CudaMMVector<double> , ptm_struct_type , INPUT_OUTPUT , DocString{"compute_ptm structure types, updated in place"} );
     ADD_SLOT( double              , min_neighbor_fraction , INPUT , 0.5 , DocString{"Fraction of the neighbors that must share a structure type"} );
     ADD_SLOT( long                , n_iterations    , INPUT , 3 , DocString{"Number of passes, each one using the previous result"} );
+    ADD_SLOT( long , timestep , INPUT , 0 );
+    ADD_SLOT( double , physical_time , INPUT , 0.0 );
+    ADD_SLOT( std::string , stats_file , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool , stats_append , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
     ADD_SLOT( long                , n_recovered     , OUTPUT , DocString{"Number of recovered particles on this rank"} );
 
   public:
+    // runs for its log and files even if its outputs are not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
@@ -172,7 +182,9 @@ namespace exaStamp
       flat_buffer_ghost_exchange<true>( *mpi, *ghost_comm_scheme, cell_particle_offset, gb_a, 0x5d2 );
 
       // count owned particles only
-      size_t n_rec = 0, n_owned = 0;
+      static constexpr int n_types = 6;
+      static const char* type_names[n_types] = { "other", "FCC", "HCP", "BCC", "ICO", "SC" };
+      unsigned long long counts[2+n_types] = {}; // recovered, all atoms, atoms of each type
       for(ssize_t k=gl;k<dims.k-gl;k++)
       for(ssize_t j=gl;j<dims.j-gl;j++)
       for(ssize_t i=gl;i<dims.i-gl;i++)
@@ -182,16 +194,26 @@ namespace exaStamp
         for(size_t p=0;p<np;p++)
         {
           const size_t f = cell_particle_offset[cell] + p;
-          ++n_owned;
-          if( (*ptm_struct_type)[f] == static_cast<double>(PTM_MATCH_NONE) && buf_a[f] != static_cast<double>(PTM_MATCH_NONE) ) { ++n_rec; }
+          ++ counts[1];
+          ++ counts[ 2 + static_cast<int>( buf_a[f] ) ];
+          if( (*ptm_struct_type)[f] == static_cast<double>(PTM_MATCH_NONE) && buf_a[f] != static_cast<double>(PTM_MATCH_NONE) ) { ++ counts[0]; }
         }
       }
       std::copy( buf_a.begin(), buf_a.end(), ptm_struct_type->begin() );
 
-      *n_recovered = static_cast<long>( n_rec );
-      unsigned long long counts[2] = { n_rec, n_owned };
-      MPI_Allreduce( MPI_IN_PLACE, counts, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
+      *n_recovered = static_cast<long>( counts[0] );
+      MPI_Allreduce( MPI_IN_PLACE, counts, 2+n_types, MPI_UNSIGNED_LONG_LONG, MPI_SUM, *mpi );
       lout << "ptm_shrink_disorder: " << counts[0] << " / " << counts[1] << " particles recovered by neighbor consensus" << std::endl;
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi, &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        std::ostringstream columns, values;
+        columns << "atoms,recovered"; values << counts[1] << "," << counts[0];
+        for(int t=0;t<n_types;t++) { columns << "," << type_names[t]; values << "," << counts[2+t]; }
+        write_stats_line( "ptm_shrink_disorder" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -202,11 +224,21 @@ Gives an atom with no PTM structure the structure type shared by at least min_ne
 its neighbors within rcut, n_iterations times. Run right after compute_ptm. Defect cores, whose
 neighbors are disordered too, stay unmatched.
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms, of recovered atoms,
+and of atoms of each structure type after the recovery.
+A run starts a new file, unless stats_append is true: an existing file is then continued, without its lines at or
+after the current timestep.
+
 Usage example:
 
 compute_ptm: { rcut: 5.0 ang, rmsd_cutoff: 0.2 }
 ptm_shrink_disorder: { rcut: 5.0 ang, min_neighbor_fraction: 0.5, n_iterations: 3 }
 ptm_fields: {}
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_ptm: { rcut: 5.0 ang, rmsd_cutoff: 0.2 }
+  - ptm_shrink_disorder: { rcut: 5.0 ang, stats_file: "ptm_shrink.csv" }
 
 )EOF";
     }

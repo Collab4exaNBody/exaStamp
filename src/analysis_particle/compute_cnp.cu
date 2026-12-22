@@ -28,9 +28,15 @@ under the License.
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/compute/compute_cell_particle_pairs.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
+#include <mpi.h>
 #include <algorithm>
+#include <functional>
+#include <limits>
+#include <sstream>
 #include <string>
+#include <vector>
 
 // Common Neighborhood Parameter: CNP_i = 1/n_i sum_j | sum_k ( R_ik + R_jk ) |^2 , k: common neighbors of i and j.
 // R_jk = R_ik - R_ij: only the neighbors of i are needed.
@@ -128,18 +134,29 @@ namespace exaStamp
   template<class GridT>
   class ComputeCNP : public OperatorNode
   {
+    ADD_SLOT( MPI_Comm                  , mpi             , INPUT , MPI_COMM_WORLD );
     ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT );
     ADD_SLOT( Domain                    , domain          , INPUT , REQUIRED );
     ADD_SLOT( double                    , rcut            , INPUT , REQUIRED , DocString{"Neighbor cutoff, first shell for FCC/HCP, between the 2nd and 3rd shells for BCC"} );
     ADD_SLOT( std::string               , cnp_field       , INPUT , std::string("cnp") , DocString{"Name of the resulting per-particle grid field (at most 15 characters)"} );
+    ADD_SLOT( long                      , timestep        , INPUT , 0 );
+    ADD_SLOT( double                    , physical_time   , INPUT , 0.0 );
+    ADD_SLOT( std::string               , stats_file      , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool                      , stats_append    , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
+    ADD_SLOT( std::vector<double>       , thresholds      , INPUT , std::vector<double>{} , DocString{"Increasing CNP values, the statistics then include the number of atoms in each interval between them"} );
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
     ADD_SLOT( double                    , rcut_max        , INPUT_OUTPUT , 0.0 , DocString{"Updated max rcut"} );
 
   public:
+    // runs for its log even if its field is not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       *rcut_max = std::max( *rcut , *rcut_max );
       if( cnp_field->empty() || cnp_field->size() > 15 ) fatal_error() << "compute_cnp: cnp_field '" << *cnp_field << "' must have 1 to 15 characters" << std::endl;
+      const std::vector<double>& thr = *thresholds;
+      if( std::adjacent_find( thr.begin() , thr.end() , std::greater_equal<double>{} ) != thr.end() ) fatal_error() << "compute_cnp: thresholds must be increasing" << std::endl;
       if( grid->number_of_cells() == 0 ) return;
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
 
@@ -168,6 +185,49 @@ namespace exaStamp
       {
         fatal_error() << "compute_cnp: a particle has " << max_count[0] << " neighbors within rcut, maximum is " << CNP_MAX_NEIGHBORS << " (reduce rcut)" << std::endl;
       }
+
+      // statistics over all ranks
+      std::vector<long long> counts( thr.size() + 2 , 0 ); // intervals, then total
+      double sum = 0.0;
+      double bounds[2] = { std::numeric_limits<double>::max() , std::numeric_limits<double>::max() }; // min, -max
+      const size_t * poff = grid->cell_particle_offset_data();
+      for(size_t c=0;c<grid->number_of_cells();c++)
+      {
+        if( grid->is_ghost_cell(c) ) continue;
+        for(size_t p=poff[c];p<poff[c+1];p++)
+        {
+          sum += cnp[p];
+          bounds[0] = std::min( bounds[0] , cnp[p] );
+          bounds[1] = std::min( bounds[1] , -cnp[p] );
+          ++ counts[ std::upper_bound( thr.begin() , thr.end() , cnp[p] ) - thr.begin() ];
+          ++ counts.back();
+        }
+      }
+      MPI_Allreduce( MPI_IN_PLACE , counts.data() , int(counts.size()) , MPI_LONG_LONG , MPI_SUM , *mpi );
+      MPI_Allreduce( MPI_IN_PLACE , &sum , 1 , MPI_DOUBLE , MPI_SUM , *mpi );
+      MPI_Allreduce( MPI_IN_PLACE , bounds , 2 , MPI_DOUBLE , MPI_MIN , *mpi );
+      const long long natoms = counts.back();
+      if( natoms == 0 ) { bounds[0] = bounds[1] = 0.0; }
+
+      std::ostringstream columns, values;
+      values.precision( 10 );
+      columns << "atoms,mean,min,max";
+      values << natoms << "," << ( natoms > 0 ? sum / natoms : 0.0 ) << "," << bounds[0] << "," << 0.0 - bounds[1];
+      if( ! thr.empty() ) for(size_t k=0;k<=thr.size();k++)
+      {
+        if( k == 0 ) columns << ",below_" << thr[0];
+        else if( k == thr.size() ) columns << ",above_" << thr[k-1];
+        else columns << ",from_" << thr[k-1] << "_to_" << thr[k];
+        values << "," << counts[k];
+      }
+      lout << "compute_cnp: " << columns.str() << " = " << values.str() << std::endl;
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi , &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        write_stats_line( "compute_cnp" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -184,7 +244,18 @@ The neighbor lists must reach rcut: set rcut_max in global if the potential cuto
 Written to a per-particle grid field, owned particles only (run ghost_update_opt on the field if ghosts
 need it). GPU compatible.
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms, the mean, minimum and maximum
+CNP and, with thresholds, the number of atoms in each interval (a value equal to a threshold is above it). A run
+starts a new file, unless stats_append is true: an existing file is then continued, without its lines at or after
+the current timestep.
+
 YAML example:
+
+global: { simulation_analysis_frequency: 100 }
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_cnp: { rcut: 3.1 ang, stats_file: "cnp.csv", thresholds: [ 1.0 , 5.0 ] }
 
 simulation_epilog:
   - compute_cnp:
