@@ -32,5 +32,6 @@ else()
   set(ONIKA_BUILD_exaStampMlipSnapOptim_DEFAULT OFF)
 endif()
 
-set(exaStampMlipSnapOptim_LINK_LIBRARIES mdSnap exaStampParticleSpecies)
+# exaStampPotential: ZBL pair function used by the zbl_in_force table (pair_potentials/zbl/potential.h)
+set(exaStampMlipSnapOptim_LINK_LIBRARIES mdSnap exaStampParticleSpecies exaStampPotential)
 onika_add_plugin(exaStampMlipSnapOptim ${CMAKE_CURRENT_SOURCE_DIR})

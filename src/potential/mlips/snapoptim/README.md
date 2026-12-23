@@ -17,6 +17,11 @@ pairs) from the positions and neighbor list already prepared for SNAP: no second
 `zbl_multi_force` from `compute_force` then, or ZBL is counted twice; keep it (without `zbl`) if the species pairs need
 different `r1` or `rc`. The neighbor list covers the larger of the two cutoffs, each kernel keeps the pairs inside its own.
 
+With `zbl_in_force: true` (needs `force_lane_block`, at most 2 particle types) no ZBL kernel is launched: the force
+kernel computes the ZBL term of each pair of the SNAP pair list from the pair geometry it already reads, with the
+constants of the pair of types from a table (`snap_optim_zbl_pair.h`, `snap_optim_zbl_force.h`); the neighbors inside
+the ZBL cutoff but outside the SNAP cutoff are taken by the pair list kernel.
+
 Supported: linear SNAP (`quadraticflag 0`), 2J = 2, 4, 6, 8, one or several species without `chemflag`, no inner
 switching function, at most 256 neighbors per atom. Anything else stops with a message pointing to
 `snap_force_fp64`. Build: `EXASTAMP_MLIP_SNAPOPTIM_BUILD` (default: same as `EXASTAMP_MLIP_SNAP_BUILD`), needs
@@ -39,8 +44,8 @@ LAMMPS* (arXiv:2011.12875), adapted to the onika execution model (`block_paralle
 | Row-by-row fused dU (LAMMPS-KOKKOS ComputeFusedDeidrj) | option `force_rows` (GPU, default false): 2J+1 lanes per neighbor (lane = column ma, 7 neighbors per MI250X wavefront), columns mb in the outer loop and levels j inside, so element (j,ma,mb) only needs row mb of level j-1 (or row mb-1 of level 2mb-1, kept from the previous column); rows kept in registers and exchanged between lanes by shuffles: no u/du shared memory, no barrier in the recursion; Y of the atom staged in shared memory; same recipes, so the same arithmetic per element. Laptop fp32 64K (128-thread blocks): force 46.3 -> 41.0 ms; but MI250X fp64 64K: 91-98 vs 57.5 ms per call for the whole SNAP (`snap_sweep_20261203_153304`; fp64 shuffles are 2 lane permutes each, 16 per element, and at most 9 of 9-lane groups busy per step), hence off |
 | dU split per direction (occupancy) | option `split_directions` (default false): one block per (atom, group, direction), ~6 KB of shared memory instead of ~14 KB, u recomputed 3 times |
 | Atom index fastest (coalescing) | option `y_atom_parallel` (with `y_atoms_per_block: 0`; then default true on GPU): Utot stored `[u][atom]`, Y computed one atom per thread, all threads on the same term (one load of the term's indices and coefficient per wavefront), no shared memory |
-| Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only): neighbors processed together in the U and force recursions; option `force_block_size` (64 or 128 GPU threads per block of the force kernel, default 64) |
-| Several atoms per Y computation | option `y_atoms_per_block` (2, 4, or 8 in fp32; default on GPU 2 in fp64, 4 in fp32; 0 = off on CPU): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
+| Work per block | option `pairs_per_block` (2, 4, 8; 2J = 8 only; default 8 in fp32, 2 in fp64 except 4 on AMD Instinct MI355X, where 4 is measured faster; 4 is slower than 2 on MI300A): neighbors processed together in the U and force recursions; option `force_block_size` (64 or 128 GPU threads per block of the force kernel, default 64) |
+| Several atoms per Y computation | option `y_atoms_per_block` (2, 3, 4, or 8 in fp32; default on GPU 2 in fp64, 4 in fp32; 0 = off on CPU): Utot of 4 atoms in shared memory, each term of the program read once per block for the 4 atoms (term table traffic / 4) |
 | AoSoA / coalesced Y computation | Y as a sparse bilinear program of Utot: all betas, Clebsch-Gordan products, multiplicities and normalisation folded into one coefficient per (Y, U1, U2) term at initialisation, duplicate terms merged (2J=8: 31902 terms), chunks of 32 terms stored slot-major for coalesced table reads |
 | Energy from the bispectrum | Euler's identity on the cubic polynomial: E = E0 + 2/3 sum_h w_h Re(Y_h conj(Utot_h)), no bispectrum pass |
 
@@ -129,6 +134,24 @@ the force sums reuse the du buffer on the GPU (8.7 -> ~5.6 KB of LDS per block),
 
 Best 58.3 ms: x3.27 vs `snap_force_fp64` (190.5), 0.96x LAMMPS (55.8). New default: `y_atoms_per_block` 2 in fp64
 on GPU (4 in fp32).
+
+## MI355X (Lux, gfx950, ROCm 7.2.4, fp64, one GPU, in-SNAP ZBL input, 2026-12-22, ms per step)
+
+| Options (on top of the defaults) | 64K | 256K | 1.024M |
+|---|---|---|---|
+| defaults (fused forward-mode force kernel) | 9.70 | | 141.4 |
+| `force_adjoint: true` | 7.83 | 29.6 | 113.3 |
+| + `u_columns: 12` | 7.21 | 26.6 | 101.6 |
+| + `u_columns: 12`, `y_shared_products: true` | 7.24 | 25.4 | 96.7 |
+| `force_adjoint: true`, `y_shared_products: true` | 7.91 | 28.3 | 108.7 |
+
+Potential energy at steps 0 / 100 / 200 identical to 9 decimals in all rows. `u_columns` (6: 7.27, 12: 7.21,
+24: 7.79 at 64K): one thread per (neighbor, column mb) keeps one row of each level in registers, so the U
+recursion has no barrier and no recipe table; the elements of the thread's own row go to shared memory once, then
+are summed over the neighbors of the block. `y_shared_products` computes each product Utot[u1]*Utot[u2] once per
+atom and adds it to up to 5 targets (14637 products for 31902 terms at 2J = 8); it gains 4.5 % from 256K atoms
+and nothing at 64K, so it stays off by default (`y_shared_slots` 16 and 48 are slower than 32). Rejected here:
+`y_block_size: 64` (9.07) and 256 (no change), `y_atoms_per_block: 4` (8.32), fused force with `u_columns` (8.99).
 
 ## Next optimisations
 
