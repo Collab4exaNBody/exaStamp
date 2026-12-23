@@ -1,0 +1,67 @@
+# Benchmarks
+
+Ready-to-use inputs of the performance tests. One folder per potential, `options/` holds small files to add on the
+command line, after the input file, to change one setting.
+
+## SNAP W + ZBL (`snap_W`)
+
+Physics of the LAMMPS-KOKKOS SNAP benchmark: BCC tungsten at 800 K, SNAP 2J = 8 + ZBL, NVE, dt = 0.5 fs, 200 steps.
+Potential: Wood and Thompson, arXiv:1702.07042 (`W_2940_2017_2`, file distributed with LAMMPS).
+Needs an exaStamp with the option `zbl` of `snap_force_optim`, and exaNBody's `mdSnap` contrib.
+
+| input | atoms | |
+|---|---|---|
+| `snap_W_64K.msp` | 64,000 | 1 GPU |
+| `snap_W_256K.msp` | 256,000 | 4 GPUs, 64K atoms each |
+| `snap_W_512K.msp` | 512,000 | 8 GPUs, 64K atoms each |
+| `in.snap_W` | any | matching LAMMPS input |
+
+Run from the `snap_W` folder (the potential files are searched in the current folder), one MPI process per GPU:
+
+```bash
+cd snap_W
+exaStamp snap_W_64K.msp                                               # 1 GPU
+exaStamp snap_W_64K.msp ../options/rebuild_every20.msp                # neighbor lists rebuilt every 20 steps
+srun -n 8 <one GPU per task> exaStamp snap_W_512K.msp ../options/rebuild_every20.msp
+```
+
+LAMMPS-KOKKOS, same system (sizes: see the first line of each input file):
+
+```bash
+lmp -k on g 1 -sf kk -pk kokkos neigh half newton on neigh/transpose on comm device gpu/aware on \
+    -v x 20 -v y 40 -v z 40 -v every20 1 -in in.snap_W
+```
+
+### Options
+
+| file | effect |
+|---|---|
+| `rebuild_every20.msp` | rebuild every 20 steps instead of when an atom has moved by half the skin (used for the timings below) |
+| `steps_20.msp` | short run, to remove the start-up from the timings |
+| `separate_zbl.msp` | ZBL in its own operator, as before the option `zbl`: same results, slower |
+| `gpu_aware_mpi.msp` | several GPUs: MPI reads GPU memory directly. Needs a GPU-aware MPI (Cray: `MPICH_GPU_SUPPORT_ENABLED=1`) |
+| `small_migration_buffer.msp` | several GPUs: smaller send buffers at rebuilds, for small homogeneous systems |
+| `no_load_balancing.msp` | several GPUs: partition at the start only, for homogeneous systems |
+
+### Environment on AMD GPUs
+
+| | |
+|---|---|
+| MI300A | `HSA_XNACK=1` and `ONIKA_UNIFIED_MEMORY=1` |
+| discrete GPUs (MI250X, ...) | `ONIKA_UNIFIED_MEMORY` unset. `HSA_XNACK=0` (no page migration) is the fastest on MI250X with a rebuild every 20 steps; try both. We also set `HSA_ENABLE_SDMA=0` on MI250X, against hangs in GPU copies |
+
+### What to expect
+
+Energies per atom: potential energy -11.028324610 eV at step 0; total energy constant within 1e-5 eV during the run.
+The atoms are not always created in the same order by several threads, so the velocities, and the last digits of the
+other energies, can change from run to run: use `OMP_NUM_THREADS=1` to compare two runs digit by digit.
+
+Time per step: `(md_loop of the 200-step run - md_loop of the run with steps_20.msp) / 180`, `md_loop` being in ms in the
+profile printed at the end of a run. With `rebuild_every20.msp`, 64K atoms per GPU, ROCm 7.2.0, CINES Adastra, 2026-12-23:
+
+| ms/step | 1 GPU | full node | full node, all multi-GPU options |
+|---|---|---|---|
+| MI300A, unified memory | 17.6 | 20.0 (4 GPUs) | 18.1 |
+| MI250X, `HSA_XNACK=0` | 60.3 | 64.7 (8 GPUs) | 62.8 |
+
+All multi-GPU options: `gpu_aware_mpi.msp`, `small_migration_buffer.msp`, `no_load_balancing.msp`.

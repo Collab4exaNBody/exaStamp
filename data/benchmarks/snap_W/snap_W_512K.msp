@@ -1,0 +1,27 @@
+# SNAP W + ZBL, 512000 atoms = BCC 40 x 80 x 80 unit cells (LAMMPS: -v x 40 -v y 80 -v z 80), e.g. 8 GPUs, 64K atoms each.
+# Run it from this folder, which holds the potential files. See ../README.md.
+# Other sizes, X x Y x Z unit cells (even numbers): grid_dims = [ X/2, Y/2, Z/2 ], upper bounds = 3.1803 * [ X, Y, Z ].
+includes:
+  - snap_W_common.msp
+
+setup_system:
+  - domain:
+      cell_size: 6.3606 ang               # 2 unit cells
+      grid_dims: [ 20, 40, 40 ]
+      bounds: [ [ 0.0 ang, 0.0 ang, 0.0 ang ], [ 127.2120 ang, 254.4240 ang, 254.4240 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: BCC
+      types: [ W, W ]
+      size: [ 3.1803 ang, 3.1803 ang, 3.1803 ang ]
+      shift: [ 0.01 ang, 0.01 ang, 0.01 ang ]   # keeps atoms off the upper faces of the box
+  - init_temperature_new:
+      T: 800 K
+      override_velocities: true
+      add_velocities: false
+      scale_velocities: false
+      zero_linear_momentum: true
+      distribution: "gaussian"
+      deterministic_noise: true

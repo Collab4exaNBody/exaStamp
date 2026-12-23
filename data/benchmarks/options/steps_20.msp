@@ -1,0 +1,4 @@
+# Short run: 20 steps, energies at the first and last. Time per step without start-up = (long - short run) / difference of steps.
+global:
+  max_iteration: 20
+  simulation_thermostate_screen_frequency: 20

@@ -1,0 +1,50 @@
+# SNAP W (2J = 8) + ZBL: everything that does not depend on the system size. Included by snap_W_<size>.msp.
+# Physics of the LAMMPS-KOKKOS SNAP benchmark (arXiv:2508.13523): BCC W, a = 3.1803 ang, 800 K, dt = 0.5 fs, NVE,
+# SNAP potential of Wood and Thompson (arXiv:1702.07042, rcutfac 4.73442) + ZBL switched off between 4.0 and 4.8 ang.
+includes:
+  - config_update_symmetric_forces.msp   # SNAP also gives forces to ghost atoms: they are sent back to their owners
+
+species:
+  - W: { mass: 183.84 Da , z: 74 , charge: 0.0 e- }
+
+# ZBL is computed by the SNAP operator, on the positions and neighbor list it already has on the GPU.
+# Do not add zbl_multi_force here, ZBL would be counted twice (see ../options/separate_zbl.msp for the two operators).
+compute_force:
+  - snap_force_optim:                    # snap_force_optim_fp32: recursions in single precision
+      parameters: { param: "W_2940_2017_2.snapparam" , coef: "W_2940_2017_2.snapcoeff" }
+      zbl: { r1: 4.0 ang , rc: 4.8 ang }
+
+grid_flavor: grid_flavor_full
+numerical_scheme: verlet_nve
+
+# not the defaults of exaStamp, faster on GPU:
+chunk_neighbors_impl: chunk_neighbors_gpu   # neighbor lists built on the GPU
+move_particles: move_particles_opt          # atoms moved between cells without a global lock
+
+global:
+  dt: 0.5e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin. Lists are rebuilt when an atom has moved by half of it
+  max_iteration: 200
+  simulation_thermostate_screen_frequency: 200   # energies at the first and last steps only
+  simulation_thermostate_file_frequency: -1      # -1: no output file
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
+  simulation_analysis_frequency: -1
+
+# by default these outputs are also triggered at step 1, which costs one more energy and virial evaluation
+trigger_thermostate_screen:
+  rebind: { freq: simulation_thermostate_screen_frequency , result: trigger_thermostate_screen, lb_flag: trigger_load_balance , move_flag: trigger_move_particles }
+  body:
+    - nth_timestep: { first: false }
+trigger_thermostate_file:
+  rebind: { freq: simulation_thermostate_file_frequency , result: trigger_thermostate_file }
+  body:
+    - nth_timestep: { first: false }
+trigger_restart:
+  rebind: { freq: simulation_restart_frequency , result: trigger_restart }
+  body:
+    - nth_timestep: { first: false }
+
+configuration:
+  profiling:
+    summary: true                           # time of each operator at the end of the run

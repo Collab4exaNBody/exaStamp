@@ -1,0 +1,3 @@
+# Several GPUs, homogeneous systems: the domain is partitioned at the start only.
+global:
+  simulation_load_balance_frequency: 1000000000

@@ -1,0 +1,5 @@
+# Several GPUs, small systems: send buffers of 1000 atoms (default 100000) when atoms change rank. Each buffer is
+# allocated and zeroed at every rebuild for each destination; when one is full another one is sent, nothing is lost.
+# Meant for homogeneous systems where few atoms change rank: use it with no_load_balancing.msp.
+migrate_cell_particles_prealloc:
+  buffer_size: 1000

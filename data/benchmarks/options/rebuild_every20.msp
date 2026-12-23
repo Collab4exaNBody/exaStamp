@@ -1,0 +1,6 @@
+# Neighbor lists rebuilt (and atoms moved between cells and ranks) every 20 steps, whatever the displacements, instead
+# of when an atom has moved by half the skin. LAMMPS: neigh_modify every 20 delay 0 check no.
+trigger_move_particles:
+  rebind: { result: trigger_move_particles }
+  body:
+    - nth_timestep: { first: false , freq: 20 }
