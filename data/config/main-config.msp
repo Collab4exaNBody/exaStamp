@@ -164,8 +164,23 @@ first_iteration:
   - default_thermostate_screen: { print_header: true }
   - default_thermostate_file
   - nose_hoover_additional_step
+  - warmup_first_launches
   - record_completed_step
   - next_time_step
+
+# Launch once, before the time loop, the kernels that the time loop uses but the first force computation does not:
+# the displacement check (trigger_move_particles) and the force kernels without per particle energies and virial
+# (trigger_thermo_state false). Their first launch costs much more than the following ones (GPU: 0.3 s for 64K
+# atoms, 1.3 s for 1M on MI355X) and would otherwise be charged to the first steps of md_loop. The forces are
+# recomputed from the same positions (same values); per particle energies and virial of the first iteration have
+# already been used above. Costs one force computation; disable with "warmup_first_launches: nop".
+warmup_first_launches:
+  - trigger_move_particles
+  - warmup_no_thermo_state:
+      rebind: { value: trigger_thermo_state }
+      body:
+        - boolean_set: { set: false }
+  - compute_all_forces_energy
 
 # If Nose-Hoover scheme is used an additional step is required
 # By default, it does nothing. This is defined in the config_nose_hoover.msp file

@@ -112,6 +112,17 @@ namespace exaStamp
       when cells and their particles are partitionned, all particles are correctly located in their corresponding cell.
   */
 
+  // A cell's storage may be kept for the cells of the new grid only if it is what the grid allocator hands out.
+  // Readers and generators may fill cells with the default allocator (plain host memory): kept as is, that storage
+  // would reach the GPU kernels, which fails with an illegal memory access when page faults from the device are
+  // disabled (HSA_XNACK=0) and goes through the page fault path otherwise. Such storage is freed as
+  // migrate_cell_particles does, and the new cells allocate from the grid allocator.
+  template<class CellT, class AllocT>
+  static inline bool prealloc_can_park( const CellT& cell , const AllocT& alloc )
+  {
+    return cell.capacity() > 0 && ( ! alloc.allocates_gpu_addressable() || cell.is_gpu_addressable( alloc ) );
+  }
+
   template<class GridT, class CellValueMergeOperatorT=UpdateValueAdd >
   struct MigrateCellParticlesPreallocImpl
   {
@@ -493,7 +504,7 @@ namespace exaStamp
                   if( cell_use_count_ptr[grid_index] == 1 )
                   {
                     cell_use_count_ptr[grid_index] = 0;
-                    if( parked_ptr != nullptr ) { parked_ptr[grid_index] = std::move( cells_ptr[grid_index] ); }   // prealloc: keep storage
+                    if( parked_ptr != nullptr && prealloc_can_park( cells_ptr[grid_index] , gridp->cell_allocator() ) ) { parked_ptr[grid_index] = std::move( cells_ptr[grid_index] ); }   // prealloc: keep storage
                     else { cells_ptr[grid_index].clear( gridp->cell_allocator() ); }
                     MIGRATE_CELL_PARTICLE_ASSERT( cells_ptr[grid_index].capacity() == 0 );
                     if constexpr ( ! null_opt_data ) { opt_data_helper.clear_cell_data(grid_index); }
@@ -621,7 +632,7 @@ namespace exaStamp
 	          {
 	            MIGRATE_CELL_PARTICLE_ASSERT( cell_use_count_ptr[i]>1 ); // because it should then have been set to 0 by copy task
 	            cell_use_count_ptr[i] = 0;
-	            if( parked_ptr != nullptr ) { parked_ptr[i] = std::move( cells_ptr[i] ); }   // prealloc: keep storage
+	            if( parked_ptr != nullptr && prealloc_can_park( cells_ptr[i] , gridp->cell_allocator() ) ) { parked_ptr[i] = std::move( cells_ptr[i] ); }   // prealloc: keep storage
 	            else { cells_ptr[i].clear( gridp->cell_allocator() ); }
 	            if constexpr ( ! null_opt_data ) { opt_data_helper.clear_cell_data(i); }
 	          }

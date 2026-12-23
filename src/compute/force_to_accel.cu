@@ -71,13 +71,24 @@ namespace exaStamp
     ADD_SLOT( GridT          , grid    , INPUT_OUTPUT);
     ADD_SLOT( ParticleSpecies, species , INPUT , REQUIRED );
 
+    const ParticleSpecie* m_species_data = nullptr;
+    double m_default_mass = 1.0;
+
   public:
 
     // -----------------------------------------------
     // -----------------------------------------------
     inline void execute ()  override final
     {
-      ForceToAccelFunctor func = { species->data() , species->at(0).m_mass };
+      // species is unified (managed) memory that the kernel below reads on the GPU. Reading the default mass
+      // from it on the host every step migrates its page back and forth (about 0.2 ms per step on MI355X),
+      // so it is read once and cached; the cache is refreshed if the species array is reallocated.
+      if( m_species_data != species->data() )
+      {
+        m_species_data = species->data();
+        m_default_mass = species->at(0).m_mass;
+      }
+      ForceToAccelFunctor func = { species->data() , m_default_mass };
       auto fx = grid->field_accessor( onika::soatl::FieldId<_FX>{} );
       auto fy = grid->field_accessor( onika::soatl::FieldId<_FY>{} );
       auto fz = grid->field_accessor( onika::soatl::FieldId<_FZ>{} );

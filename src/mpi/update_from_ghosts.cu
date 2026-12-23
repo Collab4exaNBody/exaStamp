@@ -31,6 +31,29 @@ namespace exaStamp
   template<typename GridT> using UpdateVirialForceEnergyFromGhosts = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep, field::_virial>, UpdateValueAdd , true >;
   template<typename GridT> using UpdateFromGhostsTestId = UpdateFromGhosts< GridT , FieldSet<field::_id>, UpdateValueAssertEqual , true >;
 
+  // forces only, for force operators that leave ghost energies untouched (25% fewer bytes per ghost particle)
+  template<typename GridT>
+  struct UpdateForceFromGhosts : public UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz>, UpdateValueAdd , true >
+  {
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+Adds the forces (fx,fy,fz) accumulated on ghost particles back to the particles that own them.
+The per particle energy ep of ghost particles is NOT summed back (update_force_energy_from_ghost does both).
+
+Valid only if no operator of the compute_force chain adds energy to ghost particles, that is if every
+force operator writes ep for the central (owned) particle only and uses ghosts for the reaction force only.
+This holds for snap_force_optim, with or without its zbl overlay. It does not hold for symmetric pair
+operators that split the pair energy between both particles and visit each pair once (e.g. zbl_multi_force
+and the other *_force pair potentials when run with ghost: true / symmetric forces).
+
+The operator cannot detect a violation. To check an input, run it once with update_force_energy_from_ghost
+and once with update_force_from_ghost: the potential energy printed at step 0 must be identical; any
+difference means a force operator writes ghost energies and this operator must not be used.
+)EOF";
+    }
+  };
+
   template<typename GridT> using UpdateForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep>, UpdateValueAdd , false >;  
   template<typename GridT> using UpdateFlatForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_flat_fx,field::_flat_fy,field::_flat_fz, field::_flat_ep>, UpdateValueAdd , false >;
   template<typename GridT> using UpdateVirialForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep, field::_virial>, UpdateValueAdd , false >;
@@ -41,6 +64,7 @@ namespace exaStamp
     OperatorNodeFactory::instance()->register_factory( "update_force_energy_from_ghost", make_grid_variant_operator<UpdateForceEnergyFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "flat_force_energy_from_ghost", make_grid_variant_operator<UpdateFlatForceEnergyFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "update_virial_force_energy_from_ghost", make_grid_variant_operator<UpdateVirialForceEnergyFromGhosts> );
+    OperatorNodeFactory::instance()->register_factory( "update_force_from_ghost", make_grid_variant_operator<UpdateForceFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "update_from_ghost_check_id", make_grid_variant_operator<UpdateFromGhostsTestId> );
     OperatorNodeFactory::instance()->register_factory( "update_force_energy_from_ghost_no_gcv", make_grid_variant_operator<UpdateForceEnergyFromGhostsNoGCV> );    
     OperatorNodeFactory::instance()->register_factory( "flat_force_energy_from_ghost_no_gcv", make_grid_variant_operator<UpdateFlatForceEnergyFromGhostsNoGCV> );

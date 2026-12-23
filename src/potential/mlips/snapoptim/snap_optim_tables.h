@@ -47,13 +47,17 @@ under the License.
 #include <md/snap/sna.h>
 #include <exaStamp/ell_neighbors.h>
 
+#include <iterator>
 #include <vector>
 #include <map>
 #include <tuple>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <algorithm>
+#include <cstring>
+#include <cstdlib>
+#include <iostream>
+#include <type_traits>
 
 namespace exaStamp
 {
@@ -86,10 +90,17 @@ namespace exaStamp
     }
 
     static inline constexpr int YTermChunkSize = 32;
+    static inline constexpr int YShareMaxTargets = 5;   // targets per chunk of the shared-product Y program
     static inline constexpr int YGroupTerms = 2048;   // atom-parallel Y: about this many terms per group of half elements
 
     // recursion recipe of one half element, packed for one vector load: multipliers of A and B
     template<class T> struct alignas(4*sizeof(T)) ElemCoef { T ca_r, ca_i, cb_r, cb_i; };
+
+    // transposed recipe (adjoint force kernel): the elements of level j+1 that read half element s of level j, at
+    // most 2 as their A source (slots 0, 1) and 2 as their B source (slots 2, 3), with their multipliers.
+    // Unused slots point to element 0 with multipliers 0.
+    static inline constexpr int AdjSlots = 4;
+    template<class T> struct alignas(4*sizeof(T)) AdjCoef { T c_r[AdjSlots], c_i[AdjSlots]; };
 
     // read-only view passed to the kernels (plain pointers into the tables below)
     struct SnapOptimTablesView
@@ -113,9 +124,24 @@ namespace exaStamp
       const uint32_t * __restrict__ elem_src = nullptr;   // [h]: elem_src_a | elem_src_b << 16
       const ElemCoef<double> * __restrict__ elem_coef = nullptr;  // [h]: elem_ca_r, elem_ca_i, elem_cb_r, elem_cb_i
       const ElemCoef<float> * __restrict__ elem_coef_f = nullptr;
+      const uint64_t * __restrict__ adj_tgt = nullptr;    // [h]: 4 x 16 bits, element index in the half level above
+      const AdjCoef<double> * __restrict__ adj_coef = nullptr;
+      const AdjCoef<float> * __restrict__ adj_coef_f = nullptr;
+      template<class T> ONIKA_HOST_DEVICE_FUNC inline const AdjCoef<T> * adj_coef_as() const { if constexpr ( sizeof(T) == 4 ) return adj_coef_f; else return adj_coef; }
       template<class T> ONIKA_HOST_DEVICE_FUNC inline const ElemCoef<T> * elem_coef_as() const { if constexpr ( sizeof(T) == 4 ) return elem_coef_f; else return elem_coef; }
       // single precision copies of the per-element and per-term coefficients (snap_force_optim_fp32)
       const float * __restrict__ yterm_coef_f = nullptr;
+      // shared-product Y program: chunk c = ys_k[c] targets and ys_slots products Utot[u1]*Utot[u2], each
+      // product computed once and added to every target of the chunk with its own coefficient
+      const uint32_t * __restrict__ ys_u = nullptr;       // [slot*n_yschunks + chunk] u1 | (u2 << 16)
+      const double * __restrict__ ys_coef = nullptr;      // [ ( (species*YShareMaxTargets + k) * ys_slots + slot ) * n_yschunks + chunk ]
+      const float * __restrict__ ys_coef_f = nullptr;
+      const uint16_t * __restrict__ ys_tgt = nullptr;     // [chunk*YShareMaxTargets + k] target half index
+      const uint8_t * __restrict__ ys_k = nullptr;        // [chunk] number of targets (chunks sorted by decreasing count)
+      int n_yschunks = 0;
+      int ys_slots = 0;
+      int n_yproducts = 0;
+      template<class T> ONIKA_HOST_DEVICE_FUNC inline const T * ys_coef_as() const { if constexpr ( sizeof(T) == 4 ) return ys_coef_f; else return ys_coef; }
       const float * __restrict__ elem_ca_r_f = nullptr;
       const float * __restrict__ elem_ca_i_f = nullptr;
       const float * __restrict__ elem_cb_r_f = nullptr;
@@ -159,6 +185,12 @@ namespace exaStamp
       onika::memory::CudaMMVector<uint32_t> yterm_u;
       onika::memory::CudaMMVector<double> yterm_coef;
       onika::memory::CudaMMVector<uint16_t> ychunk_half;
+      onika::memory::CudaMMVector<uint32_t> ys_u;
+      onika::memory::CudaMMVector<double> ys_coef;
+      onika::memory::CudaMMVector<float> ys_coef_f;
+      onika::memory::CudaMMVector<uint16_t> ys_tgt;
+      onika::memory::CudaMMVector<uint8_t> ys_k;
+      int ys_slots = 32;   // products per chunk of the shared-product program (set before build)
       onika::memory::CudaMMVector<double> half_weight;
       onika::memory::CudaMMVector<uint16_t> half_to_utot;
       onika::memory::CudaMMVector<double> species_rad;
@@ -169,6 +201,9 @@ namespace exaStamp
       onika::memory::CudaMMVector<uint32_t> elem_src;
       onika::memory::CudaMMVector< ElemCoef<double> > elem_coef;
       onika::memory::CudaMMVector< ElemCoef<float> > elem_coef_f;
+      onika::memory::CudaMMVector<uint64_t> adj_tgt;
+      onika::memory::CudaMMVector< AdjCoef<double> > adj_coef;
+      onika::memory::CudaMMVector< AdjCoef<float> > adj_coef_f;
       onika::memory::CudaMMVector<uint16_t> ylin_u2, yrow_u1;
       onika::memory::CudaMMVector<int> yrow_begin;
       onika::memory::CudaMMVector<double> ylin_coef;
@@ -195,6 +230,8 @@ namespace exaStamp
         f( v.ylin_u2 , ylin_u2 ); f( v.ylin_coef , ylin_coef ); f( v.ylin_coef_f , ylin_coef_f );
         f( v.yrow_u1 , yrow_u1 ); f( v.yrow_begin , yrow_begin ); f( v.yh_begin , yh_begin );
         f( v.ygroup_h , ygroup_h );
+        f( v.adj_tgt , adj_tgt ); f( v.adj_coef , adj_coef ); f( v.adj_coef_f , adj_coef_f );
+        f( v.ys_u , ys_u ); f( v.ys_coef , ys_coef ); f( v.ys_coef_f , ys_coef_f ); f( v.ys_tgt , ys_tgt ); f( v.ys_k , ys_k );
       }
 
       // tables for the kernels: the device copy on AMD GPUs, unless managed memory is asked for (EXASTAMP_ELL_MEMORY=managed)
@@ -231,7 +268,7 @@ namespace exaStamp
       // giving its value: rows below the middle row are stored, the others follow from
       // u(jp-ma,jp-mb) = (-1)^(ma+mb) conj(u(ma,mb)); like the reference, which fills them in place row by row,
       // the upper half of the middle row of an even level mirrors its lower half and its centre is conjugated
-      static inline void level_source( int jp, int ma, int mb, int & idx, double & m_r, double & m_i )
+      static inline constexpr void level_source( int jp, int ma, int mb, int & idx, double & m_r, double & m_i )
       {
         const int n = jp + 1;
         if( 2*mb > jp ) { const double sg = ( (ma+mb) & 1 ) ? -1.0 : 1.0; idx = (jp-mb)*n + (jp-ma); m_r = sg; m_i = -sg; return; }
@@ -351,6 +388,89 @@ namespace exaStamp
             for(int s=0;s<nspecies;s++) yterm_coef[ s * nslots + t ] = (*chunks[c][sl].second)[s];
           }
 
+        // shared-product program. Many terms share their product Utot[u1]*Utot[u2] (2J=8: 31902 terms, 14637
+        // distinct products, up to 5 targets each): a chunk holds ys_slots products and the union of their
+        // targets (at most YShareMaxTargets), with one coefficient per (product, target), zero where the product
+        // does not contribute. Products with the same target set fill whole chunks; the remainders are packed
+        // together when the union of their target sets stays small.
+        {
+          const int S = ys_slots , KMAX = YShareMaxTargets;
+          if( S < 1 || S > 255 ) { std::cerr << "snap_force_optim: internal error, bad ys_slots " << S << std::endl; std::abort(); }
+          std::map< std::pair<int,int> , std::vector<int> > prod;          // (u1,u2) -> targets, increasing
+          for(const auto & [key,c] : terms) { const auto [h,u1,u2] = key; prod[ std::make_pair(u1,u2) ].push_back( h ); }
+          std::map< std::vector<int> , std::vector< std::pair<int,int> > > pat;   // target set -> products
+          for(const auto & [p,hs] : prod) pat[hs].push_back( p );
+          struct YSChunk { std::vector<int> tgt; std::vector< std::pair<int,int> > prods; };
+          std::vector<YSChunk> chk , left , bins;
+          std::vector< const std::vector<int> * > order;
+          for(const auto & [hs,pl] : pat)
+          {
+            if( int(hs.size()) > KMAX ) { std::cerr << "snap_force_optim: internal error, a Y product has "<<hs.size()<<" targets" << std::endl; std::abort(); }
+            order.push_back( & hs );
+          }
+          std::stable_sort( order.begin(), order.end(), []( const auto * a , const auto * b ) { return a->size() > b->size(); } );
+          for(const auto * hs : order)
+          {
+            const auto & pl = pat[*hs];
+            const size_t n = pl.size() , nfull = n - n % S;
+            for(size_t i=0;i<nfull;i+=S) chk.push_back( YSChunk{ *hs , { pl.begin()+i , pl.begin()+i+S } } );
+            if( nfull < n ) left.push_back( YSChunk{ *hs , { pl.begin()+nfull , pl.end() } } );
+          }
+          std::stable_sort( left.begin(), left.end(), []( const YSChunk & a , const YSChunk & b )
+            { return a.tgt.size() != b.tgt.size() ? a.tgt.size() > b.tgt.size() : a.prods.size() > b.prods.size(); } );
+          auto set_union = []( const std::vector<int> & a , const std::vector<int> & b )
+            { std::vector<int> u; std::set_union( a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(u) ); return u; };
+          for(const auto & l : left)
+          {
+            long best_grow = -1; size_t best = 0;
+            for(size_t b=0;b<bins.size();b++)
+            {
+              if( int( bins[b].prods.size() + l.prods.size() ) > S ) continue;
+              const auto u = set_union( bins[b].tgt , l.tgt );
+              if( int(u.size()) > KMAX ) continue;
+              const long grow = long( u.size() - bins[b].tgt.size() ) * long( bins[b].prods.size() ) + long( u.size() - l.tgt.size() ) * long( l.prods.size() );
+              if( best_grow < 0 || grow < best_grow ) { best_grow = grow; best = b; }
+            }
+            if( best_grow >= 0 && best_grow <= long( S - l.prods.size() ) * long( 3 + l.tgt.size() ) / 2 )
+            {
+              bins[best].tgt = set_union( bins[best].tgt , l.tgt );
+              bins[best].prods.insert( bins[best].prods.end() , l.prods.begin() , l.prods.end() );
+            }
+            else bins.push_back( l );
+          }
+          chk.insert( chk.end() , bins.begin() , bins.end() );
+          // decreasing number of targets: the threads of a warp work on chunks with the same number of targets
+          std::stable_sort( chk.begin(), chk.end(), []( const YSChunk & a , const YSChunk & b ) { return a.tgt.size() > b.tgt.size(); } );
+          const size_t nch = chk.size() , cs = size_t(S) * nch;
+          ys_u.assign( cs , 0 );
+          ys_coef.assign( size_t(nspecies) * KMAX * cs , 0.0 );
+          ys_tgt.assign( nch * KMAX , 0 );
+          ys_k.assign( nch , 0 );
+          size_t nplaced = 0;
+          for(size_t c=0;c<nch;c++)
+          {
+            ys_k[c] = uint8_t( chk[c].tgt.size() );
+            for(size_t k=0;k<chk[c].tgt.size();k++) ys_tgt[ c*KMAX + k ] = uint16_t( chk[c].tgt[k] );
+            for(size_t sl=0;sl<chk[c].prods.size();sl++)
+            {
+              const auto [u1,u2] = chk[c].prods[sl];
+              ys_u[ sl*nch + c ] = uint32_t(u1) | ( uint32_t(u2) << 16 );
+              for(size_t k=0;k<chk[c].tgt.size();k++)
+              {
+                const auto it = terms.find( std::make_tuple( chk[c].tgt[k] , u1 , u2 ) );
+                if( it == terms.end() ) continue;
+                ++ nplaced;
+                for(int s=0;s<nspecies;s++) ys_coef[ ( ( size_t(s)*KMAX + k ) * S + sl ) * nch + c ] = it->second[s];
+              }
+            }
+          }
+          if( nplaced != terms.size() ) { std::cerr << "snap_force_optim: internal error, shared-product Y program holds "<<nplaced<<" of "<<terms.size()<<" terms" << std::endl; std::abort(); }
+          ys_coef_f.assign( ys_coef.begin() , ys_coef.end() );
+          view.ys_u = ys_u.data(); view.ys_coef = ys_coef.data(); view.ys_coef_f = ys_coef_f.data();
+          view.ys_tgt = ys_tgt.data(); view.ys_k = ys_k.data();
+          view.n_yschunks = int(nch); view.ys_slots = S; view.n_yproducts = int( prod.size() );
+        }
+
         // atom-parallel program: the same terms in (h,u1,u2) order, term range of each half element, groups of
         // consecutive half elements of about YGroupTerms terms (one block per group of 64 atoms x group)
         {
@@ -409,6 +529,30 @@ namespace exaStamp
           elem_coef_f[h] = ElemCoef<float>{ float(elem_ca_r[h]), float(elem_ca_i[h]), float(elem_cb_r[h]), float(elem_cb_i[h]) };
         }
         view.elem_src = elem_src.data(); view.elem_coef = elem_coef.data(); view.elem_coef_f = elem_coef_f.data();
+
+        // transposed recipe: for each half element of level j-1, the elements of level j using it as A or B
+        adj_tgt.assign( nhalf , 0 ); adj_coef.assign( nhalf , AdjCoef<double>{} ); adj_coef_f.assign( nhalf , AdjCoef<float>{} );
+        {
+          std::vector<int> used( size_t(nhalf) * 2 , 0 );
+          auto add_target = [&]( int hs , int ab , int e , double c_r , double c_i )
+          {
+            if( c_r == 0.0 && c_i == 0.0 ) return;   // absent source
+            const int n = used[ 2*hs + ab ]++;
+            if( n >= AdjSlots/2 ) { std::cerr << "snap_force_optim: internal error, half element "<<hs<<" has more than "<<AdjSlots/2<<" targets" << std::endl; std::abort(); }
+            const int slot = ab * (AdjSlots/2) + n;
+            adj_tgt[hs] |= uint64_t( uint16_t(e) ) << ( 16 * slot );
+            adj_coef[hs].c_r[slot] = c_r; adj_coef[hs].c_i[slot] = c_i;
+          };
+          for(int j=1;j<=twoj;j++)
+            for(int e=0;e<half_count(j);e++)
+            {
+              const int h = half_offset(j) + e;
+              add_target( half_offset(j-1) + elem_src_a[h] , 0 , e , elem_ca_r[h] , elem_ca_i[h] );
+              add_target( half_offset(j-1) + elem_src_b[h] , 1 , e , elem_cb_r[h] , elem_cb_i[h] );
+            }
+          for(int h=0;h<nhalf;h++) for(int s=0;s<AdjSlots;s++) { adj_coef_f[h].c_r[s] = float( adj_coef[h].c_r[s] ); adj_coef_f[h].c_i[s] = float( adj_coef[h].c_i[s] ); }
+        }
+        view.adj_tgt = adj_tgt.data(); view.adj_coef = adj_coef.data(); view.adj_coef_f = adj_coef_f.data();
         auto to_float = []( const auto & src , auto & dst ) { dst.assign( src.begin() , src.end() ); };
         to_float( yterm_coef , yterm_coef_f );
         to_float( elem_ca_r , elem_ca_r_f ); to_float( elem_ca_i , elem_ca_i_f );
