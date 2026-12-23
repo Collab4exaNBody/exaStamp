@@ -45,12 +45,14 @@ under the License.
 #include <onika/memory/allocator.h>
 #include <onika/cuda/cuda.h>
 #include <md/snap/sna.h>
+#include <exaStamp/ell_neighbors.h>
 
 #include <vector>
 #include <map>
 #include <tuple>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <algorithm>
 
 namespace exaStamp
@@ -64,6 +66,24 @@ namespace exaStamp
     ONIKA_HOST_DEVICE_FUNC inline constexpr int half_offset(int j) { int s=0; for(int k=0;k<j;k++) s+=half_count(k); return s; }
     ONIKA_HOST_DEVICE_FUNC inline constexpr int utot_size(int twoj) { return ulevel_offset(twoj+1); }
     ONIKA_HOST_DEVICE_FUNC inline constexpr int half_size(int twoj) { return half_offset(twoj+1); }
+
+    // host copies to and from an EllBuffer, in device memory or not. Blocking: no kernel may be using the buffer
+    template<class T> inline void copy_to_buffer( EllBuffer<T> & dst , const T * src , size_t n )
+    {
+      if( n == 0 ) return;
+#     ifdef ONIKA_HIP_VERSION
+      if( dst.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( dst.data() , src , n * sizeof(T) , hipMemcpyHostToDevice ) ); return; }
+#     endif
+      std::memcpy( dst.data() , src , n * sizeof(T) );
+    }
+    template<class T> inline void copy_from_buffer( T * dst , const EllBuffer<T> & src , size_t n )
+    {
+      if( n == 0 ) return;
+#     ifdef ONIKA_HIP_VERSION
+      if( src.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( dst , src.data() , n * sizeof(T) , hipMemcpyDeviceToHost ) ); return; }
+#     endif
+      std::memcpy( dst , src.data() , n * sizeof(T) );
+    }
 
     static inline constexpr int YTermChunkSize = 32;
     static inline constexpr int YGroupTerms = 2048;   // atom-parallel Y: about this many terms per group of half elements
@@ -155,7 +175,57 @@ namespace exaStamp
       onika::memory::CudaMMVector<float> ylin_coef_f;
       onika::memory::CudaMMVector<int> yh_begin, ygroup_h;
       onika::memory::CudaMMVector<float> yterm_coef_f, elem_ca_r_f, elem_ca_i_f, elem_cb_r_f, elem_cb_i_f, contr_w_r_f, contr_w_i_f;
-      SnapOptimTablesView view;
+      SnapOptimTablesView view;          // on the host (or managed) tables above
+
+      // one block of device memory with a copy of all the tables, made at the first call on the GPU (see EllBuffer)
+      EllBuffer<uint8_t> device_block;
+      SnapOptimTablesView device_view;
+
+      template<class F> inline void for_each_table( SnapOptimTablesView & v , F && f )
+      {
+        f( v.yterm_u , yterm_u ); f( v.yterm_coef , yterm_coef ); f( v.ychunk_half , ychunk_half );
+        f( v.half_weight , half_weight ); f( v.half_to_utot , half_to_utot ); f( v.species_rad , species_rad );
+        f( v.species_weight , species_weight ); f( v.species_energy0 , species_energy0 );
+        f( v.elem_src_a , elem_src_a ); f( v.elem_src_b , elem_src_b ); f( v.elem_ca_r , elem_ca_r );
+        f( v.elem_ca_i , elem_ca_i ); f( v.elem_cb_r , elem_cb_r ); f( v.elem_cb_i , elem_cb_i );
+        f( v.contr_w_r , contr_w_r ); f( v.contr_w_i , contr_w_i ); f( v.elem_src , elem_src );
+        f( v.elem_coef , elem_coef ); f( v.elem_coef_f , elem_coef_f ); f( v.yterm_coef_f , yterm_coef_f );
+        f( v.elem_ca_r_f , elem_ca_r_f ); f( v.elem_ca_i_f , elem_ca_i_f ); f( v.elem_cb_r_f , elem_cb_r_f );
+        f( v.elem_cb_i_f , elem_cb_i_f ); f( v.contr_w_r_f , contr_w_r_f ); f( v.contr_w_i_f , contr_w_i_f );
+        f( v.ylin_u2 , ylin_u2 ); f( v.ylin_coef , ylin_coef ); f( v.ylin_coef_f , ylin_coef_f );
+        f( v.yrow_u1 , yrow_u1 ); f( v.yrow_begin , yrow_begin ); f( v.yh_begin , yh_begin );
+        f( v.ygroup_h , ygroup_h );
+      }
+
+      // tables for the kernels: the device copy on AMD GPUs, unless managed memory is asked for (EXASTAMP_ELL_MEMORY=managed)
+      inline const SnapOptimTablesView & kernel_view( bool on_gpu )
+      {
+#       ifdef ONIKA_HIP_VERSION
+        if( on_gpu && ell_use_device_memory() )
+        {
+          if( device_block.data() == nullptr )
+          {
+            auto bytes = []( const auto & t ) { constexpr size_t AL = 256; return ( t.size() * sizeof(t[0]) + AL - 1 ) / AL * AL; };
+            device_view = view;
+            size_t total = 0;
+            for_each_table( device_view , [&]( auto & , const auto & t ) { total += bytes(t); } );
+            device_block.reserve( total , true );
+            std::vector<uint8_t> tmp( total );
+            size_t off = 0;
+            for_each_table( device_view , [&]( auto & ptr , const auto & t )
+            {
+              std::memcpy( tmp.data() + off , t.data() , t.size() * sizeof(t[0]) );
+              ptr = reinterpret_cast< decltype( t.data() ) >( device_block.data() + off );
+              off += bytes(t);
+            } );
+            copy_to_buffer( device_block , tmp.data() , total );
+          }
+          return device_view;
+        }
+#       endif
+        (void) on_gpu;
+        return view;
+      }
 
       // source of element (ma,mb) of level jp in its stored half elements, and the multipliers (real, imaginary)
       // giving its value: rows below the middle row are stored, the others follow from

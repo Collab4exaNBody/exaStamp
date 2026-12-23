@@ -53,11 +53,14 @@ under the License.
 #include <md/snap/snap_config.h>
 #include <md/snap/sna.h>
 
+#include <exaStamp/ell_neighbors.h>
+
 #include "snap_optim_tables.h"
 #include "snap_optim_kernels.h"
 
 #include <memory>
 #include <limits>
+#include <vector>
 
 namespace exaStamp
 {
@@ -75,20 +78,36 @@ namespace exaStamp
     bool variant_logged = false;
 
     // buffers, indexed by the grid's particle offsets (all particles) or by owned atom number
-    onika::memory::CudaMMVector<PackedPosition> pos;
-    onika::memory::CudaMMVector<Vec3d> force;
-    onika::memory::CudaMMVector<double> energy;
-    onika::memory::CudaMMVector<Mat3d> virial;
-    onika::memory::CudaMMVector<uint32_t> nbh;
-    onika::memory::CudaMMVector<uint32_t> count;
-    onika::memory::CudaMMVector<unsigned int> overflow;
-    onika::memory::CudaMMVector<uint32_t> owned;
-    onika::memory::CudaMMVector<double> y_r;     // Y in RealT: viewed as float by the fp32 variant
-    onika::memory::CudaMMVector<double> y_i;
-    onika::memory::CudaMMVector<double> ut_r;    // Utot atom-fastest [u][k] (atom-parallel Y), in RealT
-    onika::memory::CudaMMVector<double> ut_i;
-    onika::memory::CudaMMVector<uint32_t> pair_j;
-    onika::memory::CudaMMVector<uint32_t> npair;
+    // On AMD GPUs these are in device memory (EllBuffer: hipMalloc), never read or written directly by the host: managed
+    // memory stays in host memory on a discrete GPU without page migration (HSA_XNACK=0), and the kernels then read it
+    // through the host-GPU link. EXASTAMP_ELL_MEMORY=managed restores managed memory. Contents are lost when they grow.
+    EllBuffer<PackedPosition> pos;
+    EllBuffer<Vec3d> force;
+    EllBuffer<double> energy;
+    EllBuffer<Mat3d> virial;
+    EllBuffer<uint32_t> nbh;
+    EllBuffer<uint32_t> count;
+    EllBuffer<unsigned int> overflow;
+    EllBuffer<uint32_t> owned;                   // copy of owned_host
+    EllBuffer<double> y_r;     // Y in RealT: viewed as float by the fp32 variant
+    EllBuffer<double> y_i;
+    EllBuffer<double> ut_r;    // Utot atom-fastest [u][k] (atom-parallel Y), in RealT
+    EllBuffer<double> ut_i;
+    EllBuffer<uint32_t> pair_j;
+    EllBuffer<uint32_t> npair;
+    std::vector<uint32_t> owned_host;
+    bool on_gpu = false;       // where the buffers are used
+
+    // the operator moved from GPU to CPU or back: buffers of the other kind of memory are dropped
+    inline void set_on_gpu( bool yn )
+    {
+      if( yn == on_gpu ) return;
+      pos.release(); force.release(); energy.release(); virial.release(); nbh.release(); count.release(); overflow.release(); owned.release();
+      y_r.release(); y_i.release(); ut_r.release(); ut_i.release(); pair_j.release(); npair.release();
+      build_id = std::numeric_limits<uint64_t>::max();
+      ncells = 0;   // forces a rebuild of the index list
+      on_gpu = yn;
+    }
 
     uint64_t build_id = std::numeric_limits<uint64_t>::max();
     const void * chunk_neighbors = nullptr;
@@ -102,8 +121,6 @@ namespace exaStamp
   };
 
   template<class T> struct TypeTag { using type = T; };
-
-  template<class T> static inline void grow( onika::memory::CudaMMVector<T>& v , size_t n ) { if( v.size() < n ) v.resize( n + n / 16 ); }
 
   template<
       class GridT
@@ -166,6 +183,12 @@ compute_force:
       if( ncells == 0 ) return;
       assert( chunk_neighbors->number_of_cells() == ncells );
 
+      auto * pec = parallel_execution_context("pack");
+      const bool on_gpu = pec->has_gpu_context() && pec->m_cuda_ctx->has_devices();   // read before pec is consumed by block_parallel_for
+      st.set_on_gpu( on_gpu );
+      const SnapOptimTablesView tables = st.tables.kernel_view( on_gpu );
+      auto grow = [on_gpu]( auto & buf , size_t n ) { buf.reserve( n , on_gpu ); };
+
       // exaNBody v2.2.0's GridChunkNeighbors has no build counter: exaStamp's chunk_neighbors_build_counter provides it
       const bool has_build_id = chunk_neighbors_build_id.has_value();
       const uint64_t build_id = has_build_id ? *chunk_neighbors_build_id : 0;
@@ -187,8 +210,6 @@ compute_force:
       if( eflag ) grow( st.energy , nall );
       if constexpr ( has_virial_field ) grow( st.virial , nall );
 
-      auto * pec = parallel_execution_context("pack");
-      const bool on_gpu = pec->has_gpu_context() && pec->m_cuda_ctx->has_devices();   // read before pec is consumed by block_parallel_for
       if( on_gpu ) grid->check_cells_are_gpu_addressable();
 
       ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
@@ -208,25 +229,29 @@ compute_force:
         grow( st.nbh , st.stride * size_t(st.width) );
         grow( st.count , st.stride );
         grow( st.overflow , 1 );
-        st.overflow[0] = 0;
+        unsigned int overflow = 0;
+        copy_to_buffer( st.overflow , & overflow , 1 );
         block_parallel_for( inner_cells, SnapOptimEllBuildFunctor<CellsT>{ cells, offset, chunk_neighbors->m_cell_stream.data(), dims
                                                                         , st.nbh.data(), st.count.data(), st.stride, st.width, st.overflow.data() }
                           , parallel_execution_context("nbh_build") );
-        if( st.overflow[0] != 0 ) fatal_error() << "snap_force_optim: "<<st.overflow[0]<<" particles have more than "<<st.width<<" neighbors" << std::endl;
+        copy_from_buffer( & overflow , st.overflow , 1 );
+        if( overflow != 0 ) fatal_error() << "snap_force_optim: "<<overflow<<" particles have more than "<<st.width<<" neighbors" << std::endl;
 
-        st.owned.clear();
+        st.owned_host.clear();
         for(ssize_t k=gl;k<dims.k-gl;k++) for(ssize_t j=gl;j<dims.j-gl;j++) for(ssize_t i=gl;i<dims.i-gl;i++)
         {
           const size_t cell = grid_ijk_to_index( dims , IJK{i,j,k} );
           const size_t n = cells[cell].size();
-          for(size_t p=0;p<n;p++) st.owned.push_back( offset[cell] + p );
+          for(size_t p=0;p<n;p++) st.owned_host.push_back( offset[cell] + p );
         }
+        grow( st.owned , st.owned_host.size() );
+        copy_to_buffer( st.owned , st.owned_host.data() , st.owned_host.size() );
         st.build_id = build_id;
         st.chunk_neighbors = chunk_neighbors.operator->();
         st.ncells = ncells;
-        ldbg << "snap_force_optim: neighbor index list rebuilt, "<<st.owned.size()<<" owned atoms, "<<nall<<" particles x "<<st.width<<" neighbors max" << std::endl;
+        ldbg << "snap_force_optim: neighbor index list rebuilt, "<<st.owned_host.size()<<" owned atoms, "<<nall<<" particles x "<<st.width<<" neighbors max" << std::endl;
       }
-      const size_t nowned = st.owned.size();
+      const size_t nowned = st.owned_host.size();
       if( nowned == 0 ) return;
 
       const double conv = ( ! *conv_coef_units ) ? ONIKA_CONST_QUANTITY( 1. * eV ).convert() : 1.0;
@@ -297,17 +322,17 @@ compute_force:
         if( ymulti != 0 )
         {
           // pair list, then U per (atom, group of GP neighbors) accumulated atomically on half elements
-          block_parallel_for( atoms, SnapOptimPairListFunctor<RealT,TwoJ,HasXForm>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+          block_parallel_for( atoms, SnapOptimPairListFunctor<RealT,TwoJ,HasXForm>{ tables, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
                                                                       , st.pair_j.data(), st.npair.data(), st.width, uh }
                             , parallel_execution_context("pairs"), opts );
           using UGroup = SnapOptimUGroupFunctor<RealT,TwoJ,HasXForm,GP>;
           ParallelExecutionSpace<1> ugroups = { {0} , {ssize_t( nowned * UGroup::groups(st.width) )} };
-          block_parallel_for( ugroups, UGroup{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx, uh }
+          block_parallel_for( ugroups, UGroup{ tables, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx, uh }
                             , parallel_execution_context("ui"), opts );
         }
         else
         {
-          block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm,GP>{ st.tables.view, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
+          block_parallel_for( atoms, SnapOptimUiYiFunctor<RealT,TwoJ,HasXForm,GP>{ tables, st.owned.data(), st.pos.data(), st.nbh.data(), st.count.data(), st.stride, lx
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
                                                                       , st.pair_j.data(), st.npair.data(), st.width, ut_r, ut_i, ut_stride }
                             , parallel_execution_context( ut_global ? "ui" : "ui_yi" ), opts );
@@ -318,7 +343,7 @@ compute_force:
           onika::parallel::BlockParallelForOptions yopts = {};
           yopts.max_block_size = 128;
           ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( nowned + A - 1 ) / A )} };
-          block_parallel_for( yblocks, SnapOptimYMultiFunctor<RealT,TwoJ,A>{ st.tables.view, st.owned.data(), st.pos.data(), uh, nowned
+          block_parallel_for( yblocks, SnapOptimYMultiFunctor<RealT,TwoJ,A>{ tables, st.owned.data(), st.pos.data(), uh, nowned
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
                             , parallel_execution_context("yi"), yopts );
         };
@@ -329,7 +354,7 @@ compute_force:
         if( yatom )
         {
           ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( ut_stride / YAtomLanes ) * st.tables.view.n_ygroups )} };
-          block_parallel_for( yblocks, SnapOptimYAtomFunctor<RealT,TwoJ>{ st.tables.view, st.owned.data(), st.pos.data(), ut_r, ut_i, ut_stride, nowned
+          block_parallel_for( yblocks, SnapOptimYAtomFunctor<RealT,TwoJ>{ tables, st.owned.data(), st.pos.data(), ut_r, ut_i, ut_stride, nowned
                                                                       , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
                             , parallel_execution_context("yi"), opts );
         }
@@ -337,7 +362,7 @@ compute_force:
         {
           using ForceFunctor = typename decltype(functor_c)::type;
           ParallelExecutionSpace<1> pairs = { {0} , {ssize_t(nowned * ForceFunctor::blocks_per_atom(st.width))} };
-          block_parallel_for( pairs, ForceFunctor{ st.tables.view, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
+          block_parallel_for( pairs, ForceFunctor{ tables, st.owned.data(), st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx
                                                                       , y_r, y_i, st.force.data(), has_virial_field ? st.virial.data() : nullptr , conv }
                             , parallel_execution_context("force"), force_opts );
         };
