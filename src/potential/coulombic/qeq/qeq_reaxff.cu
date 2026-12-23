@@ -43,6 +43,7 @@ under the License.
 
 #include <exaStamp/reactive/reactive_bond_list.h>
 #include <exaStamp/reactive/reactive_launch.h>
+#include <exaStamp/reactive/reactive_math.h>
 #include <exaStamp/reactive/reactive_flat_ghosts.h>
 #include <exaStamp/reactive/reaxff_params.h>
 
@@ -50,6 +51,7 @@ under the License.
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <iomanip>
 #include <sstream>
 #include <unordered_map>
@@ -118,8 +120,8 @@ namespace exaStamp
       Taper = Taper * r + P->Tap[2];
       Taper = Taper * r + P->Tap[1];
       Taper = Taper * r + P->Tap[0];
-      const double denom = pow( r * r * r + shld, 1.0/3.0 );
-      return Taper * P->coul / denom;
+      const double rdenom = reactive::inv_cbrt( r * r * r + shld );
+      return Taper * P->coul * rdenom;
     }
 
     // Column matrix (sliced ELLPACK), see reactive::build_column_list: rows in slices of kSlice, column-major in a
@@ -158,9 +160,14 @@ namespace exaStamp
     struct ColumnMatrix
     {
       using emit_type = EmitCoulombColumn;
+      // entries: device memory on a GPU (device_memory), else managed; written and read by the kernels only
+      struct Entries { EllBuffer<int> j; EllBuffer<double> val; };
       size_t cap = 0, n = 0;
-      onika::memory::CudaMMVector<int> j;
-      onika::memory::CudaMMVector<double> val;
+      bool device_memory = true;
+      std::shared_ptr<Entries> dev;
+      onika::memory::CudaMMVector<int> jmm;
+      onika::memory::CudaMMVector<double> valmm;
+      int* j = nullptr; double* val = nullptr;
       onika::memory::CudaMMVector<uint32_t> cnt;
       reactive::DeviceArray<unsigned int> flags;
       const QEqParamsRO* P = nullptr;
@@ -168,12 +175,21 @@ namespace exaStamp
       {
         n = n_nodes;
         const size_t nv = std::max( cap * ( ( n + kSlice - 1 ) / kSlice ) * kSlice , size_t(1) );
-        reactive::grow_device( j, nv );
-        reactive::grow_device( val, nv );
+        if( gpu && device_memory )
+        {
+          if( dev == nullptr ) dev = std::make_shared<Entries>();
+          dev->j.reserve( nv, gpu ); dev->val.reserve( nv, gpu );
+          j = dev->j.data(); val = dev->val.data();
+        }
+        else
+        {
+          reactive::grow_device( jmm, nv ); reactive::grow_device( valmm, nv );
+          j = jmm.data(); val = valmm.data();
+        }
         reactive::grow_device( cnt, std::max( n , size_t(1) ) );
         flags.resize( 2, gpu );
         flags.host()[0] = flags.host()[1] = 0; flags.to_device( 2 );
-        return EmitCoulombColumn{ j.data(), val.data(), cnt.data(), flags.data(), int64_t(cap), P };
+        return EmitCoulombColumn{ j, val, cnt.data(), flags.data(), int64_t(cap), P };
       }
       inline bool complete() { flags.to_host( 2 ); return flags.host()[0] == 0; }
       inline size_t longest() const { return flags.m_host[1]; }
@@ -246,8 +262,8 @@ namespace exaStamp
           Taper = Taper * r + P->Tap[2];
           Taper = Taper * r + P->Tap[1];
           Taper = Taper * r + P->Tap[0];
-          const double denom = pow( r * r * r + shld, 1.0/3.0 );
-          val[q] = Taper * P->coul / denom;
+          const double rdenom = reactive::inv_cbrt( r * r * r + shld );
+          val[q] = Taper * P->coul * rdenom;
         }
       }
     };
@@ -304,8 +320,8 @@ namespace exaStamp
             Taper = Taper * r + P->Tap[2];
             Taper = Taper * r + P->Tap[1];
             Taper = Taper * r + P->Tap[0];
-            const double denom = pow( r * r * r + shld, 1.0/3.0 );
-            val[q] = Taper * P->coul / denom;
+            const double rdenom = reactive::inv_cbrt( r * r * r + shld );
+            val[q] = Taper * P->coul * rdenom;
           }
         }
       }
@@ -546,9 +562,12 @@ namespace exaStamp
     ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( EllNeighborsCache         , ell_neighbors     , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+    ADD_SLOT( bool                      , device_matrix     , INPUT , true , DocString{"column matrix in GPU memory instead of managed memory (HIP)"} );
     ADD_SLOT( double                    , rcut_max          , INPUT_OUTPUT , 0.0 );
     ADD_SLOT( long                      , qeq_iterations    , OUTPUT , DocString{"matrix-vector products of the last call (s and t solves)"} );
-    ADD_SLOT( qeq::QEqWork              , qeq_work          , PRIVATE );
+    // not PRIVATE: compute_force is instantiated twice (initial evaluation, time loop); one state for both keeps the charge
+    // history of the first solve and allocates the matrix once
+    ADD_SLOT( qeq::QEqWork              , qeq_work          , INPUT_OUTPUT , qeq::QEqWork{} , DocString{"work arrays, matrix and charge history"} );
 
     template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
 
@@ -656,7 +675,7 @@ namespace exaStamp
       const bool column = values_in_fill && ( *ell_matrix > 0 || ( *ell_matrix < 0 && pec.gpu() ) );
       if( column )
       {
-        wk.Hc.P = P;
+        wk.Hc.P = P; wk.Hc.device_memory = *device_matrix;
         reactive::build_column_list( *grid, *chunk_neighbors, *domain, sp_type, reactive::KeepWithinCutoff{ (*swb) * (*swb) }, wk.H, pec,
                                      hopt, wk.Hc );
         ldbg << "qeq_reaxff: column matrix, " << wk.Hc.cap << " entries per row" << std::endl;
@@ -746,8 +765,8 @@ namespace exaStamp
       auto matvec = [&](onika::memory::CudaMMVector<double>& x, onika::memory::CudaMMVector<double>& y)
       {
         to_ghosts( x, 2 );
-        if( column && lanes ) pec.block( ( n + crpb - 1 ) / crpb , MatvecColumnLanesFunctor{ wk.Hc.j.data(), wk.Hc.val.data(), wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data(), n, crpb } , "qeq_matvec" );
-        else if( column ) pec.flat( n , MatvecColumnFunctor{ wk.Hc.j.data(), wk.Hc.val.data(), wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
+        if( column && lanes ) pec.block( ( n + crpb - 1 ) / crpb , MatvecColumnLanesFunctor{ wk.Hc.j, wk.Hc.val, wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data(), n, crpb } , "qeq_matvec" );
+        else if( column ) pec.flat( n , MatvecColumnFunctor{ wk.Hc.j, wk.Hc.val, wk.Hc.cnt.data(), wk.Hc.cap, wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
         else if( lanes ) pec.block( nrowblk , MatvecLanesFunctor{ Hv, wk.Hval.data(), wk.local.data(), wk.eta_i.data(), x.data(), y.data(), n, rpb } , "qeq_matvec" );
         else             pec.flat( n , MatvecFunctor{ Hv, wk.Hval.data(), wk.local.data(), wk.eta_i.data(), x.data(), y.data() } , "qeq_matvec" );
       };
@@ -776,8 +795,10 @@ namespace exaStamp
           fu.act[c] = act[c];
           if( act[c] ) { fu.beta[c] = red[c] / sig_new[c]; sig_new[c] = red[c]; ++ iters[c]; }
         }
-        vec( fu, red );
+        // nothing to reduce: no host round trip nor MPI reduction
+        fu.n = n; fu.local = wk.local.data(); fu.red = nullptr;
         update_active();
+        if( act[0] || act[1] ) pec.flat( nblk , fu , "qeq_vector" );
       }
       for(int c=0;c<2;c++) if( iters[c] >= *maxiter ) lout << "qeq_reaxff: CG convergence failed after " << iters[c] << " iterations (" << ( c == 0 ? "s" : "t" ) << ")" << std::endl;
       const int it_s = iters[0], it_t = iters[1];

@@ -64,23 +64,28 @@ namespace exaStamp
       char* local = nullptr;
       double* f = nullptr;
       double* eatom = nullptr;
-      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t c ) const
+      ONIKA_HOST_DEVICE_FUNC inline char owned( size_t c ) const
+      {
+        const exanb::IJK loc = exanb::grid_index_to_ijk( dims, c );
+        return ( loc.i >= gl && loc.j >= gl && loc.k >= gl && loc.i < dims.i - gl && loc.j < dims.j - gl && loc.k < dims.k - gl ) ? 1 : 0;
+      }
+      ONIKA_HOST_DEVICE_FUNC inline void atom( size_t c, char own, unsigned int p ) const
       {
         using namespace exanb;
+        const size_t i = poff[c] + p;
+        Vec3d r = { cells[c][field::rx][p], cells[c][field::ry][p], cells[c][field::rz][p] };
+        if( !identity ) r = xform * r;
+        x[3*i] = r.x; x[3*i+1] = r.y; x[3*i+2] = r.z;
+        tag[i] = cells[c][field::id][p];
+        local[i] = own;
+        f[3*i] = f[3*i+1] = f[3*i+2] = 0.0;
+        eatom[i] = 0.0;
+      }
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t c ) const
+      {
         const unsigned int np = cells[c].size();
-        const IJK loc = grid_index_to_ijk( dims, c );
-        const char own = ( loc.i >= gl && loc.j >= gl && loc.k >= gl && loc.i < dims.i - gl && loc.j < dims.j - gl && loc.k < dims.k - gl ) ? 1 : 0;
-        for(unsigned int p=0;p<np;p++)
-        {
-          const size_t i = poff[c] + p;
-          Vec3d r = { cells[c][field::rx][p], cells[c][field::ry][p], cells[c][field::rz][p] };
-          if( !identity ) r = xform * r;
-          x[3*i] = r.x; x[3*i+1] = r.y; x[3*i+2] = r.z;
-          tag[i] = cells[c][field::id][p];
-          local[i] = own;
-          f[3*i] = f[3*i+1] = f[3*i+2] = 0.0;
-          eatom[i] = 0.0;
-        }
+        const char own = owned( c );
+        for(unsigned int p=0;p<np;p++) atom( c, own, p );
       }
     };
 
@@ -96,24 +101,51 @@ namespace exaStamp
       const double* eatom = nullptr;
       const double* x = nullptr;
       double conv = 1.0;
-      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t c ) const
+      ONIKA_HOST_DEVICE_FUNC inline void atom( size_t c, unsigned int p ) const
       {
         using namespace exanb;
-        const unsigned int np = cells[c].size();
-        for(unsigned int p=0;p<np;p++)
+        const size_t i = poff[c] + p;
+        cells[c][field::fx][p] += f[3*i] * conv;
+        cells[c][field::fy][p] += f[3*i+1] * conv;
+        cells[c][field::fz][p] += f[3*i+2] * conv;
+        if( eatom != nullptr ) cells[c][field::ep][p] += eatom[i] * conv;
+        if constexpr ( HasVirial )
         {
-          const size_t i = poff[c] + p;
-          cells[c][field::fx][p] += f[3*i] * conv;
-          cells[c][field::fy][p] += f[3*i+1] * conv;
-          cells[c][field::fz][p] += f[3*i+2] * conv;
-          if( eatom != nullptr ) cells[c][field::ep][p] += eatom[i] * conv;
-          if constexpr ( HasVirial )
-          {
-            const onika::math::Vec3d fi = { f[3*i] * conv, f[3*i+1] * conv, f[3*i+2] * conv };
-            const onika::math::Vec3d xi = { x[3*i], x[3*i+1], x[3*i+2] };
-            cells[c][field::virial][p] += onika::math::tensor( fi, xi );
-          }
+          const onika::math::Vec3d fi = { f[3*i] * conv, f[3*i+1] * conv, f[3*i+2] * conv };
+          const onika::math::Vec3d xi = { x[3*i], x[3*i+1], x[3*i+2] };
+          cells[c][field::virial][p] += onika::math::tensor( fi, xi );
         }
+      }
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t c ) const
+      {
+        const unsigned int np = cells[c].size();
+        for(unsigned int p=0;p<np;p++) atom( c, p );
+      }
+    };
+
+    // GatherAtomsFunctor and ScatterAtomsFunctor with one thread per flat atom (cell_of: cell of each flat atom, BondList::cell_of
+    // after a build): even load on a GPU, where a thread per cell leaves most of the device idle
+    template<class CellsT>
+    struct GatherAtomFunctor
+    {
+      GatherAtomsFunctor<CellsT> g;
+      const uint32_t* cell_of = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+      {
+        const size_t c = cell_of[i];
+        g.atom( c, g.owned( c ), static_cast<unsigned int>( i - g.poff[c] ) );
+      }
+    };
+
+    template<class CellsT, bool HasVirial = false>
+    struct ScatterAtomFunctor
+    {
+      ScatterAtomsFunctor<CellsT,HasVirial> s;
+      const uint32_t* cell_of = nullptr;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+      {
+        const size_t c = cell_of[i];
+        s.atom( c, static_cast<unsigned int>( i - s.poff[c] ) );
       }
     };
   }

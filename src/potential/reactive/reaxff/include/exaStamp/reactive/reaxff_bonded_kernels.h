@@ -644,7 +644,17 @@ namespace exaStamp
         const bool tapered = P->tapered;
         const double thb_xr = P->taper_bo * thb_cut;
 
-        double CdDelta_i = 0.0, fitmp[3] = {0,0,0};
+        // terms of the central atom alone
+        const double Delta_boc_i = w.Delta_boc[i];
+        const double exp_sbo = exp( -p_val10 * ( 2.0 - SBO2 ) );
+        const double exp_pen3 = exp( -p_pen3 * w.Delta[i] );
+        const double exp_pen4 = exp( p_pen4 * w.Delta[i] );
+        const double trm_pen34 = 1.0 + exp_pen3 + exp_pen4;
+        const double f9_Dj = ( 2.0 + exp_pen3 ) / trm_pen34;
+        const double Cf9j = ( -p_pen3 * exp_pen3 * trm_pen34 - ( 2.0 + exp_pen3 ) * ( -p_pen3 * exp_pen3 + p_pen4 * exp_pen4 ) ) / ( trm_pen34*trm_pen34 );
+        const double exp_coa2 = exp( p_coa2 * Delta_val );
+
+        double CdDelta_i = 0.0, fitmp[3] = {0,0,0}, sum_CEval5 = 0.0, sum_CEval6 = 0.0;
         double e_ang_sum = 0.0, e_pen_sum = 0.0, e_coa_sum = 0.0;
 
         for(int64_t qj=b0;qj<b1;qj++)
@@ -660,6 +670,12 @@ namespace exaStamp
           const double BOA_ij = bo_ij - thb_cut;
           double dS_ij = 0.0;
           const double S_ij = tapered ? taper_up( bo_ij, thb_cut, thb_xr, dS_ij ) : 1.0;
+          // terms of the bond ij alone
+          const double tbj = w.total_bo[j] - BOA_ij;
+          const double exp_pen2ij = exp( -p_pen2 * ( BOA_ij - 2.0 ) * ( BOA_ij - 2.0 ) );
+          const double exp_coaij = exp( -p_coa3 * tbj * tbj - p_coa4 * ( BOA_ij - 1.5 ) * ( BOA_ij - 1.5 ) );
+          const double log_ij = log( BOA_ij );
+          double fj[3] = {0,0,0}, CdDelta_j = 0.0;       // force and CdDelta of j, over the angles j-i-k of this bond
 
           for(int64_t qk=qj+1;qk<b1;qk++)
           {
@@ -698,8 +714,13 @@ namespace exaStamp
               dcos_theta_dj[t] = delik[t] * inv_dists - Cdot_inv3 * rsqik * delij[t];
               dcos_theta_dk[t] = delij[t] * inv_dists - Cdot_inv3 * rsqij * delik[t];
             }
-            double sin_theta = sin( theta );
+            double sin_theta = sqrt( ( 1.0 - cos_theta ) * ( 1.0 + cos_theta ) );
             if( sin_theta < 1.0e-5 ) sin_theta = 1.0e-5;
+            // terms of the bond ik alone
+            const double tbk = w.total_bo[k] - BOA_ik;
+            const double exp_pen2jk = exp( -p_pen2 * ( BOA_ik - 2.0 ) * ( BOA_ik - 2.0 ) );
+            const double exp_coaik = exp( -p_coa3 * tbk * tbk - p_coa4 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
+            const double log_ik = log( BOA_ik );
 
             for(int cnt=0;cnt<th.cnt;cnt++)
             {
@@ -708,17 +729,19 @@ namespace exaStamp
               const double p_val1 = tp.p_val1, p_val2 = tp.p_val2, p_val4 = tp.p_val4, p_val7 = tp.p_val7, theta_00 = tp.theta_00;
 
               // angle energy
-              const double exp3ij = exp( -p_val3 * pow( BOA_ij, p_val4 ) );
+              const double pow_ij = exp( p_val4 * log_ij );        // BOA_ij^p_val4, BOA_ij > 0
+              const double exp3ij = exp( -p_val3 * pow_ij );
               const double f7_ij = 1.0 - exp3ij;
-              const double Cf7ij = p_val3 * p_val4 * pow( BOA_ij, p_val4 - 1.0 ) * exp3ij;
-              const double exp3jk = exp( -p_val3 * pow( BOA_ik, p_val4 ) );
+              const double Cf7ij = p_val3 * p_val4 * ( pow_ij / BOA_ij ) * exp3ij;
+              const double pow_ik = exp( p_val4 * log_ik );
+              const double exp3jk = exp( -p_val3 * pow_ik );
               const double f7_jk = 1.0 - exp3jk;
-              const double Cf7jk = p_val3 * p_val4 * pow( BOA_ik, p_val4 - 1.0 ) * exp3jk;
-              const double expval7 = exp( -p_val7 * w.Delta_boc[i] );
+              const double Cf7jk = p_val3 * p_val4 * ( pow_ik / BOA_ik ) * exp3jk;
+              const double expval7 = exp( -p_val7 * Delta_boc_i );
               const double trm8 = 1.0 + expval6 + expval7;
               const double f8_Dj = p_val5 - ( ( p_val5 - 1.0 ) * ( 2.0 + expval6 ) / trm8 );
               const double Cf8j = ( ( 1.0 - p_val5 ) / ( trm8*trm8 ) ) * ( p_val6 * expval6 * trm8 - ( 2.0 + expval6 ) * ( p_val6*expval6 - p_val7*expval7 ) );
-              double theta_0 = 180.0 - theta_00 * ( 1.0 - exp( -p_val10 * ( 2.0 - SBO2 ) ) );
+              double theta_0 = 180.0 - theta_00 * ( 1.0 - exp_sbo );
               theta_0 = theta_0 * REAXFF_PI / 180.0;
               const double expval2theta = exp( -p_val2 * ( theta_0 - theta ) * ( theta_0 - theta ) );
               const double expval12theta = ( p_val1 >= 0 ) ? p_val1 * ( 1.0 - expval2theta ) : p_val1 * -expval2theta;
@@ -726,7 +749,7 @@ namespace exaStamp
               const double CEval2 = Cf7jk * f7_ij * f8_Dj * expval12theta;
               const double CEval3 = Cf8j * f7_ij * f7_jk * expval12theta;
               const double CEval4 = -2.0 * p_val1 * p_val2 * f7_ij * f7_jk * f8_Dj * expval2theta * ( theta_0 - theta );
-              const double Ctheta_0 = p_val10 * theta_00 * REAXFF_PI / 180.0 * exp( -p_val10 * ( 2.0 - SBO2 ) );
+              const double Ctheta_0 = p_val10 * theta_00 * REAXFF_PI / 180.0 * exp_sbo;
               const double CEval5 = -CEval4 * Ctheta_0 * CSBO2;
               const double CEval6 = CEval5 * dSBO1;
               const double CEval7 = CEval5 * dSBO2;
@@ -735,13 +758,6 @@ namespace exaStamp
 
               // penalty energy
               const double p_pen1 = tp.p_pen1;
-              const double exp_pen2ij = exp( -p_pen2 * ( BOA_ij - 2.0 ) * ( BOA_ij - 2.0 ) );
-              const double exp_pen2jk = exp( -p_pen2 * ( BOA_ik - 2.0 ) * ( BOA_ik - 2.0 ) );
-              const double exp_pen3 = exp( -p_pen3 * w.Delta[i] );
-              const double exp_pen4 = exp( p_pen4 * w.Delta[i] );
-              const double trm_pen34 = 1.0 + exp_pen3 + exp_pen4;
-              const double f9_Dj = ( 2.0 + exp_pen3 ) / trm_pen34;
-              const double Cf9j = ( -p_pen3 * exp_pen3 * trm_pen34 - ( 2.0 + exp_pen3 ) * ( -p_pen3 * exp_pen3 + p_pen4 * exp_pen4 ) ) / ( trm_pen34*trm_pen34 );
               const double e_pen = p_pen1 * f9_Dj * exp_pen2ij * exp_pen2jk;
               const double CEpen1 = e_pen * Cf9j / f9_Dj;
               const double temp = -2.0 * p_pen2 * e_pen;
@@ -750,10 +766,7 @@ namespace exaStamp
 
               // coalition energy
               const double p_coa1 = tp.p_coa1;
-              const double exp_coa2 = exp( p_coa2 * Delta_val );
-              const double tbj = w.total_bo[j] - BOA_ij, tbk = w.total_bo[k] - BOA_ik;
-              const double e_coa = p_coa1 / ( 1. + exp_coa2 ) * exp( -p_coa3 * tbj * tbj ) * exp( -p_coa3 * tbk * tbk )
-                                   * exp( -p_coa4 * ( BOA_ij - 1.5 ) * ( BOA_ij - 1.5 ) ) * exp( -p_coa4 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
+              const double e_coa = p_coa1 / ( 1. + exp_coa2 ) * exp_coaij * exp_coaik;
               const double CEcoa1 = -2 * p_coa4 * ( BOA_ij - 1.5 ) * e_coa;
               const double CEcoa2 = -2 * p_coa4 * ( BOA_ik - 1.5 ) * e_coa;
               const double CEcoa3 = -p_coa2 * exp_coa2 * e_coa / ( 1 + exp_coa2 );
@@ -765,30 +778,34 @@ namespace exaStamp
               w.Cdbo[qj] += sw * ( CEval1 + CEpen2 + ( CEcoa1 - CEcoa4 ) ) + ( tapered ? eng0 * dsw_ij : 0.0 );
               w.Cdbo[qk] += sw * ( CEval2 + CEpen3 + ( CEcoa2 - CEcoa5 ) ) + ( tapered ? eng0 * dsw_ik : 0.0 );
               CdDelta_i += sw * ( ( CEval3 + CEval7 ) + CEpen1 + CEcoa3 );
-              ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , sw * CEcoa4 );
+              CdDelta_j += sw * CEcoa4;
               ONIKA_CU_ATOMIC_ADD( w.CdDelta[k] , sw * CEcoa5 );
-              const double sCEval5 = sw * CEval5, sCEval6 = sw * CEval6, sCEval8 = sw * CEval8;
-              for(int64_t ql=b0;ql<b1;ql++)
-              {
-                const double temp_bo_jt = w.BO[ql];
-                const double t3 = temp_bo_jt * temp_bo_jt * temp_bo_jt;
-                const double pBOjt7 = t3 * t3 * temp_bo_jt;
-                w.Cdbo[ql] += ( sCEval6 * pBOjt7 );
-                w.Cdbopi[ql] += sCEval5;
-                w.Cdbopi2[ql] += sCEval5;
-              }
+              const double sCEval8 = sw * CEval8;
+              sum_CEval5 += sw * CEval5; sum_CEval6 += sw * CEval6;
               for(int d=0;d<3;d++)
               {
                 fitmp[d] -= sCEval8 * dcos_theta_di[d];
-                ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , -sCEval8 * dcos_theta_dj[d] );
+                fj[d] -= sCEval8 * dcos_theta_dj[d];
                 ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , -sCEval8 * dcos_theta_dk[d] );
               }
-              // per-atom energy: the angle, penalty and coalition energies go to the central atom i
-              ONIKA_CU_ATOMIC_ADD( w.eatom[i] , sw * eng0 );
               e_ang_sum += sw * e_ang; e_pen_sum += sw * e_pen; e_coa_sum += sw * e_coa;
             }
           }
+          ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , CdDelta_j );
+          for(int d=0;d<3;d++) ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , fj[d] );
         }
+        // derivatives through SBO: the same factors for every angle of i, on each bond of i
+        if( sum_CEval5 != 0.0 || sum_CEval6 != 0.0 )
+          for(int64_t ql=b0;ql<b1;ql++)
+          {
+            const double temp_bo_jt = w.BO[ql];
+            const double t3 = temp_bo_jt * temp_bo_jt * temp_bo_jt;
+            w.Cdbo[ql] += sum_CEval6 * ( t3 * t3 * temp_bo_jt );
+            w.Cdbopi[ql] += sum_CEval5;
+            w.Cdbopi2[ql] += sum_CEval5;
+          }
+        // per-atom energy: the angle, penalty and coalition energies go to the central atom i
+        ONIKA_CU_ATOMIC_ADD( w.eatom[i] , e_ang_sum + e_pen_sum + e_coa_sum );
         ONIKA_CU_ATOMIC_ADD( w.CdDelta[i] , CdDelta_i );
         for(int d=0;d<3;d++) ONIKA_CU_ATOMIC_ADD( w.f[3*i+d] , fitmp[d] );
         if( w.eterms != nullptr )

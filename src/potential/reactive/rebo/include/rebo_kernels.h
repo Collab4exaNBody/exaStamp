@@ -18,16 +18,18 @@ under the License.
 
 // REBO (Brenner et al. 2002) on the reactive bond list and flat atoms (owned + ghosts). Ghost layer 3 rcmax: the
 // coordinations of every atom reached by an owned bond (k, l) are complete, no ghost communication in the force.
-// Kernels (one thread per atom):
+// Kernels (one thread per atom unless noted):
 //   ReboPrep      all atoms:   w(r), dw/dr, r per bond; nC, nH
 //   ReboConj      all atoms:   Sp(N_ji) per bond, conj_i = sum_C w Sp
-//   ReboBond      owned atoms: VR + b_ij VA once per bond; angular/dihedral forces by atomics, forces along a bond
-//                 accumulated as dE/dw in Cw[bond], derivatives through N_ki accumulated per atom in CdN[k] = dE/dN_k
+//   ReboPairList  owned atoms: list of the bonds to process, each once, C-C bonds first
+//   ReboBond      one thread per listed bond: VR + b_ij VA; forces on i and j summed in registers, on their neighbours by
+//                 atomics, forces along a bond accumulated as dE/dw in Cw[bond], derivatives through N_ki accumulated per atom in CdN[k] = dE/dN_k
 //   ReboBondForce all atoms:   f = -(Cw[ab] + Cw[ba] + CdN[a] + CdN[b]) dw/dr along each bond
 // Units: eV, angstrom (potential file), converted at the scatter.
 
 #include <exaStamp/reactive/reactive_bond_list.h>
 #include <exaStamp/reactive/reactive_atoms.h>
+#include <exaStamp/reactive/reactive_launch.h>
 #include <onika/cuda/cuda.h>
 #include <onika/memory/allocator.h>
 
@@ -55,6 +57,8 @@ namespace exaStamp
       onika::memory::CudaMMVector<int64_t> tag;
       onika::memory::CudaMMVector<char> local;
       onika::memory::CudaMMVector<double> w, dw, r, SpN, dSpN, Cw;   // per bond
+      onika::memory::CudaMMVector<int> pairs;                // [2 nbonds] (i, bond) processed by ReboBond
+      reactive::DeviceArray<unsigned long long> pair_count;  // [2] C-C bonds, other bonds
     };
 
     struct ReboView
@@ -139,11 +143,11 @@ namespace exaStamp
       }
     };
 
-    // bond order b_ij, forces through Cw, CdN and direct atomics
+    // bond order b_ij, forces through Cw, CdN, direct atomics (neighbours of i and j) and Fi, Fj (added to, forces on i and j)
     // rij = x_i - x_j. q: bond i->j in the row of i, qr: bond j->i in the row of j.
     template<class SplineFp>
     ONIKA_HOST_DEVICE_FUNC inline double rebo_bondorder( const ReboView& v, int i, int j, int64_t q, int64_t qr,
-                                                         const double rij[3], double rijmag, double VA )
+                                                         const double rij[3], double rijmag, double VA, double Fi[3], double Fj[3] )
     {
       const ReboParamsRO& p = *v.P;
       const int itype = v.type[i], jtype = v.type[j];
@@ -171,7 +175,7 @@ namespace exaStamp
         const double wik = v.w[s];
         const double cosjik = clamp1( ( rij[0]*rik[0] + rij[1]*rik[1] + rij[2]*rik[2] ) / ( rijmag * rikmag ) );
         const double g = rebo_gSpline<SplineFp>( cosjik, NijC + NijH, itype, p, dgdc, dgdN );
-        const double ex = exp( lamdajik );
+        const double ex = itype == 1 ? exp( lamdajik ) : 1.0;
         Etmp += wik * g * ex;
         tmp3 += wik * dgdN * ex;
       }
@@ -196,7 +200,7 @@ namespace exaStamp
           dcosjikdrj[d] = ( -rik[d] / ( rijmag * rikmag ) ) + ( cosjik * ( rij[d] / ( rijmag * rijmag ) ) );
         }
         const double g = rebo_gSpline<SplineFp>( cosjik, NijC + NijH, itype, p, dgdc, dgdN );
-        const double ex = exp( lamdajik );
+        const double ex = itype == 1 ? exp( lamdajik ) : 1.0;
         double tmp2 = VA * 0.5 * ( tmp * wik * dgdc * ex );
         for(int d=0;d<3;d++) { fj[d] = -tmp2 * dcosjikdrj[d]; fi[d] = -tmp2 * dcosjikdri[d]; fk[d] = -tmp2 * dcosjikdrk[d]; }
         tmp2 = VA * 0.5 * ( tmp * wik * g * ex * 4.0 * ( itype == 1 ? 1.0 : 0.0 ) );
@@ -206,7 +210,8 @@ namespace exaStamp
           fi[d] -= tmp2 * ( ( -rik[d] / rikmag ) + ( rij[d] / rijmag ) );
           fk[d] -= tmp2 * ( rik[d] / rikmag );
         }
-        v.addf( i, fi ); v.addf( j, fj ); v.addf( k, fk );
+        for(int d=0;d<3;d++) { Fi[d] += fi[d]; Fj[d] += fj[d]; }
+        v.addf( k, fk );
         // dwik, PIJ and dgdN forces: dE/dw_ik
         ONIKA_CU_ATOMIC_ADD( v.Cw[s] , VA * 0.5 * tmp * ( g * ex + dN2[ktype] + tmp3 ) );
       }
@@ -224,7 +229,7 @@ namespace exaStamp
         const double wjl = v.w[s];
         const double cosijl = clamp1( -1.0 * ( rij[0]*rjl[0] + rij[1]*rjl[1] + rij[2]*rjl[2] ) / ( rijmag * rjlmag ) );
         const double g = rebo_gSpline<SplineFp>( cosijl, NjiC + NjiH, jtype, p, dgdc, dgdN );
-        const double ex = exp( lamdaijl );
+        const double ex = jtype == 1 ? exp( lamdaijl ) : 1.0;
         Etmp += wjl * g * ex;
         tmp3 += wjl * dgdN * ex;
       }
@@ -249,7 +254,7 @@ namespace exaStamp
           dcosijldrl[d] = ( rij[d] / ( rijmag * rjlmag ) ) + ( cosijl * rjl[d] / ( rjlmag * rjlmag ) );
         }
         const double g = rebo_gSpline<SplineFp>( cosijl, NjiC + NjiH, jtype, p, dgdc, dgdN );
-        const double ex = exp( lamdaijl );
+        const double ex = jtype == 1 ? exp( lamdaijl ) : 1.0;
         double tmp2 = VA * 0.5 * ( tmp * wjl * dgdc * ex );
         for(int d=0;d<3;d++) { fi[d] = -tmp2 * dcosijldri[d]; fj[d] = -tmp2 * dcosijldrj[d]; fl[d] = -tmp2 * dcosijldrl[d]; }
         tmp2 = VA * 0.5 * ( tmp * wjl * g * ex * 4.0 * ( jtype == 1 ? 1.0 : 0.0 ) );
@@ -259,7 +264,8 @@ namespace exaStamp
           fj[d] -= tmp2 * ( ( -rjl[d] / rjlmag ) - ( rij[d] / rijmag ) );
           fl[d] -= tmp2 * ( rjl[d] / rjlmag );
         }
-        v.addf( i, fi ); v.addf( j, fj ); v.addf( l, fl );
+        for(int d=0;d<3;d++) { Fi[d] += fi[d]; Fj[d] += fj[d]; }
+        v.addf( l, fl );
         ONIKA_CU_ATOMIC_ADD( v.Cw[s] , VA * 0.5 * tmp * ( g * ex + dN2[ltype] + tmp3 ) );
       }
 
@@ -305,6 +311,7 @@ namespace exaStamp
           const double tspjik = rebo_Sp2( costmp_k, thmin, thmax, dtsjik );
           dtsjik = -dtsjik;
 
+          double Fk[3] = { 0.0, 0.0, 0.0 };
           for(int64_t t=v.first[j];t<v.first[j+1];t++)
           {
             const int l = v.nbr[t];
@@ -381,8 +388,10 @@ namespace exaStamp
             for(int d=0;d<3;d++) { f2[d] -= tmp2 * r21[d]; f1[d] += tmp2 * r21[d]; }
             tmp2 = VA * Tij * ( 1.0 - om1234 * om1234 ) * ( 1.0 - tspjik ) * ( 1.0 - tspijl ) * w21 * dw34 / r34mag;
             for(int d=0;d<3;d++) { f3[d] -= tmp2 * r34[d]; f4[d] += tmp2 * r34[d]; }
-            v.addf( k, f1 ); v.addf( i, f2 ); v.addf( j, f3 ); v.addf( l, f4 );
+            for(int d=0;d<3;d++) { Fk[d] += f1[d]; Fi[d] += f2[d]; Fj[d] += f3[d]; }
+            v.addf( l, f4 );
           }
+          v.addf( k, Fk );
         }
       }
 
@@ -430,58 +439,101 @@ namespace exaStamp
       return ( 0.5 * ( pij + pji ) ) + piRC + ( Tij * Etmp );
     }
 
-    // FREBO: one thread per owned atom, each bond once
+    // bonds of the owned atoms to process, each once: (i, bond) entries, C-C bonds from the front of list, the others from
+    // its end (cap entries, at least the number of bonds), so that a group of threads works on bonds of one kind
+    struct ReboPairListFunctor
+    {
+      ReboView v;
+      int* list = nullptr;
+      size_t cap = 0;
+      unsigned long long* count = nullptr;     // [2]
+      ONIKA_HOST_DEVICE_FUNC inline bool keep( int i, int64_t q ) const
+      {
+        return ! reactive::pair_skip( v.tag, v.x, i, v.nbr[q] ) && v.w[q] > TOL;
+      }
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
+      {
+        const int i = int(ii);
+        if( !v.local[i] || v.type[i] < 0 ) return;
+        unsigned int n[2] = { 0, 0 };
+        for(int64_t q=v.first[i];q<v.first[i+1];q++)
+          if( keep( i, q ) ) ++ n[ v.type[i] == 0 && v.type[v.nbr[q]] == 0 ? 0 : 1 ];
+        size_t at[2] = { 0, 0 };
+        for(int s=0;s<2;s++) if( n[s] > 0 ) at[s] = size_t( ONIKA_CU_ATOMIC_ADD( count[s] , (unsigned long long)( n[s] ) ) );
+        for(int64_t q=v.first[i];q<v.first[i+1];q++)
+          if( keep( i, q ) )
+          {
+            const int s = v.type[i] == 0 && v.type[v.nbr[q]] == 0 ? 0 : 1;
+            const size_t e = s == 0 ? at[s] : cap - 1 - at[s];
+            ++ at[s];
+            list[2*e] = i; list[2*e+1] = int( q );
+          }
+      }
+    };
+
+    // FREBO: one thread per bond of the list
     template<class SplineFp>
     struct ReboBondFunctor
     {
       ReboView v;
       double* energy = nullptr;     // optional total (eV)
-      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t ii ) const
+      const int* list = nullptr;
+      size_t cap = 0, n_front = 0;
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t b ) const
       {
-        const int i = int(ii);
+        const size_t en = b < n_front ? b : cap - 1 - ( b - n_front );
+        const int i = list[2*en];
+        const int64_t q = list[2*en+1];
         const int itype = v.type[i];
-        if( !v.local[i] || itype < 0 ) return;
         const ReboParamsRO& p = *v.P;
-        double ei = 0.0;
-        for(int64_t q=v.first[i];q<v.first[i+1];q++)
+        const int j = v.nbr[q];
+        const int jtype = v.type[j];
+        const double wij = v.w[q], dwij = v.dw[q], rij = v.r[q];
+        const int64_t qr = v.rev[q];
+        const double del[3] = { v.xd(i,0)-v.xd(j,0), v.xd(i,1)-v.xd(j,1), v.xd(i,2)-v.xd(j,2) };
+        const double rsq = rij * rij;
+
+        const double Qij = p.Q[itype][jtype], Aij = p.A[itype][jtype], alphaij = p.alpha[itype][jtype];
+        const double pre = wij * Aij * exp( -alphaij * rij );
+        const double VR = ( 1.0 + ( Qij / rij ) ) * pre;
+        double dVRdi = pre * ( ( -alphaij ) - ( Qij / rsq ) - ( Qij * alphaij / rij ) );
+        dVRdi += VR / wij * dwij;
+
+        double VA = 0.0, dVA = 0.0;
+        for(int m=0;m<3;m++)
         {
-          const int j = v.nbr[q];
-          if( reactive::pair_skip( v.tag, v.x, i, j ) ) continue;
-          const int jtype = v.type[j];
-          const double wij = v.w[q], dwij = v.dw[q], rij = v.r[q];
-          if( wij <= TOL ) continue;
-          const int64_t qr = v.rev[q];
-          const double del[3] = { v.xd(i,0)-v.xd(j,0), v.xd(i,1)-v.xd(j,1), v.xd(i,2)-v.xd(j,2) };
-          const double rsq = rij * rij;
-
-          const double Qij = p.Q[itype][jtype], Aij = p.A[itype][jtype], alphaij = p.alpha[itype][jtype];
-          const double VR = wij * ( 1.0 + ( Qij / rij ) ) * Aij * exp( -alphaij * rij );
-          const double pre = wij * Aij * exp( -alphaij * rij );
-          double dVRdi = pre * ( ( -alphaij ) - ( Qij / rsq ) - ( Qij * alphaij / rij ) );
-          dVRdi += VR / wij * dwij;
-
-          double VA = 0.0, dVA = 0.0;
-          for(int m=0;m<3;m++)
-          {
-            const double term = -wij * p.BIJc[itype][jtype][m] * exp( -p.Beta[itype][jtype][m] * rij );
-            VA += term;
-            dVA += -p.Beta[itype][jtype][m] * term;
-          }
-          dVA += VA / wij * dwij;
-          const double bij = rebo_bondorder<SplineFp>( v, i, j, q, qr, del, rij, VA );
-          const double dVAdi = bij * dVA;
-
-          const double fpair = -( dVRdi + dVAdi ) / rij;
-          v.addf( i, del, fpair );
-          v.addf( j, del, -fpair );
-          const double e = VR + bij * VA;
-          ei += 0.5 * e;
-          ONIKA_CU_ATOMIC_ADD( v.eatom[j] , 0.5 * e );
-          if( energy != nullptr ) ONIKA_CU_ATOMIC_ADD( *energy , e );
+          const double term = -wij * p.BIJc[itype][jtype][m] * exp( -p.Beta[itype][jtype][m] * rij );
+          VA += term;
+          dVA += -p.Beta[itype][jtype][m] * term;
         }
-        ONIKA_CU_ATOMIC_ADD( v.eatom[i] , ei );
+        dVA += VA / wij * dwij;
+        double Fi[3] = { 0.0, 0.0, 0.0 }, Fj[3] = { 0.0, 0.0, 0.0 };
+        const double bij = rebo_bondorder<SplineFp>( v, i, j, q, qr, del, rij, VA, Fi, Fj );
+        const double dVAdi = bij * dVA;
+
+        const double fpair = -( dVRdi + dVAdi ) / rij;
+        for(int d=0;d<3;d++) { Fi[d] += fpair * del[d]; Fj[d] -= fpair * del[d]; }
+        v.addf( i, Fi );
+        v.addf( j, Fj );
+        const double e = VR + bij * VA;
+        ONIKA_CU_ATOMIC_ADD( v.eatom[i] , 0.5 * e );
+        ONIKA_CU_ATOMIC_ADD( v.eatom[j] , 0.5 * e );
+        if( energy != nullptr ) ONIKA_CU_ATOMIC_ADD( *energy , e );
       }
     };
+
+    // lists the bonds, then processes them
+    template<class SplineFp, class LaunchT>
+    static inline void rebo_bonds( const ReboView& v, ReboWork& wk, double* energy, const LaunchT& pec )
+    {
+      const size_t cap = wk.pairs.size() / 2;
+      wk.pair_count.resize( 2, pec.gpu() );
+      wk.pair_count.host()[0] = wk.pair_count.host()[1] = 0; wk.pair_count.to_device( 2 );
+      pec.flat( v.n , ReboPairListFunctor{ v, wk.pairs.data(), cap, wk.pair_count.data() } , "rebo_pair_list" );
+      wk.pair_count.to_host( 2 );
+      const size_t ncc = size_t( wk.pair_count.host()[0] ), nother = size_t( wk.pair_count.host()[1] );
+      pec.flat( ncc + nother , ReboBondFunctor<SplineFp>{ v, energy, wk.pairs.data(), cap, ncc } , "rebo_bond" );
+    }
 
     // dE/dw of every bond (both directions) and dE/dN of both ends -> forces, each bond once.
     // A bond whose reverse is missing (ghost at the edge of the layer) is handled from the row that has it.

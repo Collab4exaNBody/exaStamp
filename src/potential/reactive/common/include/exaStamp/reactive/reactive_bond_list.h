@@ -126,6 +126,8 @@ namespace exaStamp
       bool ell_streams_on_gpu = false;
       EllSubList* sub = nullptr;          // build_bond_lists2: candidates from this sub-list (needs ell_build_id)
       double sub_radius = 0.0;            // its radius, skin included; the filters must reject every pair beyond
+      onika::memory::CudaMMVector<uint64_t>* mask = nullptr;   // build_bond_lists2 with sub: the count pass keeps one bit per
+                                          // candidate and list here, the fill pass only reads the kept candidates
     };
 
     template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
@@ -395,6 +397,81 @@ namespace exaStamp
           }
         }
         if( !fill ) { a.offset[i+1] = qa; offset_b[i+1] = qb; }
+      }
+    };
+
+    // BondGatherEll2Functor with one bit per candidate and list: mask[(2*(n/64)+L)*stride+i], bit n%64, for candidate n of
+    // atom i and list L. Count pass: filters, counts and masks. Fill pass: the kept candidates only (same lists)
+    template<class KeepA, class KeepB>
+    struct BondGatherMaskFunctor
+    {
+      BondGatherEll2Functor<KeepA,KeepB> g;
+      uint64_t* mask = nullptr;
+
+      ONIKA_HOST_DEVICE_FUNC inline exanb::Vec3d rij( size_t i, uint32_t jf ) const
+      {
+        const double* pa = g.a.pos4 + 4*i;
+        const double* pb = g.a.pos4 + 4*size_t(jf);
+        const exanb::Vec3d d = { pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2] };
+        if( g.a.identity ) return d;
+        return g.a.xform * d;
+      }
+      ONIKA_HOST_DEVICE_FUNC static inline unsigned int lowest_bit( uint64_t m )
+      {
+        // position of the lowest bit of m != 0
+        unsigned int b = 0;
+        if( ( m & 0xFFFFFFFFull ) == 0 ) { b += 32; m >>= 32; }
+        if( ( m & 0xFFFFull ) == 0 ) { b += 16; m >>= 16; }
+        if( ( m & 0xFFull ) == 0 ) { b += 8; m >>= 8; }
+        if( ( m & 0xFull ) == 0 ) { b += 4; m >>= 4; }
+        if( ( m & 0x3ull ) == 0 ) { b += 2; m >>= 2; }
+        if( ( m & 0x1ull ) == 0 ) { b += 1; }
+        return b;
+      }
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+      {
+        const size_t stride = g.a.stride;
+        const unsigned int nn = g.a.ecount[i], nw = ( nn + 63 ) / 64;
+        if( ! g.a.emit.active() )
+        {
+          const int ta = int( g.a.pos4[4*i+3] );
+          int64_t na = 0, nb = 0;
+          for(unsigned int wd=0;wd<nw;wd++)
+          {
+            uint64_t ma = 0, mb = 0;
+            const unsigned int n1 = 64*(wd+1) < nn ? 64*(wd+1) : nn;
+            if( ta >= 0 ) for(unsigned int n=64*wd;n<n1;n++)
+            {
+              const uint32_t jf = g.a.enbh[ size_t(n) * stride + i ];
+              const int tb = int( g.a.pos4[4*size_t(jf)+3] );
+              if( jf == uint32_t(i) || tb < 0 ) continue;
+              const double d2 = norm2( rij( i, jf ) );
+              if( g.a.keep( ta, tb, d2 ) ) { ma |= 1ull << ( n & 63u ); ++ na; }
+              if( g.keep_b( ta, tb, d2 ) ) { mb |= 1ull << ( n & 63u ); ++ nb; }
+            }
+            mask[ size_t(2*wd) * stride + i ] = ma;
+            mask[ size_t(2*wd+1) * stride + i ] = mb;
+          }
+          g.a.offset[i+1] = na; g.offset_b[i+1] = nb;
+          return;
+        }
+        for(int L=0;L<2;L++)
+        {
+          int64_t q = L == 0 ? g.a.offset[i] : g.offset_b[i];
+          const int64_t q1 = L == 0 ? g.a.offset[i+1] : g.offset_b[i+1];
+          for(unsigned int wd=0; wd<nw && q<q1; wd++)
+          {
+            for( uint64_t m = mask[ size_t(2*wd+L) * stride + i ] ; m != 0 ; m &= m - 1 )
+            {
+              const uint32_t jf = g.a.enbh[ size_t( 64*wd + lowest_bit( m ) ) * stride + i ];
+              const exanb::Vec3d d = rij( i, jf );
+              if( L == 0 ) g.a.emit( q, jf, 0, 0, d, 0.0 );       // EmitJRij: j and rij only
+              else { g.j_b[q] = int( jf ); g.rij_b[3*q] = d.x; g.rij_b[3*q+1] = d.y; g.rij_b[3*q+2] = d.z; }
+              ++ q;
+            }
+          }
+        }
       }
     };
 
@@ -708,11 +785,22 @@ namespace exaStamp
       f.a.owned_gl = opt.owned_rows_only ? ssize_t( grid.ghost_layers() ) : ssize_t(-1);
       f.a.offset = bla.offset.data();
       f.keep_b = keep_b; f.offset_b = blb.offset.data();
-      pec.flat( n_nodes , f , "reactive_bonds_count" );
+      uint64_t* mask = nullptr;
+      if( opt.mask != nullptr && ! opt.owned_rows_only && opt.sub != nullptr && f.a.enbh == opt.sub->nbh.data() )
+      {
+        grow( *opt.mask, std::max( 2 * ( ( opt.sub->cap + 63 ) / 64 ) * n_nodes , size_t(1) ) );
+        mask = opt.mask->data();
+      }
+      auto pass = [&]( const char* tag )
+      {
+        if( mask != nullptr ) pec.flat( n_nodes , BondGatherMaskFunctor<KeepA,KeepB>{ f, mask } , tag );
+        else                  pec.flat( n_nodes , f , tag );
+      };
+      pass( "reactive_bonds_count" );
       bond_list_scan_and_grow( bla, n_nodes, opt.reverse, pec );
       bond_list_scan_and_grow( blb, n_nodes, opt.reverse, pec );
       f.a.emit = EmitJRij{ bla.j.data(), bla.rij.data() }; f.j_b = blb.j.data(); f.rij_b = blb.rij.data();
-      pec.flat( n_nodes , f , "reactive_bonds_fill" );
+      pass( "reactive_bonds_fill" );
       if( opt.reverse )
       {
         pec.flat( n_nodes , BondReverseFunctor{ bla.offset.data(), bla.j.data(), bla.rev.data() } , "reactive_bonds_rev" );

@@ -108,34 +108,19 @@ namespace exaStamp
   template <class fp_t = double>
   ONIKA_HOST_DEVICE_FUNC ONIKA_ALWAYS_INLINE static fp_t rebo_Spbicubic(fp_t x, fp_t y, const double *coeffs, fp_t df[2])
   {
-    fp_t f, xn, yn, xn1, yn1, c;
-    int i, j;
-
-    f = 0.0;
-    df[0] = 0.0;
-    df[1] = 0.0;
-
-    xn = 1.0;
-    for (i = 0; i < 4; i++)
+    // Horner in y (value and d/dy of each row), then in x
+    fp_t f = 0.0, fx = 0.0, fy = 0.0;
+    for (int i = 3; i >= 0; i--)
     {
-      yn = 1.0;
-      for (j = 0; j < 4; j++)
-      {
-        c = fp_t(coeffs[i * 4 + j]);
-
-        f += c * xn * yn;
-        if (i > 0)
-          df[0] += c * fp_t(i) * xn1 * yn;
-        if (j > 0)
-          df[1] += c * fp_t(j) * xn * yn1;
-
-        yn1 = yn;
-        yn *= y;
-      }
-      xn1 = xn;
-      xn *= x;
+      const double *c = coeffs + i * 4;
+      const fp_t g = ((fp_t(c[3]) * y + fp_t(c[2])) * y + fp_t(c[1])) * y + fp_t(c[0]);
+      const fp_t gy = (fp_t(3.0) * fp_t(c[3]) * y + fp_t(2.0) * fp_t(c[2])) * y + fp_t(c[1]);
+      fx = fx * x + f;
+      f = f * x + g;
+      fy = fy * x + gy;
     }
-
+    df[0] = fx;
+    df[1] = fy;
     return f;
   }
 
@@ -143,44 +128,28 @@ namespace exaStamp
   template <class fp_t = double>
   ONIKA_HOST_DEVICE_FUNC ONIKA_ALWAYS_INLINE static fp_t rebo_Sptricubic(fp_t x, fp_t y, fp_t z, const double *coeffs, fp_t df[3])
   {
-    fp_t f, ir, jr, kr, xn, yn, zn, xn1, yn1, zn1, c;
-    int i, j, k;
-
-    f = 0.0;
-    df[0] = 0.0;
-    df[1] = 0.0;
-    df[2] = 0.0;
-
-    xn = 1.0;
-    for (i = 0; i < 4; i++)
+    // Horner in z, then y, then x
+    fp_t f = 0.0, fx = 0.0, fy = 0.0, fz = 0.0;
+    for (int i = 3; i >= 0; i--)
     {
-      ir = fp_t(i);
-      yn = 1.0;
-      for (j = 0; j < 4; j++)
+      fp_t g = 0.0, gy = 0.0, gz = 0.0;
+      for (int j = 3; j >= 0; j--)
       {
-        jr = fp_t(j);
-        zn = 1.0;
-        for (k = 0; k < 4; k++)
-        {
-          kr = fp_t(k);
-          c = fp_t(coeffs[16 * i + 4 * j + k]);
-          f += c * xn * yn * zn;
-          if (i > 0)
-            df[0] += c * ir * xn1 * yn * zn;
-          if (j > 0)
-            df[1] += c * jr * xn * yn1 * zn;
-          if (k > 0)
-            df[2] += c * kr * xn * yn * zn1;
-          zn1 = zn;
-          zn *= z;
-        }
-        yn1 = yn;
-        yn *= y;
+        const double *c = coeffs + 16 * i + 4 * j;
+        const fp_t h = ((fp_t(c[3]) * z + fp_t(c[2])) * z + fp_t(c[1])) * z + fp_t(c[0]);
+        const fp_t hz = (fp_t(3.0) * fp_t(c[3]) * z + fp_t(2.0) * fp_t(c[2])) * z + fp_t(c[1]);
+        gy = gy * y + g;
+        g = g * y + h;
+        gz = gz * y + hz;
       }
-      xn1 = xn;
-      xn *= x;
+      fx = fx * x + f;
+      f = f * x + g;
+      fy = fy * x + gy;
+      fz = fz * x + gz;
     }
-
+    df[0] = fx;
+    df[1] = fy;
+    df[2] = fz;
     return f;
   }
 

@@ -47,6 +47,7 @@ under the License.
 
 #include <mpi.h>
 #include <iomanip>
+#include <type_traits>
 
 namespace exaStamp
 {
@@ -64,7 +65,8 @@ namespace exaStamp
     ADD_SLOT( double                    , ghost_dist_max  , INPUT , 0.0 );
     ADD_SLOT( bool                      , mixed_precision , INPUT , false , DocString{"evaluate the g(cos) splines in float"} );
     ADD_SLOT( bool                      , print_energy    , INPUT , false , DocString{"print the total REBO energy (eV)"} );
-    ADD_SLOT( rebo::ReboWork            , rebo_work       , PRIVATE );
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"the per-atom virial is computed only when true (thermo, dump, restart, ... due at this step); always computed if absent"} );
+    ADD_SLOT( rebo::ReboWork            , rebo_work       , INPUT_OUTPUT , rebo::ReboWork{} , DocString{"work arrays (one set for all the instances of the operator)"} );
     ADD_SLOT( bool                      , use_ell         , INPUT , true , DocString{"bond candidates from the shared ELL list (decoded once per neighbor list build) instead of the chunk streams at every call; same bonds. Needs chunk size 1, else the streams are used"} );
     ADD_SLOT( bool                      , bond_sublist    , INPUT , true , DocString{"with the ELL list: candidates within max(rcmax) + rcut_inc, kept from one neighbor list build to the next (same bonds, fewer candidates). Needs rcut_inc and chunk_neighbors_build_id"} );
     ADD_SLOT( double                    , rcut_inc        , INPUT , OPTIONAL , DocString{"neighbor list skin (the bond sub-list radius adds it)"} );
@@ -117,6 +119,7 @@ namespace exaStamp
       grow( wk.x, 3*na ); grow( wk.f, 3*na ); grow( wk.tag, na ); grow( wk.local, na ); grow( wk.eatom, na );
       for( auto* a : { &wk.nC, &wk.nH, &wk.conj, &wk.CdN } ) grow( *a, na );
       for( auto* a : { &wk.w, &wk.dw, &wk.r, &wk.SpN, &wk.dSpN, &wk.Cw } ) grow( *a, nb );
+      grow( wk.pairs, 2*nb );
 
       rebo::ReboView v;
       v.n = int( n ); v.P = P;
@@ -129,22 +132,27 @@ namespace exaStamp
       ga.cells = grid->cells(); ga.poff = grid->cell_particle_offset_data(); ga.dims = grid->dimension(); ga.gl = grid->ghost_layers();
       ga.xform = domain->xform(); ga.identity = domain->xform_is_identity();
       ga.x = wk.x.data(); ga.tag = wk.tag.data(); ga.local = wk.local.data(); ga.f = wk.f.data(); ga.eatom = wk.eatom.data();
-      pec.flat( grid->number_of_cells() , ga , "rebo_gather" );
+      pec.flat( n , reactive::GatherAtomFunctor<typename GridT::CellParticles>{ ga, wk.bonds.cell_of.data() } , "rebo_gather" );
 
       pec.flat( n , rebo::ReboPrepFunctor{ v } , "rebo_prep" );
       pec.flat( n , rebo::ReboConjFunctor{ v } , "rebo_conj" );
       onika::memory::CudaMMVector<double> etot;
       double* eptr = nullptr;
       if( *print_energy ) { etot.assign( 1, 0.0 ); eptr = etot.data(); }
-      if( *mixed_precision ) pec.flat( n , rebo::ReboBondFunctor<float>{ v, eptr } , "rebo_bond" );
-      else                   pec.flat( n , rebo::ReboBondFunctor<double>{ v, eptr } , "rebo_bond" );
+      if( *mixed_precision ) rebo::rebo_bonds<float>( v, wk, eptr, pec );
+      else                   rebo::rebo_bonds<double>( v, wk, eptr, pec );
       pec.flat( n , rebo::ReboBondForceFunctor{ v } , "rebo_bond_force" );
 
       static constexpr bool has_virial = GridHasField<GridT, field::_virial>::value;
-      reactive::ScatterAtomsFunctor<typename GridT::CellParticles, has_virial> sc;
-      sc.cells = grid->cells(); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.eatom.data(); sc.x = wk.x.data();
-      sc.conv = EXASTAMP_CONST_QUANTITY( 1.0 * eV );
-      pec.flat( grid->number_of_cells() , sc , "rebo_scatter" );
+      auto scatter = [&]( auto with_virial )
+      {
+        reactive::ScatterAtomsFunctor<typename GridT::CellParticles, decltype(with_virial)::value> sc;
+        sc.cells = grid->cells(); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.eatom.data(); sc.x = wk.x.data();
+        sc.conv = EXASTAMP_CONST_QUANTITY( 1.0 * eV );
+        pec.flat( n , reactive::ScatterAtomFunctor<typename GridT::CellParticles, decltype(with_virial)::value>{ sc, wk.bonds.cell_of.data() } , "rebo_scatter" );
+      };
+      if( trigger_thermo_state.has_value() ? *trigger_thermo_state : true ) scatter( std::bool_constant<has_virial>{} );
+      else scatter( std::false_type{} );
 
       if( *print_energy )
       {

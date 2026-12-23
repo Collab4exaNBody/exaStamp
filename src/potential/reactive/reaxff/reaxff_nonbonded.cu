@@ -37,12 +37,14 @@ under the License.
 
 #include <exaStamp/reactive/reaxff_params.h>
 #include <exaStamp/reactive/reactive_launch.h>
+#include <exaStamp/reactive/reactive_math.h>
 #include <exaStamp/reactive/reactive_bond_list.h>
 
 #include <mpi.h>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <type_traits>
 #include <vector>
 
 namespace exaStamp
@@ -121,10 +123,10 @@ namespace exaStamp
 
         if( vdwflag == 1 || vdwflag == 3 )
         {
-          const double tmp_var = pow( rij, general_prm[28] - 2.0 );
+          const double tmp_var = reactive::pow_pos( rij, general_prm[28] - 2.0 );
           const double powr_vdw = tmp_var * rij * rij;
           const double powgi_vdw = ( powgi != nullptr ) ? powgi[ itype * p.nt + jtype ] : pow( 1.0 / gamma_w, general_prm[28] );
-          double dfn13 = pow( powr_vdw + powgi_vdw, 1.0 / general_prm[28] - 1.0 );
+          double dfn13 = reactive::pow_pos( powr_vdw + powgi_vdw, 1.0 / general_prm[28] - 1.0 );
           const double fn13 = dfn13 * ( powr_vdw + powgi_vdw );
           dfn13 = dfn13 * tmp_var;
           const double exp2 = exp( 0.5 * alpha * ( 1.0 - fn13 / r_vdw ) );
@@ -151,9 +153,10 @@ namespace exaStamp
 
         const double shld = tb.gamma;
         const double denom1 = rij * rij * rij + shld;
-        const double denom3 = cbrt( denom1 );
-        const double ecoul = COULOMB_KCAL_ANG * qi * qj * Tap / denom3;
-        const double fcoul = COULOMB_KCAL_ANG * qi * qj * ( dTap - Tap * rij / denom1 ) / denom3;
+        const double rdenom3 = reactive::inv_cbrt( denom1 );
+        const double cqq = COULOMB_KCAL_ANG * qi * qj * rdenom3;
+        const double ecoul = cqq * Tap;
+        const double fcoul = cqq * ( dTap - Tap * rij * ( rdenom3 * rdenom3 * rdenom3 ) );
 
         const double ftotal = fvdwl + fcoul;
         const Vec3d fe = d * ftotal;
@@ -313,12 +316,21 @@ namespace exaStamp
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( EllNeighborsCache         , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"the per-atom virial is computed only when true (thermo, dump, restart, ... due at this step); always computed if absent"} );
+
     static constexpr bool has_virial = GridHasField<GridT, field::_virial>::value;
 
   public:
     inline void execute() override final
     {
       if( grid->number_of_cells() == 0 ) return;
+      if( trigger_thermo_state.has_value() ? *trigger_thermo_state : true ) compute( std::bool_constant<has_virial>{} );
+      else compute( std::false_type{} );
+    }
+
+    template<class WithVirialT>
+    inline void compute( WithVirialT )
+    {
       reaxff::ReaxFFContext& ctx = *reaxff;
       if( ! ctx.initialized ) fatal_error() << "reaxff_nonbonded: reaxff_init has not been run" << std::endl;
       const reactive::OnikaLauncher<ReaxFFNonbonded> pec{ this };
@@ -330,7 +342,7 @@ namespace exaStamp
       et.assign( reaxff::N_NONBONDED_TERMS, 0.0 );
 
       reactive::build_atom_cell_map( *grid, *reaxff_nb_cell_of, pec );
-      reaxff::NonbondedAtomFunctor<typename GridT::CellParticles, has_virial> f;
+      reaxff::NonbondedAtomFunctor<typename GridT::CellParticles, WithVirialT::value> f;
       f.cells = grid->cells();
       f.poff = grid->cell_particle_offset_data();
       f.cell_of = reaxff_nb_cell_of->data();
