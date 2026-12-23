@@ -85,7 +85,13 @@ namespace exaStamp
     if( buf.m_nb_alloc == nb_alloc ) return;
     const size_t bytes = buf.capacity() * sizeof(T);
 #   ifdef ONIKA_HIP_VERSION
-    if( buf.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemset( buf.data() , 0 , bytes ) ); return; }
+    if( buf.m_device )
+    {
+      // the kernels run on another stream: wait for the end of the memset before any of them writes the buffer
+      ONIKA_CU_CHECK_ERRORS( hipMemset( buf.data() , 0 , bytes ) );
+      ONIKA_CU_CHECK_ERRORS( hipStreamSynchronize( 0 ) );
+      return;
+    }
 #   endif
     std::memset( static_cast<void*>( buf.data() ) , 0 , bytes );
   }
