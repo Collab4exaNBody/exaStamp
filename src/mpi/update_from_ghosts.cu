@@ -31,6 +31,9 @@ namespace exaStamp
   template<typename GridT> using UpdateVirialForceEnergyFromGhosts = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep, field::_virial>, UpdateValueAdd , true >;
   template<typename GridT> using UpdateFromGhostsTestId = UpdateFromGhosts< GridT , FieldSet<field::_id>, UpdateValueAssertEqual , true >;
 
+  // forces only, for force operators that leave ghost energies untouched (25% fewer bytes per ghost particle)
+  template<typename GridT> using UpdateForceFromGhosts = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz>, UpdateValueAdd , true >;
+
   template<typename GridT> using UpdateForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep>, UpdateValueAdd , false >;  
   template<typename GridT> using UpdateFlatForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_flat_fx,field::_flat_fy,field::_flat_fz, field::_flat_ep>, UpdateValueAdd , false >;
   template<typename GridT> using UpdateVirialForceEnergyFromGhostsNoGCV = UpdateFromGhosts< GridT , FieldSet<field::_fx,field::_fy,field::_fz, field::_ep, field::_virial>, UpdateValueAdd , false >;
@@ -41,6 +44,7 @@ namespace exaStamp
     OperatorNodeFactory::instance()->register_factory( "update_force_energy_from_ghost", make_grid_variant_operator<UpdateForceEnergyFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "flat_force_energy_from_ghost", make_grid_variant_operator<UpdateFlatForceEnergyFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "update_virial_force_energy_from_ghost", make_grid_variant_operator<UpdateVirialForceEnergyFromGhosts> );
+    OperatorNodeFactory::instance()->register_factory( "update_force_from_ghost", make_grid_variant_operator<UpdateForceFromGhosts> );
     OperatorNodeFactory::instance()->register_factory( "update_from_ghost_check_id", make_grid_variant_operator<UpdateFromGhostsTestId> );
     OperatorNodeFactory::instance()->register_factory( "update_force_energy_from_ghost_no_gcv", make_grid_variant_operator<UpdateForceEnergyFromGhostsNoGCV> );    
     OperatorNodeFactory::instance()->register_factory( "flat_force_energy_from_ghost_no_gcv", make_grid_variant_operator<UpdateFlatForceEnergyFromGhostsNoGCV> );
