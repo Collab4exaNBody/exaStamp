@@ -30,7 +30,8 @@ under the License.
 //      index list (the neighbor list construction itself is untouched);
 //   3. per owned atom: Utot, then Y (bilinear form of Utot with folded coefficients), then the energy if needed;
 //   4. per owned atom: forces of all its pairs (u and du recomputed level by level), atomic scatter;
-//   5. add the accumulated forces / energies / virials into the grid fields.
+//   5. optional ZBL repulsion (slot zbl), on the same positions, neighbor index list and accumulators;
+//   6. add the accumulated forces / energies / virials into the grid fields.
 
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_factory.h>
@@ -54,9 +55,11 @@ under the License.
 #include <md/snap/sna.h>
 
 #include <exaStamp/ell_neighbors.h>
+#include <exaStamp/particle_species/particle_specie.h>
 
 #include "snap_optim_tables.h"
 #include "snap_optim_kernels.h"
+#include "snap_optim_zbl.h"
 
 #include <memory>
 #include <limits>
@@ -95,6 +98,9 @@ namespace exaStamp
     EllBuffer<double> ut_i;
     EllBuffer<uint32_t> pair_j;
     EllBuffer<uint32_t> npair;
+    EllBuffer<SnapOptimZblPair> zbl_pairs;       // [ti*zbl_nspecies+tj], for the parameters below
+    SnapOptimZblParams zbl;
+    size_t zbl_nspecies = 0;
     std::vector<uint32_t> owned_host;
     bool on_gpu = false;       // where the buffers are used
 
@@ -103,7 +109,8 @@ namespace exaStamp
     {
       if( yn == on_gpu ) return;
       pos.release(); force.release(); energy.release(); virial.release(); nbh.release(); count.release(); overflow.release(); owned.release();
-      y_r.release(); y_i.release(); ut_r.release(); ut_i.release(); pair_j.release(); npair.release();
+      y_r.release(); y_i.release(); ut_r.release(); ut_i.release(); pair_j.release(); npair.release(); zbl_pairs.release();
+      zbl_nspecies = 0;
       build_id = std::numeric_limits<uint64_t>::max();
       ncells = 0;   // forces a rebuild of the index list
       on_gpu = yn;
@@ -140,6 +147,8 @@ namespace exaStamp
     ADD_SLOT( GridT                 , grid              , INPUT_OUTPUT );
     ADD_SLOT( Domain                , domain            , INPUT , REQUIRED );
     ADD_SLOT( SnapOptimCache        , snap_optim_cache  , INPUT_OUTPUT , SnapOptimCache{} , DocString{"tables and buffers shared by all snap_force_optim of the graph"} );
+    ADD_SLOT( SnapOptimZblParams    , zbl               , INPUT , OPTIONAL , DocString{"adds the ZBL repulsion between all species, switched off between r1 and rc: { r1: 4.0 ang, rc: 4.8 ang }. Replaces zbl_multi_force (do not use both). Default: no ZBL"} );
+    ADD_SLOT( ParticleSpecies       , species           , INPUT , OPTIONAL , DocString{"atomic numbers, needed with zbl only"} );
     ADD_SLOT( bool                  , y_atom_parallel   , INPUT , OPTIONAL , DocString{"Y with one atom per thread, Utot stored atom-fastest (coalesced, no shared memory). Only with y_atoms_per_block: 0. Default then: true on GPU, false on CPU"} );
     ADD_SLOT( long                  , pairs_per_block   , INPUT , OPTIONAL , DocString{"neighbors processed together by one block in the U and force kernels: 2, 4 or 8 (2J = 8 only; default 2 in fp64, 8 in fp32)"} );
     ADD_SLOT( long                  , y_atoms_per_block , INPUT , OPTIONAL , DocString{"U per (atom, group of neighbors) accumulated atomically, then Y for 2, 4 or 8 (fp32 only) atoms per block with their Utot in shared memory, term program read once per block (0: off, then y_atom_parallel applies). Default on GPU: 2 in fp64, 4 in fp32; 0 on CPU"} );
@@ -164,9 +173,14 @@ with config_update_symmetric_forces.msp, like snap_force_fp64.
 Usage example:
 
 compute_force:
-  - zbl_multi_force
   - snap_force_optim:
       parameters: { param: "W.snapparam", coef: "W.snapcoeff" }
+      zbl: { r1: 4.0 ang, rc: 4.8 ang }
+
+zbl (optional) adds the ZBL repulsion of zbl_multi_force, with the same r1 and rc for all species pairs, in double
+precision. It uses the positions and neighbor list already prepared for SNAP, so it is cheaper than a separate
+zbl_multi_force operator, which must then be removed from compute_force (otherwise ZBL is counted twice). Keep
+zbl_multi_force if the species pairs need different r1 or rc.
 )EOF";
     }
 
@@ -179,6 +193,12 @@ compute_force:
       if( ! st.initialized ) initialize( st );
 
       *rcut_max = std::max( *rcut_max , st.rcut );
+      const bool with_zbl = zbl.has_value();
+      if( with_zbl )
+      {
+        if( ! species.has_value() ) fatal_error() << "snap_force_optim: zbl needs the species" << std::endl;
+        *rcut_max = std::max( *rcut_max , zbl->rc );   // one neighbor list for both, each kernel keeps the pairs inside its cutoff
+      }
       const size_t ncells = grid->number_of_cells();
       if( ncells == 0 ) return;
       assert( chunk_neighbors->number_of_cells() == ncells );
@@ -274,7 +294,7 @@ compute_force:
       {
         lout << "snap_force_optim: Y " << ( ymulti ? "several atoms per block (y_atoms_per_block: "+std::to_string(ymulti)+")" : yatom ? std::string("one atom per thread (y_atom_parallel: true)") : std::string("one atom per block (y_atom_parallel: false)") )
              << ", " << gpairs << " neighbors per block, force kernel " << ( rows ? "row by row (force_rows: true), "+std::to_string( ( force_block_size.has_value() ? *force_block_size : 64 ) / snap_optim::RowWarpSize * ( snap_optim::RowWarpSize / ( st.tables.twoj + 1 ) ) )+" neighbors per block" : split ? std::string("one direction per block (split_directions: true)") : std::string("3 directions per block (split_directions: false)") )
-             << ", " << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
+             << ", " << ( with_zbl ? "with ZBL, " : "" ) << ( on_gpu ? "GPU" : "CPU" ) << std::endl;
         lout << "snap_force_optim: Y program "<<st.tables.view.n_yterms<<" terms, "<<st.tables.view.n_yrows<<" rows, "<<st.tables.view.n_ygroups<<" groups" << std::endl;
         st.variant_logged = true;
       }
@@ -401,7 +421,32 @@ compute_force:
         default: fatal_error() << "snap_force_optim: twojmax="<<st.tables.twoj<<" not supported (2, 4, 6, 8), use snap_force_fp64" << std::endl;
       }
 
-      // 5. accumulated forces, energies, virials into the grid
+      // 5. ZBL, after the Y kernels (they assign the energies)
+      if( with_zbl )
+      {
+        const size_t nspecies = species->size();
+        if( st.zbl_nspecies != nspecies || st.zbl.r1 != zbl->r1 || st.zbl.rc != zbl->rc )
+        {
+          const auto zp = make_zbl_pairs( *species , *zbl );
+          grow( st.zbl_pairs , zp.size() );
+          copy_to_buffer( st.zbl_pairs , zp.data() , zp.size() );
+          st.zbl = *zbl;
+          st.zbl_nspecies = nspecies;
+        }
+        auto run_zbl = [&]( auto xform_c )
+        {
+          using ZblFunctor = SnapOptimZblFunctor< decltype(xform_c)::value , has_virial_field >;
+          ParallelExecutionSpace<1> blocks = { {0} , {ssize_t( ( nowned + ZblFunctor::AtomsPerBlock - 1 ) / ZblFunctor::AtomsPerBlock )} };
+          block_parallel_for( blocks, ZblFunctor{ st.zbl_pairs.data(), int(nspecies), zbl->r1, zbl->rc, st.owned.data(), nowned, st.pos.data()
+                                                , st.nbh.data(), st.count.data(), st.stride, lx, st.force.data()
+                                                , eflag ? st.energy.data() : nullptr , has_virial_field ? st.virial.data() : nullptr }
+                            , parallel_execution_context("zbl"), opts );
+        };
+        if( xform ) run_zbl( std::true_type{} );
+        else        run_zbl( std::false_type{} );
+      }
+
+      // 6. accumulated forces, energies, virials into the grid
       block_parallel_for( all_cells, SnapOptimUnpackFunctor<CellsT,EpFieldT,VirialFieldT,has_energy_field,has_virial_field>{ cells, offset, dims, st.force.data()
                                                                       , eflag ? st.energy.data() : nullptr , has_virial_field ? st.virial.data() : nullptr }
                         , parallel_execution_context("unpack") );

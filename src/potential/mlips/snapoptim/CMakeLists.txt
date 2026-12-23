@@ -32,5 +32,5 @@ else()
   set(ONIKA_BUILD_exaStampMlipSnapOptim_DEFAULT OFF)
 endif()
 
-set(exaStampMlipSnapOptim_LINK_LIBRARIES mdSnap)
+set(exaStampMlipSnapOptim_LINK_LIBRARIES mdSnap exaStampParticleSpecies)
 onika_add_plugin(exaStampMlipSnapOptim ${CMAKE_CURRENT_SOURCE_DIR})

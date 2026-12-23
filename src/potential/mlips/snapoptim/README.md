@@ -7,10 +7,15 @@ precision (geometry and force accumulation stay in double), like `snap_force_fp3
 
 ```yaml
 compute_force:
-  - zbl_multi_force
   - snap_force_optim:
       parameters: { param: "W.snapparam", coef: "W.snapcoeff" }
+      zbl: { r1: 4.0 ang, rc: 4.8 ang }     # optional
 ```
+
+`zbl` adds the ZBL repulsion of `zbl_multi_force` (same function, double precision, same `r1` and `rc` for all species
+pairs) from the positions and neighbor list already prepared for SNAP: no second pack, list and unpack. Remove
+`zbl_multi_force` from `compute_force` then, or ZBL is counted twice; keep it (without `zbl`) if the species pairs need
+different `r1` or `rc`. The neighbor list covers the larger of the two cutoffs, each kernel keeps the pairs inside its own.
 
 Supported: linear SNAP (`quadraticflag 0`), 2J = 2, 4, 6, 8, one or several species without `chemflag`, no inner
 switching function, at most 256 neighbors per atom. Anything else stops with a message pointing to
