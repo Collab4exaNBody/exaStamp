@@ -27,7 +27,16 @@ under the License.
 #undef ONIKA_CU_MAX_THREADS_PER_BLOCK
 #define ONIKA_CU_MAX_THREADS_PER_BLOCK 448
 #endif
+// NVIDIA: the registers of a block are limited to 64K, 146 per thread with 448 threads. Without launch bounds (default of
+// onika) nvcc uses 252 and the driver refuses the launch.
+#if defined(ONIKA_CUDA_VERSION) && ! defined(ONIKA_HIP_VERSION)
+#undef ONIKA_CU_ENABLE_KERNEL_BOUNDS
+#define ONIKA_CU_ENABLE_KERNEL_BOUNDS 1
+#undef ONIKA_CU_MIN_BLOCKS_PER_SM
+#define ONIKA_CU_MIN_BLOCKS_PER_SM 1
+#endif
 
+#include <onika/log.h>
 #include <onika/cuda/cuda.h>
 #include <onika/math/basic_types.h>
 #include <onika/memory/allocator.h>
@@ -62,6 +71,9 @@ namespace exaStamp
       // onika limits the block to min( max_block_size , the bound of this file , the run time setting gpu_block_size ).
       // The run time setting (128 by default) is global and is left alone: the block size of this launch is set in
       // its own execution context, between the creation of the launch and its execution (end of the scope below).
+#     if defined(ONIKA_CUDA_VERSION) && ! defined(ONIKA_HIP_VERSION)
+      (void) cudaGetLastError();
+#     endif
       {
         auto launch = block_parallel_for( blocks, Func{ f }, pec, opts );
         if( pec->m_execution_target == ParallelExecutionContext::EXECUTION_TARGET_CUDA )
@@ -70,6 +82,11 @@ namespace exaStamp
           pec->m_block_size = onikaDim3_t{ Func::BlockThreads , 1 , 1 };
         }
       }
+#     if defined(ONIKA_CUDA_VERSION) && ! defined(ONIKA_HIP_VERSION)
+      // a refused launch is not reported by onika: the forces would be missing, without any message
+      const auto err = cudaGetLastError();
+      if( err != cudaSuccess ) onika::fatal_error() << "snap_force_optim: force_lane_block: kernel not launched: " << cudaGetErrorString( err ) << std::endl;
+#     endif
     }
 
     template void snap_optim_force_lane_block_launch<double,8,false,false>( onika::parallel::ParallelExecutionContext * , size_t , const SnapOptimForceLaneFunctor<double,8,false,false> & );

@@ -38,6 +38,7 @@ lmp -k on g 1 -sf kk -pk kokkos neigh half newton on neigh/transpose on comm dev
 |---|---|
 | `rebuild_every20.msp` | rebuild every 20 steps instead of when an atom has moved by half the skin (used for the timings below) |
 | `steps_20.msp` | short run, to remove the start-up from the timings |
+| `snap_lanes.msp` | SNAP lane kernels, ZBL in the force kernel (GPU, 2J = 8, fp64): same results |
 | `separate_zbl.msp` | ZBL in its own operator, as before the option `zbl`: same results, slower |
 | `gpu_aware_mpi.msp` | several GPUs: MPI reads GPU memory directly. Needs a GPU-aware MPI (Cray: `MPICH_GPU_SUPPORT_ENABLED=1`) |
 | `small_migration_buffer.msp` | several GPUs: smaller send buffers at rebuilds, for small homogeneous systems |

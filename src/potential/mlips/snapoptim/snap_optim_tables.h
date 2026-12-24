@@ -71,20 +71,32 @@ namespace exaStamp
     ONIKA_HOST_DEVICE_FUNC inline constexpr int utot_size(int twoj) { return ulevel_offset(twoj+1); }
     ONIKA_HOST_DEVICE_FUNC inline constexpr int half_size(int twoj) { return half_offset(twoj+1); }
 
-    // host copies to and from an EllBuffer, in device memory or not. Blocking: no kernel may be using the buffer
+    // host copies to and from an EllBuffer, in device memory or not. Blocking: no kernel may be using the buffer.
+    // The synchronization is needed: a copy from pageable host memory may return before the end of its transfer to the
+    // device, and the kernels run on other streams
     template<class T> inline void copy_to_buffer( EllBuffer<T> & dst , const T * src , size_t n )
     {
       if( n == 0 ) return;
-#     ifdef ONIKA_HIP_VERSION
-      if( dst.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( dst.data() , src , n * sizeof(T) , hipMemcpyHostToDevice ) ); return; }
+#     ifdef ONIKA_CUDA_VERSION
+      if( dst.m_device )
+      {
+        ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( dst.data() , src , n * sizeof(T) , 0 ) );
+        ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
+        return;
+      }
 #     endif
       std::memcpy( dst.data() , src , n * sizeof(T) );
     }
     template<class T> inline void copy_from_buffer( T * dst , const EllBuffer<T> & src , size_t n )
     {
       if( n == 0 ) return;
-#     ifdef ONIKA_HIP_VERSION
-      if( src.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( dst , src.data() , n * sizeof(T) , hipMemcpyDeviceToHost ) ); return; }
+#     ifdef ONIKA_CUDA_VERSION
+      if( src.m_device )
+      {
+        ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( dst , src.data() , n * sizeof(T) , 0 ) );
+        ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
+        return;
+      }
 #     endif
       std::memcpy( dst , src.data() , n * sizeof(T) );
     }
@@ -234,10 +246,10 @@ namespace exaStamp
         f( v.ys_u , ys_u ); f( v.ys_coef , ys_coef ); f( v.ys_coef_f , ys_coef_f ); f( v.ys_tgt , ys_tgt ); f( v.ys_k , ys_k );
       }
 
-      // tables for the kernels: the device copy on AMD GPUs, unless managed memory is asked for (EXASTAMP_ELL_MEMORY=managed)
+      // tables for the kernels: the device copy on GPUs, unless managed memory is asked for (EXASTAMP_ELL_MEMORY=managed)
       inline const SnapOptimTablesView & kernel_view( bool on_gpu )
       {
-#       ifdef ONIKA_HIP_VERSION
+#       ifdef ONIKA_CUDA_VERSION
         if( on_gpu && ell_use_device_memory() )
         {
           if( device_block.data() == nullptr )

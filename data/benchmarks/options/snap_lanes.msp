@@ -1,0 +1,15 @@
+# SNAP lane kernels: one GPU thread per (atom, group of rows of the recursion), ZBL computed by the force kernel.
+# Needs 2J = 8, fp64, a GPU, at most 2 species. More device memory: 14 instead of 10 GB for 1M atoms on MI355X.
+# Same energies as the default kernels.
+compute_force:
+  - snap_force_optim:
+      parameters: { param: "W_2940_2017_2.snapparam" , coef: "W_2940_2017_2.snapcoeff" }
+      zbl: { r1: 4.0 ang , rc: 4.8 ang }
+      u_lanes: true
+      u_lane_geom: true
+      force_lanes: true
+      force_lane_geom: true
+      force_lane_block: true
+      y_shared_products: true
+      y_atoms_per_block: 3
+      zbl_in_force: true

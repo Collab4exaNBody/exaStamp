@@ -64,11 +64,12 @@ namespace exaStamp
   using exanb::IJK;
   using exanb::GridChunkNeighbors;
 
-  // ELL buffer memory: on AMD GPUs, device memory (hipMalloc) when the buffer is used by GPU kernels. Managed memory
+  // ELL buffer memory: device memory (hipMalloc, cudaMalloc) when the buffer is used by GPU kernels. Managed memory
   // (hipMallocManaged) on MI300A is mapped with small pages: the GPU kernels that gather from it (ELL lists,
   // packed positions) ran up to 100x slower than on device memory (TLB misses). Environment variable
-  // EXASTAMP_ELL_MEMORY=managed restores managed memory (A/B tests). Without GPU (on_gpu false): managed memory, as
-  // before (host accessible). Grow only, never initialized on the host.
+  // EXASTAMP_ELL_MEMORY=managed restores managed memory (A/B tests), which is also used when device memory is
+  // exhausted. Without GPU (on_gpu false): managed memory, as before (host accessible). Grow only, never initialized
+  // on the host.
   inline bool ell_use_device_memory()
   {
     static const bool dev = [](){ const char* e = std::getenv("EXASTAMP_ELL_MEMORY"); return ! ( e != nullptr && std::strcmp(e,"managed") == 0 ); }();
@@ -81,7 +82,7 @@ namespace exaStamp
     T * m_ptr = nullptr;
     size_t m_capacity = 0;
     size_t m_nb_alloc = 0;   // number of (re)allocations, for diagnostics
-    bool m_device = false;   // m_ptr from hipMalloc
+    bool m_device = false;   // m_ptr in device memory: not accessible from the host
     EllBuffer() = default;
     EllBuffer(const EllBuffer&) = delete;
     EllBuffer& operator = (const EllBuffer&) = delete;
@@ -90,8 +91,8 @@ namespace exaStamp
     {
       if( m_ptr != nullptr )
       {
-#       ifdef ONIKA_HIP_VERSION
-        if( m_device ) { (void) hipFree( m_ptr ); }
+#       ifdef ONIKA_CUDA_VERSION
+        if( m_device ) { (void) ONIKA_CU_FREE( m_ptr ); }
         else
 #       endif
         onika::memory::CudaManagedAllocator<T>{}.deallocate( m_ptr , m_capacity );
@@ -104,12 +105,17 @@ namespace exaStamp
       release();
       ++ m_nb_alloc;
       m_capacity = n + n / 16;
-#     ifdef ONIKA_HIP_VERSION
+#     ifdef ONIKA_CUDA_VERSION
       if( on_gpu && ell_use_device_memory() )
       {
         void * p = nullptr;
-        if( hipMalloc( &p , m_capacity * sizeof(T) ) == hipSuccess ) { m_ptr = static_cast<T*>(p); m_device = true; return; }
-        (void) hipGetLastError();   // out of device memory: fall back to managed memory
+        if( ONIKA_CU_MALLOC( &p , m_capacity * sizeof(T) ) == onikaSuccess ) { m_ptr = static_cast<T*>(p); m_device = true; return; }
+        // out of device memory: fall back to managed memory
+#       ifdef ONIKA_HIP_VERSION
+        (void) hipGetLastError();
+#       else
+        (void) cudaGetLastError();
+#       endif
       }
 #     endif
       m_ptr = onika::memory::CudaManagedAllocator<T>{}.allocate( m_capacity );

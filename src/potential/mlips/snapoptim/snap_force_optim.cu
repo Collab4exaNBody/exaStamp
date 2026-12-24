@@ -76,24 +76,28 @@ namespace exaStamp
   using namespace exanb;
   using namespace snap_optim;
 
-  // Work arrays are EllBuffer (device memory on AMD GPUs, see the state below). A new allocation is zeroed, as the
-  // managed vectors used before were: on the device for device memory (no host touch, no page migration).
+  // Work arrays are EllBuffer (device memory on GPUs, see the state below). A new allocation is zeroed: by the GPU if
+  // kernels use it (no host touch, no page migration), else by the OpenMP threads (pages spread over the NUMA nodes).
   template<class T> static inline void snap_optim_grow( EllBuffer<T> & buf , size_t n , bool on_gpu )
   {
     const size_t nb_alloc = buf.m_nb_alloc;
     buf.reserve( n , on_gpu );
     if( buf.m_nb_alloc == nb_alloc ) return;
     const size_t bytes = buf.capacity() * sizeof(T);
-#   ifdef ONIKA_HIP_VERSION
-    if( buf.m_device )
+#   ifdef ONIKA_CUDA_VERSION
+    if( on_gpu )
     {
       // the kernels run on another stream: wait for the end of the memset before any of them writes the buffer
-      ONIKA_CU_CHECK_ERRORS( hipMemset( buf.data() , 0 , bytes ) );
-      ONIKA_CU_CHECK_ERRORS( hipStreamSynchronize( 0 ) );
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMSET( buf.data() , 0 , bytes , 0 ) );
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
       return;
     }
 #   endif
-    std::memset( static_cast<void*>( buf.data() ) , 0 , bytes );
+    static constexpr size_t chunk = size_t(1) << 20;
+    uint8_t * const ptr = reinterpret_cast<uint8_t*>( buf.data() );
+    const ssize_t nchunks = ( bytes + chunk - 1 ) / chunk;
+#   pragma omp parallel for schedule(static)
+    for(ssize_t i=0;i<nchunks;i++) std::memset( ptr + i * chunk , 0 , std::min( chunk , bytes - i * chunk ) );
   }
 
   // timing diagnostic: SNAP_OPTIM_REPEAT=<stage>[,<n>] (pairs, ui, yi, force, zbl) launches the kernel of that stage
@@ -121,7 +125,7 @@ namespace exaStamp
     bool variant_logged = false;
 
     // buffers, indexed by the grid's particle offsets (all particles) or by owned atom number
-    // On AMD GPUs these are in device memory (EllBuffer: hipMalloc), never read or written directly by the host: managed
+    // On GPUs these are in device memory (EllBuffer), never read or written directly by the host: managed
     // memory stays in host memory on a discrete GPU without page migration (HSA_XNACK=0), and the kernels then read it
     // through the host-GPU link. EXASTAMP_ELL_MEMORY=managed restores managed memory. Contents are lost when they grow.
     EllBuffer<PackedPosition> pos;
@@ -516,11 +520,15 @@ is not launched. Not tested with zbl_in_force: 2 particle types, virial field, t
             constexpr int UG = decltype(ug_c)::value;
             constexpr int UCols = TwoJ / 2 + 1;
             using UCol = SnapOptimUColFunctor<RealT,TwoJ,HasXForm,UG>;
-            onika::parallel::BlockParallelForOptions uopts = {};
-            uopts.max_block_size = ( ( UG * UCols + 63 ) / 64 ) * 64;
-            ParallelExecutionSpace<1> ugroups = { {0} , {ssize_t( nowned * UCol::groups(st.width) )} };
-            for(int rep_=snap_optim_stage_repeat("ui");rep_>0;rep_--) block_parallel_for( ugroups, UCol{ tables_view, owned, st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx, uh }
-                              , parallel_execution_context("ui"), uopts );
+            if constexpr ( UCol::FitsInShared )
+            {
+              onika::parallel::BlockParallelForOptions uopts = {};
+              uopts.max_block_size = ( ( UG * UCols + 63 ) / 64 ) * 64;
+              ParallelExecutionSpace<1> ugroups = { {0} , {ssize_t( nowned * UCol::groups(st.width) )} };
+              for(int rep_=snap_optim_stage_repeat("ui");rep_>0;rep_--) block_parallel_for( ugroups, UCol{ tables_view, owned, st.pos.data(), st.pair_j.data(), st.npair.data(), st.width, lx, uh }
+                                , parallel_execution_context("ui"), uopts );
+            }
+            else fatal_error() << "snap_force_optim: u_columns: "<<UG<<" needs too much shared memory on this GPU, use 6 or 12" << std::endl;
           };
           if( ulanes )
           {
@@ -557,27 +565,26 @@ is not launched. Not tested with zbl_in_force: 2 particle types, virial field, t
                                                                       , st.pair_j.data(), st.npair.data(), st.width, ut_r, ut_i, ut_stride }
                             , parallel_execution_context( ut_global ? "ui" : "ui_yi" ), opts );
         }
-        auto run_ymulti_nb = [&]( auto a_c , auto nb_c )
+        auto run_ymulti_nb = [&]( auto a_c , auto nb_c , auto shared_c )
         {
           constexpr int A = decltype(a_c)::value;
           constexpr int NB = decltype(nb_c)::value;
           onika::parallel::BlockParallelForOptions yopts = {};
           yopts.max_block_size = y_block_size.has_value() ? *y_block_size : 128;
           ParallelExecutionSpace<1> yblocks = { {0} , {ssize_t( ( nowned + A - 1 ) / A )} };
-          for(int rep_=snap_optim_stage_repeat("yi");rep_>0;rep_--) block_parallel_for( yblocks, SnapOptimYMultiFunctor<RealT,TwoJ,A,NB>{ tables_view, owned, st.pos.data(), uh, nowned
-                                                                      , y_r, y_i, eflag ? st.energy.data() : nullptr , conv
-                                                                      , y_shared_products.has_value() ? *y_shared_products : false }
+          for(int rep_=snap_optim_stage_repeat("yi");rep_>0;rep_--) block_parallel_for( yblocks, SnapOptimYMultiFunctor<RealT,TwoJ,A,NB,decltype(shared_c)::value>{ tables_view, owned, st.pos.data(), uh, nowned
+                                                                      , y_r, y_i, eflag ? st.energy.data() : nullptr , conv }
                             , parallel_execution_context("yi"), yopts );
         };
         // y_term_batch selects the kernel instance (the shared-product program has no batched loads)
         auto run_ymulti = [&]( auto a_c )
         {
-          const long nb = ( y_shared_products.has_value() && *y_shared_products ) ? 0 : ybatch;
-          if( nb == 0 )       run_ymulti_nb( a_c , std::integral_constant<int,0>{} );
-          else if( nb == 4 )  run_ymulti_nb( a_c , std::integral_constant<int,4>{} );
-          else if( nb == 8 )  run_ymulti_nb( a_c , std::integral_constant<int,8>{} );
-          else if( nb == 16 ) run_ymulti_nb( a_c , std::integral_constant<int,16>{} );
-          else                run_ymulti_nb( a_c , std::integral_constant<int,32>{} );
+          if( y_shared_products.has_value() && *y_shared_products ) run_ymulti_nb( a_c , std::integral_constant<int,0>{} , std::true_type{} );
+          else if( ybatch == 0 )  run_ymulti_nb( a_c , std::integral_constant<int,0>{} , std::false_type{} );
+          else if( ybatch == 4 )  run_ymulti_nb( a_c , std::integral_constant<int,4>{} , std::false_type{} );
+          else if( ybatch == 8 )  run_ymulti_nb( a_c , std::integral_constant<int,8>{} , std::false_type{} );
+          else if( ybatch == 16 ) run_ymulti_nb( a_c , std::integral_constant<int,16>{} , std::false_type{} );
+          else                    run_ymulti_nb( a_c , std::integral_constant<int,32>{} , std::false_type{} );
         };
         if( ymulti == 2 ) run_ymulti( std::integral_constant<int,2>{} );
         if( ymulti == 3 ) run_ymulti( std::integral_constant<int,3>{} );

@@ -841,6 +841,10 @@ namespace exaStamp
       return n;
     }
     inline constexpr int ulane_role_size( int r ) { return ulane_local_offset( r , 1000 , 0 ); }
+    // The constexpr functions of the lane kernels are host functions, which nvcc does not let a kernel call: kernels
+    // read their values from these constants (as ULaneRowT), or use them in template arguments and if constexpr only
+    template<int R> struct ULaneRoleSizeT { static inline constexpr int value = ulane_role_size( R ); };
+    template<int R, int MB, int J> struct ULaneLocalOffsetT { static inline constexpr int value = ulane_local_offset( R , MB , J ); };
     inline constexpr int ulane_max_role_size()
     {
       int m = 0;
@@ -861,23 +865,34 @@ namespace exaStamp
       return total == half_size(twoj);
     }
 
-    // the literal coefficients are the table values, bit for bit
-    inline bool ulane_tables_match( const SnapOptimTables & t )
+    // the literal coefficients are the table values, bit for bit. The constants of the kernels themselves are compared:
+    // the same functions called at run time may give other values (g++ on ARM fuses multiplications and additions,
+    // which breaks the exact product of ulane_sqrt)
+    template<int J, int MB>
+    inline bool ulane_row_matches( const SnapOptimTables & t )
     {
-      if( t.twoj != 8 ) return false;
-      for(int c=0;2*c<=t.twoj;c++) for(int j=std::max(2*c,1);j<=t.twoj;j++)
+      const ULaneRow & row = ULaneRowT<J,MB>::d;
+      for(int ma=0;ma<row.n;ma++)
       {
-        const ULaneRow row = ulane_row( j , c );
-        for(int ma=0;ma<row.n;ma++)
-        {
-          const int h = half_offset(j) + c*(j+1) + ma;
-          if( std::memcmp( &row.ca_r[ma] , &t.elem_ca_r[h] , sizeof(double) ) != 0 || std::memcmp( &row.ca_i[ma] , &t.elem_ca_i[h] , sizeof(double) ) != 0
-           || std::memcmp( &row.cb_r[ma] , &t.elem_cb_r[h] , sizeof(double) ) != 0 || std::memcmp( &row.cb_i[ma] , &t.elem_cb_i[h] , sizeof(double) ) != 0 ) return false;
-          if( ma < j && row.sa[ma] != int(t.elem_src_a[h]) % j ) return false;
-          if( ma > 0 && row.sb[ma] != int(t.elem_src_b[h]) % j ) return false;
-        }
+        const int h = half_offset(J) + MB*(J+1) + ma;
+        if( std::memcmp( &row.ca_r[ma] , &t.elem_ca_r[h] , sizeof(double) ) != 0 || std::memcmp( &row.ca_i[ma] , &t.elem_ca_i[h] , sizeof(double) ) != 0
+         || std::memcmp( &row.cb_r[ma] , &t.elem_cb_r[h] , sizeof(double) ) != 0 || std::memcmp( &row.cb_i[ma] , &t.elem_cb_i[h] , sizeof(double) ) != 0 ) return false;
+        if( ma < J && row.sa[ma] != int(t.elem_src_a[h]) % J ) return false;
+        if( ma > 0 && row.sb[ma] != int(t.elem_src_b[h]) % J ) return false;
       }
       return true;
+    }
+    // rows MB <= J/2 of the levels J = 1..8
+    template<int J, int MB>
+    inline bool ulane_rows_match( const SnapOptimTables & t )
+    {
+      if constexpr ( J > 8 ) return true;
+      else if constexpr ( 2*MB > J ) return ulane_rows_match<J+1,0>( t );
+      else return ulane_row_matches<J,MB>( t ) && ulane_rows_match<J,MB+1>( t );
+    }
+    inline bool ulane_tables_match( const SnapOptimTables & t )
+    {
+      return t.twoj == 8 && ulane_rows_match<1,0>( t );
     }
 
     template<class RealT, int TwoJ, bool HasXForm, bool Geom = false>
@@ -971,7 +986,11 @@ namespace exaStamp
         if constexpr ( MB == 0 )
         {
           r0[0] = C{ RealT(1) , RealT(0) };
-          if constexpr ( ulane_in_role(R,0,0) ) acc[ ulane_local_offset(R,0,0) ].r += g.w;
+          if constexpr ( ulane_in_role(R,0,0) )
+          {
+            constexpr int offset00 = ULaneLocalOffsetT<R,0,0>::value;
+            acc[ offset00 ].r += g.w;
+          }
         }
         else row<R,2*MB,MB>( seed , r0 , g , acc );
         if constexpr ( 2*MB+1 <= TwoJ )
@@ -1005,7 +1024,8 @@ namespace exaStamp
         const unsigned int np = m_npair[k];
         const uint32_t * __restrict__ pj = m_pair_j + k * m_pair_width;
         C acc[ MaxAcc ];   // sums of the thread, in registers
-        for(int n=0;n<ulane_role_size(R);n++) acc[n] = C{ RealT(0) , RealT(0) };
+        constexpr int nsums = ULaneRoleSizeT<R>::value;
+        for(int n=0;n<nsums;n++) acc[n] = C{ RealT(0) , RealT(0) };
         if constexpr ( Geom )
         {
           const double * __restrict__ gp = m_geom + k * m_pair_width * 5;
@@ -1015,13 +1035,15 @@ namespace exaStamp
             column<R,0>( nullptr , g , acc );
           }
         }
-        else
-        for(unsigned int n=0;n<np;n++)
+        else   // keep the braces: without them nvcc 13.1 also drops the store below when Geom is true (empty kernel)
         {
-          PairGeometry pg; double rcut;
-          pair_geometry<HasXForm>( m_t, pi, itype, m_pos[ pj[n] ], m_xform, pg, rcut );
-          const AB g = { RealT(pg.a_r) , RealT(pg.a_i) , RealT(pg.b_r) , RealT(pg.b_i) , RealT(pg.sfac_w) };
-          column<R,0>( nullptr , g , acc );
+          for(unsigned int n=0;n<np;n++)
+          {
+            PairGeometry pg; double rcut;
+            pair_geometry<HasXForm>( m_t, pi, itype, m_pos[ pj[n] ], m_xform, pg, rcut );
+            const AB g = { RealT(pg.a_r) , RealT(pg.a_i) , RealT(pg.b_r) , RealT(pg.b_i) , RealT(pg.sfac_w) };
+            column<R,0>( nullptr , g , acc );
+          }
         }
         store<R,ulane_roles[R].c0,2*ulane_roles[R].c0>( m_uh + k * NH , acc );
       }
@@ -1052,6 +1074,11 @@ namespace exaStamp
     // of LAMMPS-KOKKOS's ComputeUi); the rows below mb are recomputed by every thread (45 elements per thread and
     // 225 per neighbor for 2J=8, instead of 155). The thread stores the half elements of its own row; they are
     // summed over the neighbors of the block after a single barrier and added atomically to the accumulator.
+#   if defined(ONIKA_CUDA_VERSION) && ! defined(ONIKA_HIP_VERSION)
+    static inline constexpr size_t BlockSharedMax = 48 * 1024;   // shared memory of a block: NVIDIA
+#   else
+    static inline constexpr size_t BlockSharedMax = 64 * 1024;   // AMD
+#   endif
     template<class RealT, int TwoJ, bool HasXForm, int GP>
     struct SnapOptimUColFunctor
     {
@@ -1059,6 +1086,9 @@ namespace exaStamp
       static inline constexpr int NH = half_size(TwoJ);
       static inline constexpr int NCol = TwoJ / 2 + 1;
       static inline constexpr int G = GP;
+      // s_u and s_ab, and a few bytes for the counter of the onika kernel. 24 neighbors in fp64: 55 KB, too much for
+      // NVIDIA, where ptxas refuses the kernel
+      static inline constexpr bool FitsInShared = G * ( NH * sizeof(Cplx<RealT>) + 5 * sizeof(RealT) ) + 64 <= BlockSharedMax;
 
       SnapOptimTablesView m_t;
       const uint32_t * m_owned = nullptr;
@@ -1172,7 +1202,9 @@ namespace exaStamp
     // Each term of the chunked program is read once per block and applied to the A atoms: the term table traffic
     // is divided by A with respect to one atom per block. Atom energy from Euler's identity.
     // NB (y_term_batch) is a compile time parameter: the kernel of NB = 0 has no trace of the batched loads.
-    template<class RealT, int TwoJ, int A, int NB = 0>
+    // Shared: shared-product program (each product Utot[u1]*Utot[u2] computed once). A kernel of its own: with the two
+    // programs in one kernel, the default one is slower
+    template<class RealT, int TwoJ, int A, int NB = 0, bool Shared = false>
     struct SnapOptimYMultiFunctor
     {
       static inline constexpr int NU = utot_size(TwoJ);
@@ -1187,7 +1219,6 @@ namespace exaStamp
       RealT * m_y_i = nullptr;
       double * m_energy = nullptr;      // [global particle index], null if no energy requested
       double m_energy_scale = 1.0;
-      bool m_shared = false;            // shared-product program (each product Utot[u1]*Utot[u2] computed once)
 
       // the terms of chunk c with the indices and coefficients of NB terms loaded before they are used
       // (y_term_batch): the same operations in the same order as the term by term loop, Y identical bit for bit
@@ -1304,7 +1335,7 @@ namespace exaStamp
 
         bool same_type = true;
         for(int a=1;a<na;a++) same_type = same_type && ( s_type[a] == s_type[0] );
-        if( m_shared )
+        if constexpr ( Shared )
         {
           static constexpr int KMAX = YShareMaxTargets;
           static_assert( KMAX == 5 , "ys_chunk is instantiated for 1 to 5 targets" );
@@ -1386,7 +1417,7 @@ namespace exaStamp
             }
           }
         }
-        const int nchunks = m_shared ? 0 : m_t.n_ychunks;
+        const int nchunks = Shared ? 0 : m_t.n_ychunks;
         const size_t nslots = size_t(m_t.n_ychunks) * YTermChunkSize;
         const RealT * __restrict__ coef0 = m_t.yterm_coef_as<RealT>() + size_t(s_type[0]) * nslots;
         for(int c=tid; c<nchunks; c+=bs)
@@ -2118,6 +2149,7 @@ namespace exaStamp
     };
 
     inline constexpr double flane_sqrt_int( int n ) { return ( n >= 4 ) ? 8.0 * ulane_sqrt( double(n) / 64.0 ) : 4.0 * ulane_sqrt( double(n) / 16.0 ); }
+    template<int N> struct FLaneSqrtIntT { static inline constexpr double value = flane_sqrt_int( N ); };   // for the kernels, see ULaneRoleSizeT
 
     template<class RealT, int TwoJ, bool HasXForm, bool HasVirial>
     struct SnapOptimForceLaneFunctor
@@ -2169,13 +2201,13 @@ namespace exaStamp
         RealT pr = RealT(0) , pi = RealT(0) , qr = RealT(0) , qi = RealT(0);
         if constexpr ( I < J )
         {
-          constexpr RealT cp = RealT( flane_sqrt_int( (I+1) * (J-I) ) );
+          constexpr RealT cp = RealT( FLaneSqrtIntT< (I+1) * (J-I) >::value );
           if constexpr ( I + 1 < n ) { pr = cp * row[I+1].r; pi = cp * row[I+1].i; }
           else { pr = - cp * row[I-1].r; pi = cp * row[I-1].i; }   // middle row, I = MB: u(MB+1) = - conj( u(MB-1) )
         }
         if constexpr ( I > 0 )
         {
-          constexpr RealT cm = RealT( flane_sqrt_int( I * (J-I+1) ) );
+          constexpr RealT cm = RealT( FLaneSqrtIntT< I * (J-I+1) >::value );
           qr = cm * row[I-1].r; qi = cm * row[I-1].i;
         }
         x.x2 += yr * ( pr - qr ) + yi * ( pi - qi );
@@ -2317,13 +2349,14 @@ namespace exaStamp
       }
 
       // force_lane_block: thread = (atom, group R), all the threads of the block step through the neighbors together
+      // sx, sf, sv: shared memory, also written by the other threads, hence no __restrict__
       template<int R>
-      ONIKA_HOST_DEVICE_FUNC inline void run_block( size_t k, int lane, unsigned int np, unsigned int nmax, RealT * __restrict__ sx, double * __restrict__ sf, double * __restrict__ sv ) const
+      ONIKA_HOST_DEVICE_FUNC inline void run_block( size_t k, int lane, unsigned int np, unsigned int nmax, RealT * sx, double * sf, double * sv ) const
       {
         C y[NH] = {};
         if( np > 0 ) load<R,ulane_roles[R].c0,2*ulane_roles[R].c0>( y , m_y_r + k * NH , m_y_i + k * NH );
         const double * __restrict__ gp = reinterpret_cast<const double*>( m_geom + k * m_pair_width );
-        RealT * __restrict__ xs = sx + ( R * BlockLanes + lane ) * 4;
+        RealT * xs = sx + ( R * BlockLanes + lane ) * 4;
         // zbl_in_force: the threads of group BlockRedRole (the shortest group of rows) also compute the ZBL term of the pair
         const bool zbl = ( R == BlockRedRole ) && m_zbl.on;
         const int zbl_itype = ( zbl && np > 0 && m_zbl.ntypes > 1 ) ? int( m_pos[ m_owned[k] ].type ) : 0;
@@ -2348,7 +2381,7 @@ namespace exaStamp
 #           pragma unroll
             for(int r=0;r<ULaneRoles;r++)
             {
-              const RealT * __restrict__ xr = sx + ( r * BlockLanes + lane ) * 4;
+              const RealT * xr = sx + ( r * BlockLanes + lane ) * 4;
               S += double(xr[0]); X1 += double(xr[1]); X2 += double(xr[2]); X3 += double(xr[3]);
             }
             const double rad = fg.c1 * S + fg.c2 * ( fg.a_i * X1 - fg.b_r * X2 - fg.b_i * X3 );
@@ -2388,7 +2421,7 @@ namespace exaStamp
       }
 
       template<int R>
-      ONIKA_HOST_DEVICE_FUNC inline void dispatch_block( int role, size_t k, int lane, unsigned int np, unsigned int nmax, RealT * __restrict__ sx, double * __restrict__ sf, double * __restrict__ sv ) const
+      ONIKA_HOST_DEVICE_FUNC inline void dispatch_block( int role, size_t k, int lane, unsigned int np, unsigned int nmax, RealT * sx, double * sf, double * sv ) const
       {
         if constexpr ( R + 1 < ULaneRoles ) { if( role == R ) run_block<R>( k , lane , np , nmax , sx , sf , sv ); else dispatch_block<R+1>( role , k , lane , np , nmax , sx , sf , sv ); }
         else run_block<R>( k , lane , np , nmax , sx , sf , sv );
@@ -2789,7 +2822,7 @@ namespace onika
     template<class C> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimEllBuildFunctor<C> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X, int G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUiYiFunctor<R,T,X,G> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimYAtomFunctor<R,T> > { static inline constexpr bool CudaCompatible = true; };
-    template<class R, int T, int A, int NB> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimYMultiFunctor<R,T,A,NB> > { static inline constexpr bool CudaCompatible = true; };
+    template<class R, int T, int A, int NB, bool S> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimYMultiFunctor<R,T,A,NB,S> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X, bool G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimPairListFunctor<R,T,X,G> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X, int G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimUGroupFunctor<R,T,X,G> > { static inline constexpr bool CudaCompatible = true; };
     template<class R, int T, bool X, bool G> struct BlockParallelForFunctorTraits< exaStamp::snap_optim::SnapOptimULaneFunctor<R,T,X,G> > { static inline constexpr bool CudaCompatible = true; };
