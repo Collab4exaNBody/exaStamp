@@ -1,0 +1,31 @@
+# Ta polycrystal : Laguerre tessellation (lognormal grain radii), orientations within 10 degree of the cube orientation,
+# pairs closer than 2.2 ang across the boundaries merged, no force field
+species:
+  - Ta: { mass: 180.95 Da, z: 73, charge: 0 e- }
+
+compute_force: nop
+
+setup_system:
+  - domain: { cell_size: 8 ang, periodic: [ true, true, true ], expandable: false }
+  - polycrystal:
+      crystal: { structure: BCC, a: 3.30 ang, types: [ Ta ] }
+      size: [ 50 ang, 50 ang, 50 ang ]
+      tessellation: { type: laguerre, grains: 10, radius_sigma: 0.4 }
+      orientations: { type: near, euler: [ 0, 0, 0 ], spread: 10 }
+      seed: 11
+      min_distance: 2.2 ang
+      merge: true
+
+simulation_epilog:
+  - force_thermo_state
+  - compute_all_forces_energy
+  - default_thermostate_compute
+  - check_values: { file: polycrystal_ta_laguerre_merge.dat , samples: 256 , pos_threshold: 1.e-10 , vel_threshold: 1.e-10 , acc_threshold: 1.e-7 }
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang
+  max_iteration: 0
+  simulation_thermostate_screen_frequency: 1
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1

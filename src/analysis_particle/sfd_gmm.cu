@@ -25,6 +25,7 @@ under the License.
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/compute/compute_cell_particles.h>
 #include <exaStamp/analysis_particle/strain_functional/sfd_gmm.h>
+#include <exaStamp/analysis_particle/stats_file.h>
 
 #include <yaml-cpp/yaml.h>
 #include <mpi.h>
@@ -35,6 +36,7 @@ under the License.
 #include <iomanip>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -714,12 +716,19 @@ namespace exaStamp
     ADD_SLOT( std::string  , class_field       , INPUT , std::string("sfd_class") , DocString{"Output per-particle class (component index, -1 if below min_probability)"} );
     ADD_SLOT( std::string  , probability_field , INPUT , std::string("sfd_class_prob") , DocString{"Output per-particle posterior probability of the assigned component"} );
     ADD_SLOT( double       , min_probability   , INPUT , 0.0 , DocString{"Particles whose highest posterior probability is below this value get class -1"} );
+    ADD_SLOT( long , timestep , INPUT , 0 );
+    ADD_SLOT( double , physical_time , INPUT , 0.0 );
+    ADD_SLOT( std::string , stats_file , INPUT , std::string("") , DocString{"If not empty, CSV file receiving one line of statistics per call"} );
+    ADD_SLOT( bool , stats_append , INPUT , false , DocString{"Continue an existing stats_file (restart) instead of starting a new one"} );
     ADD_SLOT( LongVector   , sfd_class_counts  , OUTPUT , DocString{"Number of particles of each class over all ranks (last entry: class -1)"} );
 
     sfd::SFDGMMModel m_file_model;
     std::string m_loaded_file;
 
   public:
+    // runs for its log and files even if its outputs are not used
+    inline bool is_sink() const override final { return true; }
+
     inline void execute () override final
     {
       const sfd::SFDGMMModel* model = nullptr;
@@ -764,6 +773,17 @@ namespace exaStamp
       if( counts[K] > 0 ) lout << ", unassigned: " << counts[K];
       lout << std::endl;
       *sfd_class_counts = counts;
+
+      int rank = 0;
+      MPI_Comm_rank( *mpi, &rank );
+      if( rank == 0 && ! stats_file->empty() )
+      {
+        std::ostringstream columns, values;
+        columns << "atoms"; values << std::accumulate( counts.begin() , counts.end() , 0L );
+        for(int k=0;k<K;k++) { columns << ",class" << k; values << "," << counts[k]; }
+        columns << ",unassigned"; values << "," << counts[K];
+        write_stats_line( "sfd_gmm_classify" , *stats_file , *stats_append , *timestep , *physical_time , columns.str() , values.str() );
+      }
     }
 
     inline std::string documentation() const override final
@@ -776,10 +796,20 @@ model_file or scripts/python/sfd_gmm_train.py). Writes the class and its posteri
 probability to per-particle fields. GPU compatible. To keep the same class numbering over a
 run, fit once (or offline) and classify every snapshot with the saved model_file.
 
+stats_file: one CSV line per call with the timestep, the time, the number of atoms, of atoms of each class,
+and of unassigned atoms. The number of classes must not change during the run: use model_file.
+A run starts a new file, unless stats_append is true: an existing file is then continued, without its lines at or
+after the current timestep.
+
 Usage example:
 
 compute_strain_functional: { rcut: 5.1 ang, sigma: 0.91 ang }
 sfd_gmm_classify: { model_file: gmm_model.yaml, min_probability: 0.5 }
+
+# time evolution, every simulation_analysis_frequency steps
+perform_analysis:
+  - compute_strain_functional: { rcut: 5.1 ang, sigma: 0.91 ang }
+  - sfd_gmm_classify: { model_file: gmm_model.yaml, stats_file: "sfd_classes.csv" }
 
 )EOF";
     }

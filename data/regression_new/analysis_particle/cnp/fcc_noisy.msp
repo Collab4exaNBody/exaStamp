@@ -1,0 +1,17 @@
+includes:
+  - baseline.yaml
+
+setup_system:
+  - domain:
+      cell_size: 4.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_lammps_data:
+      file: fcc_noisy.lmp
+      atom_style: atomic
+
+# compare.py: fcc_noisy.ref
+simulation_epilog:
+  - compute_cnp: { rcut: 3.1 ang }
+  - timestep_file: "fcc_noisy.xyz"
+  - write_xyz: { fields: [ id, cnp ] }

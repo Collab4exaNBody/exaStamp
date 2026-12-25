@@ -1,0 +1,66 @@
+# stats_file of the analysis operators: time series every 10 steps, continued by a second call in the epilog.
+# check_stats.py recounts the last lines from the per-atom fields of stats_files.xyz.
+species:
+  - Cu: { mass: 63.546 Da , z: 29 , charge: 0.0 e- }
+
+sutton_chen_force:
+  rcut: 7.29 ang
+  parameters: { c: 3.317E+01, epsilon: 3.605E-21 J, a0: 0.327E-09 m, n: 9.050E+00, m: 5.005E+00 }
+
+compute_force: sutton_chen_force
+
+init_parameters:
+  - species
+  - compute_carbon_lae
+
+chunk_neighbors:
+  config:
+    chunk_size: 1
+    build_particle_offset: true
+
+setup_system:
+  - domain:
+      cell_size: 7.23 ang
+      grid_dims: [ 4, 4, 4 ]
+      bounds: [ [ 0 ang, 0 ang, 0 ang ], [ 28.92 ang, 28.92 ang, 28.92 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: FCC
+      types: [ Cu, Cu, Cu, Cu ]
+      size: [ 3.615 ang, 3.615 ang, 3.615 ang ]
+  - gaussian_noise_r: { sigma: 0.12 ang }
+  - gaussian_noise_v: { sigma: 300 m/s }
+
+all_stats:
+  - compute_cnp: { rcut: 3.1 ang, thresholds: [ 1.0, 5.0 ], stats_file: "cnp.csv" }
+  - compute_carbon_lae: { ring_stats: true, stats_file: "lae.csv" }
+  - compute_cna: { rcut: 5.0 ang, stats_file: "cna.csv" }
+  - cna_fields
+  - compute_ptm: { rcut: 5.0 ang, rmsd_cutoff: 0.07, stats_file: "ptm.csv" }
+  - ptm_shrink_disorder: { rcut: 3.1 ang, stats_file: "ptm_shrink.csv" }
+  - ptm_fields
+  - ghost_update_opt: { opt_fields: [ ptm_type, ptm_orientation ] }
+  - compute_grain_bond_misorientation: { rcut: 5.0 ang }
+  - compute_grain_clusters: { min_grain_atom_count: 50, stats_file: "grains_stats.csv", grains_file: "grains.csv" }
+  - compute_strain_functional: { rcut: 5.1 ang, sigma: 0.91 ang }
+  - sfd_gmm_classify: { model_file: "sfd_model.yaml", min_probability: 0.6, stats_file: "sfd_classes.csv" }
+
+perform_analysis: all_stats
+
+simulation_epilog:
+  - all_stats
+  - timestep_file: "stats_files.xyz"
+  - write_xyz: { fields: [ id, cnp, carbon_lae, cna_type, ptm_type, grain_id, sfd_class ] }
+
+global:
+  rcut_bond: 2.5 ang
+  max_ring_size: 8
+  dt: 2.0e-3 ps
+  rcut_inc: 0.5 ang
+  max_iteration: 20
+  simulation_analysis_frequency: 10
+  simulation_thermostate_screen_frequency: 10
+  simulation_thermostate_file_frequency: -1
+  simulation_snapshot_frequency: -1

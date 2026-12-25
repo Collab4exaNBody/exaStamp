@@ -1,0 +1,21 @@
+includes:
+  - baseline.yaml
+
+global:
+  max_ring_size: 14
+
+setup_system:
+  - domain:
+      cell_size: 5.0 ang
+      periodic: [ true, true, true ]
+      expandable: false
+  - read_lammps_data:
+      file: graphene_defect.lmp
+      atom_style: atomic
+
+# compare.py: graphene_defect_table1.ref, graphene_defect_r14.ref
+simulation_epilog:
+  - compute_carbon_lae: { max_ring_size: 8, ring_stats: true, coordination_field: coord }
+  - compute_carbon_lae: { legacy_rules: true, lae_field: lae_legacy, ring_field_prefix: nring }
+  - timestep_file: "graphene_defect_r14.xyz"
+  - write_xyz: { fields: [ id, carbon_lae, lae_legacy, coord, "nring.*" ] }
