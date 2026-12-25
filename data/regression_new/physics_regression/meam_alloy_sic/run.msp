@@ -1,0 +1,41 @@
+# MEAM alloy (meam_alloy_force): zinc blende SiC, first neighbor reference states, screened by Si and C
+includes:
+  - ../common.yaml
+
+grid_flavor: grid_flavor_full
+
+species:
+  - Si: { mass: 28.086 Da, z: 14, charge: 0 e- }
+  - C: { mass: 12.0111 Da, z: 6, charge: 0 e- }
+
+init_parameters:
+  - species
+  - meam_alloy_init: { parameters: { library: meam_elements.meam, parameters: SiC.meam, elements: [ Si, C ] } }
+
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+
+compute_force:
+  - meam_alloy_force
+
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+setup_system:
+  - domain:
+      cell_size: 4.36 ang
+      grid_dims: [ 5, 5, 5 ]
+      bounds: [ [ 0 ang, 0 ang, 0 ang ], [ 21.8 ang, 21.8 ang, 21.8 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: c-DIA
+      types: [ Si, Si, Si, Si, C, C, C, C ]
+      size: [ 4.36 ang, 4.36 ang, 4.36 ang ]
+  - physics_regression_noise
+
++global:
+  rcut_inc: 1.0 ang
+  dt: 0.5e-3 ps
