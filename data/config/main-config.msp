@@ -159,21 +159,22 @@ end_iteration:
 # First iteration of MD trajectory
 first_iteration:
   - init_particles
+  - warmup_first_launches
+  - force_thermo_state
   - compute_all_forces_energy
   - default_thermostate_compute
   - default_thermostate_screen: { print_header: true }
   - default_thermostate_file
   - nose_hoover_additional_step
-  - warmup_first_launches
   - record_completed_step
   - next_time_step
 
 # Launch once, before the time loop, the kernels that the time loop uses but the first force computation does not:
 # the displacement check (trigger_move_particles) and the force kernels without per particle energies and virial
 # (trigger_thermo_state false). Their first launch costs much more than the following ones (GPU: 0.3 s for 64K
-# atoms, 1.3 s for 1M on MI355X) and would otherwise be charged to the first steps of md_loop. The forces are
-# recomputed from the same positions (same values); per particle energies and virial of the first iteration have
-# already been used above. Costs one force computation; disable with "warmup_first_launches: nop".
+# atoms, 1.3 s for 1M on MI355X) and would otherwise be charged to the first steps of md_loop. Must stay before the
+# force computation of the first iteration: the first step reads its virial (barostats, before any new force
+# computation), which this one does not compute. Costs one force computation; disable with "warmup_first_launches: nop".
 warmup_first_launches:
   - trigger_move_particles
   - warmup_no_thermo_state:
