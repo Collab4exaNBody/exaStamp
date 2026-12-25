@@ -31,6 +31,18 @@ namespace exaStamp
 {
   namespace PRIV_NAMESPACE_NAME
   {
+    // parameters given to the kernels. A potential with tables defines USTAMP_POTENTIAL_EAM_KERNEL_TABLES, a type with the
+    // same kernel_parameters method that copies them to device memory.
+    struct EamKernelParameters
+    {
+      template<class ParmsT, class MakePecT>
+      inline onika::cuda::ro_shallow_copy_t<ParmsT> kernel_parameters( const ParmsT& p , bool , MakePecT && ) { return p; }
+    };
+#   ifndef USTAMP_POTENTIAL_EAM_KERNEL_TABLES
+#   define USTAMP_POTENTIAL_EAM_KERNEL_TABLES EamKernelParameters
+#   endif
+    using KernelTables = USTAMP_POTENTIAL_EAM_KERNEL_TABLES;
+
     struct alignas(32) EamEllPos { double x, y, z; int type; int pad; };
 
     template<class CellsT>

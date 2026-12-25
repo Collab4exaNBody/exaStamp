@@ -29,6 +29,7 @@ under the License.
 #include <onika/cuda/ro_shallow_copy.h>
 #include <onika/memory/allocator.h>
 #include <exaStamp/potential/eam/eam_buffer.h>
+#include <exaStamp/ell_neighbors.h>
 #include <iostream>
 
 namespace exaStamp
@@ -164,9 +165,15 @@ namespace exaStamp
     EamAlloyParametersRO(const EamAlloyParametersRO&) = default;
 
     inline EamAlloyParametersRO(const EamAlloyParameters& p)
+    : EamAlloyParametersRO( p , p.rhor_spline_data.data() , p.z2r_spline_data.data() )
+    {
+    }
+
+    // rhor, z2r: the tables of p, or copies of them
+    inline EamAlloyParametersRO(const EamAlloyParameters& p, const SplineCoeffs * rhor, const SplineCoeffs * z2r)
     : frho_spline_data( p.frho_spline_data.data() )
-    , rhor_spline_data( p.rhor_spline_data.data() )
-    , z2r_spline_data( p.z2r_spline_data.data() )
+    , rhor_spline_data( rhor )
+    , z2r_spline_data( z2r )
     , rdr( p.rdr )
     , rdrho( p.rdrho )
     , rc( p.rc )
@@ -192,6 +199,26 @@ namespace exaStamp
           type2z2r[i][j] = p.type2z2r[i][j];
         }
       }
+    }
+  };
+
+  // copies in device memory of the tables read for each pair (the tables may be in host memory on a discrete GPU)
+  struct EamAlloyKernelTables
+  {
+    EllBuffer<SplineCoeffs> m_rhor;
+    EllBuffer<SplineCoeffs> m_z2r;
+    const SplineCoeffs * m_source = nullptr;
+    template<class MakePecT>
+    inline EamAlloyParametersRO kernel_parameters( const EamAlloyParameters& p , bool on_gpu , MakePecT && make_pec )
+    {
+      if( ! on_gpu ) return EamAlloyParametersRO( p );
+      if( m_source != p.rhor_spline_data.data() )
+      {
+        ell_copy( m_rhor , p.rhor_spline_data.data() , p.rhor_spline_data.size() , on_gpu , make_pec() );
+        ell_copy( m_z2r , p.z2r_spline_data.data() , p.z2r_spline_data.size() , on_gpu , make_pec() );
+        m_source = p.rhor_spline_data.data();
+      }
+      return EamAlloyParametersRO( p , m_rhor.data() , m_z2r.data() );
     }
   };
 

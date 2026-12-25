@@ -115,7 +115,12 @@ namespace exaStamp
     ADD_SLOT( bool                  , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( EllNeighborsCache     , ell_neighbors    , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
+    ADD_SLOT( double                , nbh_dist_lab     , INPUT , OPTIONAL , DocString{"distance of the neighbor lists"} );
+    ADD_SLOT( bool                  , use_short_list   , INPUT , true , DocString{"ELL path: list of the neighbors within rcut + skin, when the neighbor lists are longer (other potentials with longer cutoffs)"} );
+
     EllBuffer< PRIV_NAMESPACE_NAME::EamEllPos > m_ell_pos;
+    EllBuffer< double > m_ell_emb;
+    PRIV_NAMESPACE_NAME::KernelTables m_kernel_tables;
   public:
 
     // Operator execution
@@ -299,14 +304,29 @@ namespace exaStamp
       const double rcut2 = (*rcut) * (*rcut);
       const uint8_t * pair_enabled = eam_scratch->m_pair_enabled.data();
 
-      block_parallel_for( all_cells, PRIV_NAMESPACE_NAME::EamEllPackFunctor<CellsT>{ cells, offset, m_ell_pos.data(), dims }, parallel_execution_context("ell_pack") );
+      const auto parms = m_kernel_tables.kernel_parameters( *parameters , on_gpu , [this](){ return parallel_execution_context("eam_tables"); } );
+      const uint32_t * nbh = ell.nbh();
+      const uint32_t * count = ell.count();
+      if( *eam_rho || *eam_force )
+      {
+        block_parallel_for( all_cells, PRIV_NAMESPACE_NAME::EamEllPackFunctor<CellsT>{ cells, offset, m_ell_pos.data(), dims }, parallel_execution_context("ell_pack") );
+
+        // skin = list distance - longest cutoff
+        const double short_dist = nbh_dist_lab.has_value() ? ( *rcut + *nbh_dist_lab - *rcut_max ) : 0.0;
+        if( *use_short_list && chunk_neighbors_build_id.has_value() && nbh_dist_lab.has_value() && short_dist >= *rcut && short_dist < 0.95 * (*nbh_dist_lab) )
+        {
+          const EllShortList & sl = ell.short_list( short_dist, offset, nall, m_ell_pos.data(), xform, on_gpu, [this](){ return parallel_execution_context("ell_short_list"); } );
+          nbh = sl.nbh();
+          count = sl.count();
+        }
+      }
 
       if( *eam_rho )
       {
         onika::parallel::parallel_memset( rho_emb_ptr , nall , 0.0 , parallel_execution_context() );
         using F = PRIV_NAMESPACE_NAME::EamEllRhoFunctor<CellsT,XFormT>;
         block_parallel_for( *eam_ghost ? all_cells : inner_cells,
-                            F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, rho_emb_ptr },
+                            F{ parms, pair_enabled, cells, offset, m_ell_pos.data(), nbh, count, ell.stride(), dims, rcut2, xform, rho_emb_ptr },
                             parallel_execution_context("ell_rho") );
       }
 
@@ -319,6 +339,8 @@ namespace exaStamp
 
       if( *eam_force )
       {
+        // read for each neighbor: from device memory
+        if( on_gpu ) c_rho_emb_ptr = ell_copy( m_ell_emb, c_rho_emb_ptr, nall, on_gpu, parallel_execution_context("ell_emb") );
         auto vir_field = grid->field_accessor(field::virial);
         using VirFieldT = decltype(vir_field);
         auto acc = grid->kernel_cells_accessor( on_gpu );
@@ -326,12 +348,12 @@ namespace exaStamp
         if( log_energy )
         {
           using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,true>;
-          block_parallel_for( inner_cells, F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
+          block_parallel_for( inner_cells, F{ parms, pair_enabled, cells, offset, m_ell_pos.data(), nbh, count, ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
         }
         else
         {
           using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,false>;
-          block_parallel_for( inner_cells, F{ *parameters, pair_enabled, cells, offset, m_ell_pos.data(), ell.nbh(), ell.count(), ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
+          block_parallel_for( inner_cells, F{ parms, pair_enabled, cells, offset, m_ell_pos.data(), nbh, count, ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
         }
       }
     }
