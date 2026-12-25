@@ -134,15 +134,17 @@ inline namespace coulombic_ewald
     double gf_b[pppm_constants::MAXORDER] = {};
     double sf_coeff[6] = {}; // ad : self force correction coefficients (LAMMPS sf_coeff)
 
-    // per local k point (replicated : whole mesh, x fastest ; distributed : local rows, see PPPMDecomposition) :
-    // influence function, k vectors (actual frame). Virial coefficients (LAMMPS vg) are computed from k when needed,
-    // see pppm_virial_coeffs
+    // diff ad only, per local k point (replicated : whole mesh, x fastest ; distributed : local rows, see
+    // PPPMDecomposition) : influence function, k vectors (actual frame). With diff ik, coulombic_pppm computes them
+    // itself, on the GPU when there is one (PPPMInfluenceFunc). Virial coefficients (LAMMPS vg) are computed from k
+    // when needed, see pppm_virial_coeffs
     onika::memory::CudaMMVector<double> greensfn;
     onika::memory::CudaMMVector<double> fkx, fky, fkz;
 
     PPPMDecomposition dec;
     bool mesh_distributed_user = false; // distributed mesh in use (several ranks, mesh_decomposition not replicated)
     onika::memory::CudaMMVector<int> krow_partner; // distributed : local row of -y for each local row
+    onika::memory::CudaMMVector<int> krows;        // distributed : global y of each local row
 
     inline size_t nfft() const { return size_t(nx) * size_t(ny) * size_t(nz); }
     inline size_t nk_local() const { return dec.distributed ? size_t(dec.nyl()) * nx * nz : nfft(); }
@@ -189,10 +191,10 @@ inline namespace coulombic_ewald
   }
 
   // (sin(x)/x)^n, LAMMPS MathSpecial::powsinxx
-  inline double pppm_powsinxx( double x, int n )
+  ONIKA_HOST_DEVICE_FUNC inline double pppm_powsinxx( double x, int n )
   {
     if( x == 0.0 ) return 1.0;
-    double ww = std::sin(x) / x;
+    double ww = sin(x) / x;
     double yy = 1.0;
     for( ; n != 0 ; n >>= 1, ww *= ww ) if( n & 1 ) yy *= ww;
     return yy;
@@ -430,14 +432,14 @@ inline namespace coulombic_ewald
     for( int l = 0 ; l < order ; l++ ) gf_b[l] *= gaminv;
   }
 
-  inline double pppm_gf_denom( const PPPMParameters& p, double x, double y, double z )
+  ONIKA_HOST_DEVICE_FUNC inline double pppm_gf_denom( const double* gf_b, int order, double x, double y, double z )
   {
     double sx = 0.0, sy = 0.0, sz = 0.0;
-    for( int l = p.order-1 ; l >= 0 ; l-- )
+    for( int l = order-1 ; l >= 0 ; l-- )
     {
-      sx = p.gf_b[l] + sx*x;
-      sy = p.gf_b[l] + sy*y;
-      sz = p.gf_b[l] + sz*z;
+      sx = gf_b[l] + sx*x;
+      sy = gf_b[l] + sy*y;
+      sz = gf_b[l] + sz*z;
     }
     const double s = sx*sy*sz;
     return s*s;
@@ -473,7 +475,7 @@ inline namespace coulombic_ewald
   }
 
   // H^-T . v : reciprocal vector in the actual frame for a lamda-space wave vector v
-  inline Vec3d pppm_reciprocal( const Mat3d& Hinv, double v0, double v1, double v2 )
+  ONIKA_HOST_DEVICE_FUNC inline Vec3d pppm_reciprocal( const Mat3d& Hinv, double v0, double v1, double v2 )
   {
     return Vec3d{ Hinv.m11*v0 + Hinv.m21*v1 + Hinv.m31*v2 ,
                   Hinv.m12*v0 + Hinv.m22*v1 + Hinv.m32*v2 ,
@@ -513,6 +515,8 @@ inline namespace coulombic_ewald
     const int order = p.order;
     const int twoorder = 2*order;
     const size_t nk = p.nk_local();
+    p.greensfn.resize( nk );
+    p.fkx.resize( nk ); p.fky.resize( nk ); p.fkz.resize( nk );
     std::vector<double> sfterms( 6*nk , 0.0 ); // per point self force terms, summed in point order afterwards (as LAMMPS)
 
     pppm_for_local_kpoints( p , [&]( size_t n, int k, int l, int m )
@@ -536,7 +540,7 @@ inline namespace coulombic_ewald
       const double sqk = qx*qx + qy*qy + qz*qz;
       if( sqk == 0.0 ) { p.greensfn[n] = 0.0; return; }
       const double numerator = (4.0*M_PI)/sqk;
-      const double gf = numerator*sx*sy*sz*wx*wy*wz/pppm_gf_denom( p , snx , sny , snz );
+      const double gf = numerator*sx*sy*sz*wx*wy*wz/pppm_gf_denom( p.gf_b , order , snx , sny , snz );
       p.greensfn[n] = gf;
 
       // self force pre-coefficients of this mesh point (LAMMPS compute_sf_precoeff)
@@ -581,70 +585,66 @@ inline namespace coulombic_ewald
     p.sf_coeff[4] = sf[4] * prez; p.sf_coeff[5] = sf[5] * prez * 2;
   }
 
-  // LAMMPS PPPM::setup_triclinic + compute_gf_ik_triclinic (the orthogonal formulas are the same algebra) :
   // volume dependent quantities, called at init and whenever the cell changes (mesh and g_ewald are kept)
   inline void pppm_setup( PPPMParameters& p, const Mat3d& H, MPI_Comm comm )
   {
-    using namespace pppm_constants;
     const RestrictedCell c = restricted_cell( H );
-    const Mat3d Hinv = inverse( H );
-    const int nx = p.nx, ny = p.ny, nz = p.nz;
-    const size_t nk = p.nk_local();
-    const double g = p.g_ewald;
-
-    const double vf = p.slab_volfactor;
     p.cell = H;
-    p.volume = c.lx * c.ly * ( c.lz * vf );
-
-    p.greensfn.resize( nk );
-    p.fkx.resize( nk ); p.fky.resize( nk ); p.fkz.resize( nk );
-    if( p.dec.distributed )
-    {
-      const int nyl = p.dec.nyl();
-      p.krow_partner.resize( nyl );
-      for( int li = 0 ; li < nyl ; li++ ) p.krow_partner[li] = p.dec.row_local[ ( ny - p.dec.rows()[li] ) % ny ];
-    }
-    else p.krow_partner.clear();
-
+    p.volume = c.lx * c.ly * ( c.lz * p.slab_volfactor );
     if( p.diff_ad )
     {
       if( ! is_diagonal( H ) ) ::onika::fatal_error() << "PPPM : diff ad requires an orthogonal cell" << std::endl;
       pppm_setup_ad( p , c , comm );
-      return;
+    }
+  }
+
+  // influence function and k vectors of one local mesh point, diff ik : LAMMPS PPPM::setup_triclinic +
+  // compute_gf_ik_triclinic (the orthogonal formulas are the same algebra)
+  struct PPPMInfluenceFunc
+  {
+    double * __restrict__ greensfn = nullptr;
+    double * __restrict__ fkx = nullptr;
+    double * __restrict__ fky = nullptr;
+    double * __restrict__ fkz = nullptr;
+    const int * __restrict__ krows = nullptr;  // distributed layout (l*nx+ix)*nz+iz : global y of each local row ; null : (iz*ny+iy)*nx+ix
+    Mat3d Hinv;
+    double gf_b[pppm_constants::MAXORDER] = {};
+    double g = 0.0, vf = 1.0;
+    int order = 5;
+    int nx = 0, ny = 0, nz = 0;
+    int nbx = 0, nby = 0, nbz = 0;             // aliasing sum bounds
+
+    PPPMInfluenceFunc() = default;
+    inline PPPMInfluenceFunc( const PPPMParameters& p )
+      : Hinv( inverse( p.cell ) ), g( p.g_ewald ), vf( p.slab_volfactor ), order( p.order ), nx( p.nx ), ny( p.ny ), nz( p.nz )
+    {
+      for( int l = 0 ; l < pppm_constants::MAXORDER ; l++ ) gf_b[l] = p.gf_b[l];
+      const double e = std::pow( -std::log(pppm_constants::EPS_HOC) , 0.25 );
+      double tmp[3] = { (g/(M_PI*nx)) * e , (g/(M_PI*ny)) * e , (g/(M_PI*nz)) * e };
+      pppm_lamda2xT( restricted_cell( p.cell ) , tmp , tmp );
+      tmp[2] *= vf; // slab : alias sum bound on the extended z length, as LAMMPS
+      nbx = static_cast<int>( tmp[0] ); nby = static_cast<int>( tmp[1] ); nbz = static_cast<int>( tmp[2] );
     }
 
-    double tmp[3] = { (g/(M_PI*nx)) * std::pow(-std::log(EPS_HOC),0.25) ,
-                      (g/(M_PI*ny)) * std::pow(-std::log(EPS_HOC),0.25) ,
-                      (g/(M_PI*nz)) * std::pow(-std::log(EPS_HOC),0.25) };
-    pppm_lamda2xT( c , tmp , tmp );
-    tmp[2] *= vf; // slab : alias sum bound on the extended z length, as LAMMPS
-    const int nbx = static_cast<int>( tmp[0] );
-    const int nby = static_cast<int>( tmp[1] );
-    const int nbz = static_cast<int>( tmp[2] );
-    const int twoorder = 2 * p.order;
-
-    pppm_for_local_kpoints( p , [&]( size_t n, int k, int l, int m )
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t n ) const
     {
+      int k, l, m;
+      if( krows != nullptr ) { m = n % nz; const int c = n / nz; k = c % nx; l = krows[ c / nx ]; }
+      else { k = n % nx; const int c = n / nx; l = c % ny; m = c / ny; }
+      const int twoorder = 2 * order;
       const int mper = m - nz*(2*m/nz);
-      const double snz = std::pow( std::sin(M_PI*mper/nz) , 2 );
       const int lper = l - ny*(2*l/ny);
-      const double sny = std::pow( std::sin(M_PI*lper/ny) , 2 );
       const int kper = k - nx*(2*k/nx);
-      const double snx = std::pow( std::sin(M_PI*kper/nx) , 2 );
+      const double sz0 = sin(M_PI*mper/nz), sy0 = sin(M_PI*lper/ny), sx0 = sin(M_PI*kper/nx);
 
       Vec3d fk = pppm_reciprocal( Hinv , 2.0*M_PI*kper , 2.0*M_PI*lper , 2.0*M_PI*mper );
       if( vf != 1.0 ) fk.z /= vf; // slab : z extended cell (c along z, see pppm_init_parameters)
-      p.fkx[n] = fk.x; p.fky[n] = fk.y; p.fkz[n] = fk.z;
+      fkx[n] = fk.x; fky[n] = fk.y; fkz[n] = fk.z;
       const double sqk = fk.x*fk.x + fk.y*fk.y + fk.z*fk.z;
+      if( sqk == 0.0 ) { greensfn[n] = 0.0; return; }
 
-      if( sqk == 0.0 )
-      {
-        p.greensfn[n] = 0.0;
-        return;
-      }
-
-      const double numerator = FOUR_PI_LMP / sqk;
-      const double denominator = pppm_gf_denom( p , snx , sny , snz );
+      const double numerator = pppm_constants::FOUR_PI_LMP / sqk;
+      const double denominator = pppm_gf_denom( gf_b , order , sx0*sx0 , sy0*sy0 , sz0*sz0 );
       double sum1 = 0.0;
       for( int ax = -nbx ; ax <= nbx ; ax++ )
       {
@@ -660,18 +660,15 @@ inline namespace coulombic_ewald
             const double qx = fk.x + b.x;
             const double qy = fk.y + b.y;
             const double qz = fk.z + b.z;
-            const double sx = std::exp( -0.25 * (qx/g)*(qx/g) );
-            const double sy = std::exp( -0.25 * (qy/g)*(qy/g) );
-            const double sz = std::exp( -0.25 * (qz/g)*(qz/g) );
             const double dot1 = fk.x*qx + fk.y*qy + fk.z*qz;
             const double dot2 = qx*qx + qy*qy + qz*qz;
-            sum1 += ( dot1/dot2 ) * sx*sy*sz * wx*wy*wz;
+            sum1 += ( dot1/dot2 ) * exp( -0.25 * dot2 / (g*g) ) * wx*wy*wz;
           }
         }
       }
-      p.greensfn[n] = numerator * sum1 / denominator;
-    } );
-  }
+      greensfn[n] = numerator * sum1 / denominator;
+    }
+  };
 
   // LAMMPS auto_slab_volfactor (kspace_modify slab auto) : vacuum large enough for the lateral and reciprocal decay lengths
   inline double pppm_auto_slab_volfactor( double force_tolerance, double alpha, double xprd, double yprd, double zprd )
@@ -771,6 +768,15 @@ inline namespace coulombic_ewald
     MPI_Comm_rank( comm , &rank );
     p.mesh_distributed_user = mesh_distributed;
     pppm_make_decomposition( p.dec , mesh_distributed , nprocs , rank , p.nx , p.ny , p.nz );
+    p.krow_partner.clear();
+    p.krows.clear();
+    if( mesh_distributed )
+    {
+      const int nyl = p.dec.nyl();
+      p.krows.assign( p.dec.rows() , p.dec.rows() + nyl );
+      p.krow_partner.resize( nyl );
+      for( int li = 0 ; li < nyl ; li++ ) p.krow_partner[li] = p.dec.row_local[ ( p.ny - p.krows[li] ) % p.ny ];
+    }
 
     pppm_compute_gf_denom( p );
     pppm_compute_rho_coeff( p );

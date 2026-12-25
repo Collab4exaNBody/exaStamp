@@ -1,6 +1,8 @@
-# Several GPUs: ghost buffers are packed in GPU memory and given to MPI directly, without a copy through the host.
+# Several GPUs: ghost buffers and PPPM meshes are packed in GPU memory and given to MPI directly, without a copy through the host.
 # Needs a GPU-aware MPI. Cray MPICH: export MPICH_GPU_SUPPORT_ENABLED=1, otherwise the run fails.
 update_ghost_config:
   update_ghost_config:
     gpu_buffer_pack: true
     staging_buffer: false
+coulombic_pppm:
+  gpu_aware_mpi: true
