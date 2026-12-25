@@ -844,6 +844,7 @@ consumers of the graph must be ELL kernels: the chunk neighbor streams stay empt
         ++ m_nb_redo;
       }
       chunk_neighbors->m_max_neighbors = ell.m_width;
+      ++ chunk_neighbors->m_build_id;   // for the consumers that cache data derived from the lists
       ell.m_ncells = n_cells;
       ell.m_gl = 0;
       ell.m_chunk_neighbors = static_cast<const void*>( chunk_neighbors.get_pointer() );

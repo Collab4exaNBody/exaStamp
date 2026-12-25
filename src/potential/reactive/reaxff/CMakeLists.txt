@@ -22,11 +22,15 @@ set(exaStampReaxFF_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 set(exaStampReaxFF_INCLUDE_DIRS ${EXASTAMP_REACTIVE_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
 onika_add_plugin(exaStampReaxFF ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Every ReaxFF kernel is launched with 128-thread blocks (onika's default). Without a bound, the compiler assumes up to
+# Every ReaxFF kernel is launched with onika's default block size (ONIKA_CU_MAX_THREADS_PER_BLOCK, 128). Without a bound, the compiler assumes up to
 # 1024 threads per block and caps a kernel at 128 VGPRs on CDNA: the torsion and valence angle kernels then spill 1.1 kB
 # and 0.6 kB per thread to scratch. The bound lets them use the registers they need.
+set(EXASTAMP_REAXFF_BLOCK_SIZE 128)
+if("${ONIKA_COMPILE_DEFINITIONS}" MATCHES "ONIKA_CU_MAX_THREADS_PER_BLOCK=([0-9]+)")
+  set(EXASTAMP_REAXFF_BLOCK_SIZE ${CMAKE_MATCH_1})
+endif()
 if(exaStampReaxFF_PLUGIN_LIB AND TARGET ${exaStampReaxFF_PLUGIN_LIB})
-  target_compile_options(${exaStampReaxFF_PLUGIN_LIB} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:--gpu-max-threads-per-block=128>)
+  target_compile_options(${exaStampReaxFF_PLUGIN_LIB} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:--gpu-max-threads-per-block=${EXASTAMP_REAXFF_BLOCK_SIZE}>)
 endif()
 
 # gfx90a (MI250X): without -munsafe-fp-atomics, FP64 atomic adds are compare-and-swap loops (gfx942 uses the hardware

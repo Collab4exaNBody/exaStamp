@@ -134,6 +134,8 @@ namespace exaStamp
     ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
     ADD_SLOT( EllNeighborsCache         , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
+    bool m_species_checked = false;   // the warning about species without MEAM interaction is printed once
+
   public:
     inline std::string documentation() const override final
     {
@@ -146,6 +148,18 @@ namespace exaStamp
 
     inline void execute() override final
     {
+      // names of the species in the potential
+      std::vector<int> element( species->size(), -1 );
+      for(size_t s=0;s<species->size();s++)
+      {
+        const std::string ff = species->at(s).FFname();
+        const std::string name = ff.empty() ? species->at(s).name() : ff;
+        for(size_t a=0;a<meam_alloy_elements->size();a++) if( element[s] < 0 && meam_alloy_elements->at(a) == name ) element[s] = int(a);
+        // on purpose with several potentials, else a wrong name in the input
+        if( element[s] < 0 && ! m_species_checked ) lout << "Warning: meam_alloy_force: species " << name << " is not in the elements of the MEAM potential, it has no MEAM interaction" << std::endl;
+      }
+      if( ! species->empty() ) m_species_checked = true;
+
       if( grid->number_of_cells() == 0 ) return;
       using CellsT = typename GridT::CellParticles;
       const reactive::OnikaLauncher<MeamAlloyForce> pec{ this };
@@ -153,14 +167,6 @@ namespace exaStamp
       if( wk.pot.empty() ) fatal_error() << "meam_alloy_force: meam_alloy_init is needed in init_parameters" << std::endl;
       if( *ghost_dist_max < wk.pot[0].Rcut * ( 1.0 - 1.0e-12 ) )
         fatal_error() << "meam_alloy_force: ghost layer " << *ghost_dist_max << " < " << wk.pot[0].Rcut << ", set by meam_alloy_init" << std::endl;
-
-      std::vector<int> element( species->size(), -1 );
-      for(size_t s=0;s<species->size();s++)
-      {
-        const std::string ff = species->at(s).FFname();
-        const std::string name = ff.empty() ? species->at(s).name() : ff;
-        for(size_t a=0;a<meam_alloy_elements->size();a++) if( element[s] < 0 && meam_alloy_elements->at(a) == name ) element[s] = int(a);
-      }
 
       reactive::BondListOptions opt;
       opt.reverse = false;

@@ -362,6 +362,13 @@ namespace exaStamp
       return;
     }
 
+    // the pair loop below decodes the chunk neighbor streams, which chunk_neighbors_ell leaves empty
+    if( ell_ctx.cache != nullptr && ell_ctx.cache->state().m_direct && ell_ctx.cache->state().m_chunk_neighbors == static_cast<const void*>( &chunk_neighbors ) )
+    {
+      fatal_error() << ell_ctx.caller << ": the neighbor lists of chunk_neighbors_ell can only be used here on a GPU, with full lists (use_symmetry: false), "
+                    << "without pair weights and with chunk_neighbors_build_counter. Use chunk_neighbors_impl: chunk_neighbors or chunk_neighbors_gpu instead." << std::endl;
+    }
+
     auto run = [&]( auto cp_locks , auto cp_weight , auto use_sym_tag , auto energy_tag )
     {
       static constexpr bool UseSym = decltype(use_sym_tag)::value;
