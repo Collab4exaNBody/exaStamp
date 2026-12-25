@@ -51,7 +51,7 @@ namespace exaStamp
   }
 
   // Force-only r^2 form, used by lj_compute_force_ell on the steps that need no energy nor virial
-  // (USTAMP_POTENTIAL_FORCE_R2 in potential.h). Same formula as LAMMPS lj/cut: one division, no square root.
+  // (USTAMP_POTENTIAL_FORCE_R2 in potential.h). One division, no square root.
   // lj_force_r2 returns (dE/dr)/r, the de/r of lj_compute_energy: f_i += lj_force_r2(d2) * (r_j - r_i).
   struct LennardJonesR2Parms
   {

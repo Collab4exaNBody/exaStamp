@@ -53,7 +53,7 @@ struct ZBLParms
   double r1;
   double rc;
   bool fp32 = false;   // optional key fp32: evaluate the pair function in single precision (r, force and energy
-                       // accumulation stay in double), like LAMMPS-KOKKOS mixed precision
+                       // accumulation stay in double)
 
   static constexpr double pzbl = 0.23;
   static constexpr double a0 = 0.46850;

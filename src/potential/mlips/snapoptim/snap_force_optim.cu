@@ -18,8 +18,7 @@ under the License.
 */
 
 // snap_force_optim: SNAP forces (and energies, virials) with a staged, GPU-oriented formulation, after the
-// optimisation study of Gayatri et al., "Rapid Exploration of Optimization Strategies on Advanced
-// Architectures using TestSNAP and LAMMPS" (arXiv:2011.12875): adjoint refactorisation (Y = dE/dU, no Z or
+// optimisation study of Gayatri et al. (arXiv:2011.12875): adjoint refactorisation (Y = dE/dU, no Z or
 // dB storage), separate kernels per stage, cooperative computation of each level of the U recursion in block
 // shared memory, symmetry-halved Y and dU, force contraction fused with the dU recursion.
 // Same physics, inputs and outputs as snap_force_fp64 (linear SNAP, one or several species without chemflag).

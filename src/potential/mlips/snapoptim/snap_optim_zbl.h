@@ -18,8 +18,8 @@ under the License.
 */
 #pragma once
 
-// Optional ZBL repulsion of snap_force_optim (slot zbl: { r1, rc }), same function as zbl_multi_force (pair_potentials/zbl,
-// LAMMPS pair_style zbl): ZBL screened Coulomb, brought to zero (value, first and second derivatives) between r1 and rc.
+// Optional ZBL repulsion of snap_force_optim (slot zbl: { r1, rc }), same function as zbl_multi_force (pair_potentials/zbl):
+// ZBL screened Coulomb, brought to zero (value, first and second derivatives) between r1 and rc.
 // It uses the packed positions, the neighbor index list and the accumulators of the SNAP kernels: no other pack, list
 // or unpack. The SNAP pair list cannot be used, it stops at the SNAP cutoff, which may be shorter than rc.
 

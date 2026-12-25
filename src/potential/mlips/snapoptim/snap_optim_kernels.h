@@ -1070,8 +1070,8 @@ namespace exaStamp
     // u_columns): one thread per (neighbor, column mb <= J). The thread walks the levels j = 1..2J holding one
     // full row of the level in registers: row min(mb, j/2). Row mb of level j only needs row mb of level j-1, or,
     // when j = 2mb (the row enters the stored half), row mb-1 of level j-1 mirrored by the symmetry
-    // u(j-ma,j-mb) = (-1)^(ma+mb) conj(u(ma,mb)). No shared memory and no barrier in the recursion (the ordering
-    // of LAMMPS-KOKKOS's ComputeUi); the rows below mb are recomputed by every thread (45 elements per thread and
+    // u(j-ma,j-mb) = (-1)^(ma+mb) conj(u(ma,mb)). No shared memory and no barrier in the recursion;
+    // the rows below mb are recomputed by every thread (45 elements per thread and
     // 225 per neighbor for 2J=8, instead of 155). The thread stores the half elements of its own row; they are
     // summed over the neighbors of the block after a single barrier and added atomically to the accumulator.
 #   if defined(ONIKA_CUDA_VERSION) && ! defined(ONIKA_HIP_VERSION)
@@ -2587,7 +2587,7 @@ namespace exaStamp
     // by level j (inner loop): element (j,ma,mb) only needs row mb of level j-1, or, for the first element of a
     // column (j = 2mb), row mb-1 of level 2mb-1, kept from the previous column. Both rows live in registers (one
     // element per lane) and the recursion sources are read from the neighbor lanes by shuffles: no shared memory
-    // for u / du, no block barrier in the recursion (LAMMPS-KOKKOS's ComputeFusedDeidrj ordering). Same recipes,
+    // for u / du, no block barrier in the recursion. Same recipes,
     // so the same arithmetic per element as the level-by-level kernels.
 #   ifdef ONIKA_HIP_VERSION
     static inline constexpr int RowWarpSize = 64;   // same value in the host and device compilation passes
