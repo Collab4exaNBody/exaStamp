@@ -21,6 +21,7 @@ under the License.
 #include <onika/math/basic_types_operators.h>
 #include <exanb/compute/compute_cell_particles.h>
 #include <exaStamp/particle_species/particle_specie.h>
+#include <exaStamp/potential/coulombic/species_charges.h>
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_factory.h>
 #include <onika/scg/operator_slot.h>
@@ -52,10 +53,10 @@ inline namespace coulombic_ewald
   using onika::memory::DEFAULT_ALIGNMENT;
 
   template<bool PerAtomCharge, class ChargeOrTypeT>
-  ONIKA_HOST_DEVICE_FUNC static inline double ewald_particle_charge( const ParticleSpecie* __restrict__ species, ChargeOrTypeT ct )
+  ONIKA_HOST_DEVICE_FUNC static inline double ewald_particle_charge( const SpeciesCharges& type_charge, ChargeOrTypeT ct )
   {
     if constexpr ( PerAtomCharge ) return ct;
-    else return species[ct].m_charge;
+    else return type_charge[ct];
   }
 
   ONIKA_HOST_DEVICE_FUNC static inline Complexd ewald_cmul( const Complexd& a , const Complexd& b )
@@ -106,7 +107,7 @@ inline namespace coulombic_ewald
   template<bool PerAtomCharge>
   struct EwaldTableFunc
   {
-    const ParticleSpecie * __restrict__ m_species = nullptr;
+    SpeciesCharges m_type_charge;
     const size_t * __restrict__ m_offset = nullptr;
     EwaldTable m_table;
     Vec3d m_bmin;
@@ -118,7 +119,7 @@ inline namespace coulombic_ewald
     inline void operator () ( size_t cell, unsigned int p, double rx, double ry, double rz, ChargeOrTypeT ct ) const
     {
       const size_t a = m_offset[cell] + p;
-      m_q[a] = ewald_particle_charge<PerAtomCharge>( m_species , ct );
+      m_q[a] = ewald_particle_charge<PerAtomCharge>( m_type_charge , ct );
       const double u[3] = { ( rx - m_bmin.x ) * m_inv_size.x , ( ry - m_bmin.y ) * m_inv_size.y , ( rz - m_bmin.z ) * m_inv_size.z };
       const int off[3] = { 0 , m_table.oy , m_table.oz };
       for(int d=0;d<3;d++)
@@ -603,7 +604,7 @@ inline namespace coulombic_ewald
       auto compute_tables = [&]( auto per_atom_charge_tag , auto charge_or_type )
       {
         static constexpr bool PerAtomCharge = decltype(per_atom_charge_tag)::value;
-        EwaldTableFunc<PerAtomCharge> table_func = { species->data() , m_offset.data() , table ,
+        EwaldTableFunc<PerAtomCharge> table_func = { *species , m_offset.data() , table ,
                                                      domain->bounds().bmin , Vec3d{ 1.0/bsize.x , 1.0/bsize.y , 1.0/bsize.z } ,
                                                      m_q.data() };
         compute_cell_particles( *grid , false , table_func , onika::make_flat_tuple(rx,ry,rz,charge_or_type) , parallel_execution_context() );

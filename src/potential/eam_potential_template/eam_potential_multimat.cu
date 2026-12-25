@@ -290,7 +290,7 @@ namespace exaStamp
       const IJK dims = grid->dimension();
       const ssize_t gl = grid->ghost_layers();
       const size_t * offset = grid->cell_particle_offset_data();
-      auto cells = grid->cells();
+      auto cells = grid->kernel_cells( on_gpu );
       using CellsT = decltype(cells);
       if( on_gpu ) grid->check_cells_are_gpu_addressable();
       m_ell_pos.reserve( nall , on_gpu );
@@ -321,7 +321,7 @@ namespace exaStamp
       {
         auto vir_field = grid->field_accessor(field::virial);
         using VirFieldT = decltype(vir_field);
-        auto acc = grid->cells_accessor();
+        auto acc = grid->kernel_cells_accessor( on_gpu );
         using AccT = decltype(acc);
         if( log_energy )
         {
