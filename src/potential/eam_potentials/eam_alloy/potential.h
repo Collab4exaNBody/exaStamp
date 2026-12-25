@@ -27,6 +27,7 @@ under the License.
 
 #define USTAMP_POTENTIAL_EAM_MM_INIT_TYPES(p,nt,pe) (p).initialize_types_table( nt , pe )
 #define USTAMP_POTENTIAL_EAM_MM_FORCE eam_alloy_mm_force
+#define USTAMP_POTENTIAL_EAM_KERNEL_TABLES EamAlloyKernelTables // tables of the pair kernels in device memory
 #define USTAMP_POTENTIAL_EAM_EMB eam_alloy_fEmbed
 #define USTAMP_POTENTIAL_EAM_EMB_DERIV eam_alloy_fEmbed_deriv
 #define USTAMP_POTENTIAL_EAM_RHO_NODERIV eam_alloy_rho_noderiv

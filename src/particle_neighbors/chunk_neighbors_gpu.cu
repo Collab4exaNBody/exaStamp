@@ -77,10 +77,31 @@ namespace exaStamp
 {
   using namespace exanb;
 
+  // positions by flat particle index, in device memory on GPU: the kernels below read them for each pair tested, and
+  // the cells are in host memory on a discrete GPU without device mirror
+  struct alignas(32) NbhPackedPosition { double x, y, z, pad; };
+
+  template<class CellT>
+  struct NbhPackFunctor
+  {
+    const CellT * m_cells = nullptr;
+    const uint64_t * m_particle_start = nullptr;
+    NbhPackedPosition * m_pos = nullptr;
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t c ) const
+    {
+      const uint64_t start = m_particle_start[c];
+      const unsigned int n = m_particle_start[c+1] - start;
+      const double * __restrict__ rx = m_cells[c][ field::rx ];
+      const double * __restrict__ ry = m_cells[c][ field::ry ];
+      const double * __restrict__ rz = m_cells[c][ field::rz ];
+      for(unsigned int p=ONIKA_CU_THREAD_IDX; p<n; p+=ONIKA_CU_BLOCK_SIZE) m_pos[start+p] = NbhPackedPosition{ rx[p] , ry[p] , rz[p] , 0.0 };
+    }
+  };
+
   // Ell = true (operator chunk_neighbors_ell): no streams, the neighbors are written as flat particle indices into
   // an ELL list ([slot * m_ell_stride + particle], same order as the streams), with their count; m_ell_max gets the
   // largest count (the list is redone wider if it exceeds m_ell_width).
-  template<class CellT, bool Fill, bool Ell=false>
+  template<bool Fill, bool Ell=false>
   struct ChunkNeighborsGpuFunctor
   {
     uint32_t * m_ell_nbh = nullptr;
@@ -89,7 +110,7 @@ namespace exaStamp
     unsigned int m_ell_width = 0;
     unsigned int * m_ell_max = nullptr;
 
-    const CellT * m_cells = nullptr;
+    const NbhPackedPosition * m_pos = nullptr;
     IJK m_dims = {0,0,0};
     ssize_t m_ghost_layers = 0;
     ssize_t m_max_gap = 1;
@@ -152,7 +173,7 @@ namespace exaStamp
 
     ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t cell_a ) const
     {
-      const unsigned int n_a = m_cells[cell_a].size();
+      const unsigned int n_a = m_particle_start[cell_a+1] - m_particle_start[cell_a];
       if( n_a == 0 ) return;
 
       const IJK loc_a = grid_index_to_ijk( m_dims , cell_a );
@@ -163,10 +184,6 @@ namespace exaStamp
       const ssize_t ej = ( loc_a.j + m_max_gap < m_dims.j - 1 ) ? loc_a.j + m_max_gap : m_dims.j - 1;
       const ssize_t ek = ( loc_a.k + m_max_gap < m_dims.k - 1 ) ? loc_a.k + m_max_gap : m_dims.k - 1;
 
-      const double * __restrict__ rx_a = m_cells[cell_a][ field::rx ];
-      const double * __restrict__ ry_a = m_cells[cell_a][ field::ry ];
-      const double * __restrict__ rz_a = m_cells[cell_a][ field::rz ];
-
       const size_t offset_table_words = ( m_num_offset_tables >= 1 ) ? ( ( n_a + 1 ) * 2 + ( m_dual_offset ? n_a * 2 : 0 ) ) : 0 ;
       uint16_t * cell_stream = nullptr;
       if constexpr ( Fill ) { cell_stream = m_cell_streams[cell_a]; }
@@ -174,9 +191,10 @@ namespace exaStamp
       for( unsigned int p_a = ONIKA_CU_THREAD_IDX ; p_a < n_a ; p_a += ONIKA_CU_BLOCK_SIZE )
       {
         const uint64_t gp = m_particle_start[cell_a] + p_a;
-        const double xa = rx_a[p_a];
-        const double ya = ry_a[p_a];
-        const double za = rz_a[p_a];
+        const NbhPackedPosition pos_a = m_pos[gp];
+        const double xa = pos_a.x;
+        const double ya = pos_a.y;
+        const double za = pos_a.z;
 
         uint16_t * out = nullptr;
         uint32_t pos = 1; // word 0 holds the neighbor cell counter
@@ -196,7 +214,8 @@ namespace exaStamp
           const IJK loc_b = { ib, jb, kb };
           if( m_skip_ghosts && is_ghost(loc_b) ) continue;
           const uint64_t cell_b = grid_ijk_to_index( m_dims , loc_b );
-          const unsigned int n_b = m_cells[cell_b].size();
+          const uint64_t start_b = m_particle_start[cell_b];
+          const unsigned int n_b = m_particle_start[cell_b+1] - start_b;
           if( n_b == 0 ) continue;
           ++ n_box_tests;
           const bool cell_out = m_prune && box_out_of_range( m_cell_bbox + cell_b * 6 , xa, ya, za );
@@ -218,9 +237,7 @@ namespace exaStamp
             continue;
           }
 
-          const double * __restrict__ rx_b = m_cells[cell_b][ field::rx ];
-          const double * __restrict__ ry_b = m_cells[cell_b][ field::ry ];
-          const double * __restrict__ rz_b = m_cells[cell_b][ field::rz ];
+          const NbhPackedPosition * __restrict__ pos_b = m_pos + start_b;
           const uint16_t cell_b_enc = encode_cell_index( loc_b - loc_a );
 
           size_t sgstart_b = 0;
@@ -244,14 +261,15 @@ namespace exaStamp
           {
             if( cell_a == cell_b && p_a == p_b ) continue;
             if( m_half_symmetric && ( cell_a < cell_b || ( cell_a == cell_b && p_a < p_b ) ) ) continue;
-            const Vec3d d = { xa - rx_b[p_b] , ya - ry_b[p_b] , za - rz_b[p_b] };
+            const NbhPackedPosition b = pos_b[p_b];
+            const Vec3d d = { xa - b.x , ya - b.y , za - b.z };
             const Vec3d dr = m_xform_identity ? d : m_xform * d;
             const double d2 = dr.x*dr.x + dr.y*dr.y + dr.z*dr.z;
             if( !( d2 > 0.0 && d2 <= m_rcut2 ) ) continue;
             if constexpr ( Ell )
             {
               const uint32_t slot = n_nbh + cnt;
-              if( slot < m_ell_width ) m_ell_nbh[ size_t(slot) * m_ell_stride + gp ] = static_cast<uint32_t>( m_particle_start[cell_b] + p_b );
+              if( slot < m_ell_width ) m_ell_nbh[ size_t(slot) * m_ell_stride + gp ] = static_cast<uint32_t>( start_b + p_b );
             }
             if( cnt == 0 )
             {
@@ -309,22 +327,22 @@ namespace exaStamp
   // Bounding boxes (grid frame) of the particles of each cell and of each of its AMR sub-cells.
   // Real particle extents are used, not the geometric sub-cell boxes : rebuild_amr clamps particles
   // lying slightly outside their cell into the border sub-cells.
-  template<class CellT>
   struct SubCellBBoxFunctor
   {
     static inline constexpr double EMPTY = 1.0e150; // empty box : lo=+EMPTY, hi=-EMPTY, always out of range
-    const CellT * m_cells = nullptr;
+    const uint64_t * m_particle_start = nullptr;
+    const NbhPackedPosition * m_pos = nullptr;
     const size_t * m_sg_start = nullptr;
     const uint32_t * m_sg_cells = nullptr;
     double * m_cell_bbox = nullptr;
     double * m_sub_bbox = nullptr;
 
-    ONIKA_HOST_DEVICE_FUNC static inline void range_bbox( const double* rx, const double* ry, const double* rz, unsigned int s, unsigned int e, double * b )
+    ONIKA_HOST_DEVICE_FUNC static inline void range_bbox( const NbhPackedPosition* pos, unsigned int s, unsigned int e, double * b )
     {
       double b0=EMPTY, b1=EMPTY, b2=EMPTY, b3=-EMPTY, b4=-EMPTY, b5=-EMPTY;
       for(unsigned int p=s;p<e;p++)
       {
-        const double x=rx[p], y=ry[p], z=rz[p];
+        const double x=pos[p].x, y=pos[p].y, z=pos[p].z;
         b0 = ( x < b0 ) ? x : b0;  b3 = ( x > b3 ) ? x : b3;
         b1 = ( y < b1 ) ? y : b1;  b4 = ( y > b4 ) ? y : b4;
         b2 = ( z < b2 ) ? z : b2;  b5 = ( z > b5 ) ? z : b5;
@@ -334,10 +352,8 @@ namespace exaStamp
 
     ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t c ) const
     {
-      const unsigned int n = m_cells[c].size();
-      const double * __restrict__ rx = m_cells[c][ field::rx ];
-      const double * __restrict__ ry = m_cells[c][ field::ry ];
-      const double * __restrict__ rz = m_cells[c][ field::rz ];
+      const unsigned int n = m_particle_start[c+1] - m_particle_start[c];
+      const NbhPackedPosition * __restrict__ pos = m_pos + m_particle_start[c];
       size_t sgstart = 0;
       unsigned int n_sub = 1;
       if( m_sg_start != nullptr ) { sgstart = m_sg_start[c]; n_sub = m_sg_start[c+1] - sgstart + 1; }
@@ -345,9 +361,9 @@ namespace exaStamp
       {
         const unsigned int ps = ( s > 0 ) ? m_sg_cells[ sgstart + s - 1 ] : 0;
         const unsigned int pe = ( s + 1 < n_sub ) ? m_sg_cells[ sgstart + s ] : n;
-        range_bbox( rx, ry, rz, ps, pe, m_sub_bbox + ( sgstart + c + s ) * 6 );
+        range_bbox( pos, ps, pe, m_sub_bbox + ( sgstart + c + s ) * 6 );
       }
-      if( ONIKA_CU_THREAD_IDX == 0 ) range_bbox( rx, ry, rz, 0, n, m_cell_bbox + c * 6 );
+      if( ONIKA_CU_THREAD_IDX == 0 ) range_bbox( pos, 0, n, m_cell_bbox + c * 6 );
     }
   };
 
@@ -386,13 +402,18 @@ namespace onika
 {
   namespace parallel
   {
-    template<class CellT, bool Fill, bool Ell>
-    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<CellT,Fill,Ell> >
+    template<bool Fill, bool Ell>
+    struct BlockParallelForFunctorTraits< exaStamp::ChunkNeighborsGpuFunctor<Fill,Ell> >
     {
       static inline constexpr bool CudaCompatible = true;
     };
     template<class CellT>
-    struct BlockParallelForFunctorTraits< exaStamp::SubCellBBoxFunctor<CellT> >
+    struct BlockParallelForFunctorTraits< exaStamp::NbhPackFunctor<CellT> >
+    {
+      static inline constexpr bool CudaCompatible = true;
+    };
+    template<>
+    struct BlockParallelForFunctorTraits< exaStamp::SubCellBBoxFunctor >
     {
       static inline constexpr bool CudaCompatible = true;
     };
@@ -402,6 +423,46 @@ namespace onika
 namespace exaStamp
 {
   using namespace exanb;
+
+  // what the kernels read for each pair or box test, in device memory on GPU
+  struct NbhKernelInputs
+  {
+    EllBuffer<NbhPackedPosition> m_pos;
+    EllBuffer<uint64_t> m_start;
+    EllBuffer<size_t> m_sg_start;
+    EllBuffer<uint32_t> m_sg_cells;
+    EllBuffer<double> m_cell_bbox;
+    EllBuffer<double> m_sub_bbox;
+
+    // fills the inputs of func. particle_start: n_cells+1 values. make_pec(name): execution context of a kernel
+    template<class CellT, class FuncT, class MakePecT>
+    inline void prepare( FuncT& func, const CellT * cells, size_t n_cells, const uint64_t * particle_start, size_t n_particles,
+                         const AmrGrid& amr, bool prune, bool on_gpu, MakePecT && make_pec )
+    {
+      func.m_particle_start = ell_copy( m_start, particle_start, n_cells+1, on_gpu, make_pec("chunk_nbh_copy") );
+      m_pos.reserve( n_particles , on_gpu );
+      onika::parallel::block_parallel_for( n_cells , NbhPackFunctor<CellT>{ cells , func.m_particle_start , m_pos.data() } , make_pec("chunk_nbh_pack") );
+      func.m_pos = m_pos.data();
+      // sub-cell pruning setup : AMR sub-cells if available, otherwise one sub-cell per cell
+      const bool amr_ok = amr.sub_grid_start().size() == n_cells + 1 && ! amr.sub_grid_cells().empty();
+      size_t n_sub_total = n_cells;
+      if( amr_ok )
+      {
+        n_sub_total += amr.sub_grid_start()[n_cells];
+        func.m_sg_start = ell_copy( m_sg_start, amr.sub_grid_start().data(), n_cells+1, on_gpu, make_pec("chunk_nbh_copy") );
+        func.m_sg_cells = ell_copy( m_sg_cells, amr.sub_grid_cells().data(), amr.sub_grid_cells().size(), on_gpu, make_pec("chunk_nbh_copy") );
+      }
+      if( prune )
+      {
+        m_cell_bbox.reserve( n_cells * 6 , on_gpu );
+        m_sub_bbox.reserve( n_sub_total * 6 , on_gpu );
+        onika::parallel::block_parallel_for( n_cells , SubCellBBoxFunctor{ func.m_particle_start, func.m_pos, func.m_sg_start, func.m_sg_cells, m_cell_bbox.data(), m_sub_bbox.data() } , make_pec("chunk_nbh_bbox") );
+      }
+      func.m_cell_bbox = m_cell_bbox.data();
+      func.m_sub_bbox = m_sub_bbox.data();
+      func.m_prune = prune;
+    }
+  };
 
   template<typename GridT>
   struct ChunkNeighborsGpu : public OperatorNode
@@ -427,11 +488,10 @@ namespace exaStamp
     onika::memory::CudaMMVector<uint32_t> m_nbh_count;
     onika::memory::CudaMMVector<uint32_t> m_sym_count;
     onika::memory::CudaMMVector<uint32_t> m_stream_pos;
-    onika::memory::CudaMMVector<double> m_cell_bbox;
     onika::memory::CudaMMVector<uint32_t> m_pair_tests;
     onika::memory::CudaMMVector<uint32_t> m_box_tests;
     onika::memory::CudaMMVector<uint32_t> m_warp_tests;
-    onika::memory::CudaMMVector<double> m_sub_bbox;
+    NbhKernelInputs m_inputs;
     size_t m_pool_reused = 0;        // builds that kept the stream pool
     size_t m_pool_reallocated = 0;   // builds that reallocated it
 
@@ -514,8 +574,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       m_sym_count.resize( n_particles );
       m_stream_pos.resize( n_particles );
 
-      ChunkNeighborsGpuFunctor<CellT,false> count_func = {};
-      count_func.m_cells = cells;
+      ChunkNeighborsGpuFunctor<false> count_func = {};
       count_func.m_dims = dims;
       count_func.m_ghost_layers = grid->ghost_layers();
       count_func.m_max_gap = amr_grid_pairs->cell_layers();
@@ -526,30 +585,13 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       count_func.m_skip_ghosts = config->skip_ghosts;
       count_func.m_dual_offset = config->dual_particle_offset;
       count_func.m_num_offset_tables = num_offset_tables;
-      count_func.m_particle_start = m_particle_start.data();
       count_func.m_stream_words = m_stream_words.data();
       count_func.m_nbh_count = m_nbh_count.data();
       count_func.m_sym_count = m_sym_count.data();
 
-      // sub-cell pruning setup : AMR sub-cells if available, otherwise one sub-cell per cell
-      const bool amr_ok = amr->sub_grid_start().size() == n_cells + 1 && ! amr->sub_grid_cells().empty();
-      const size_t * sg_start = amr_ok ? amr->sub_grid_start().data() : nullptr;
-      const uint32_t * sg_cells = amr_ok ? amr->sub_grid_cells().data() : nullptr;
-      const size_t n_sub_total = amr_ok ? ( amr->sub_grid_start()[n_cells] + n_cells ) : n_cells;
-      if( *subcell_pruning )
-      {
-        m_cell_bbox.resize( n_cells * 6 );
-        m_sub_bbox.resize( n_sub_total * 6 );
-        SubCellBBoxFunctor<CellT> bbox_func = { cells, sg_start, sg_cells, m_cell_bbox.data(), m_sub_bbox.data() };
-        onika::parallel::block_parallel_for( n_cells , bbox_func , parallel_execution_context("chunk_nbh_bbox") );
-      }
-      count_func.m_sg_start = sg_start;
-      count_func.m_sg_cells = sg_cells;
-      count_func.m_cell_bbox = m_cell_bbox.data();
-      count_func.m_sub_bbox = m_sub_bbox.data();
       count_func.m_sigma2 = xform_min_sigma2( domain->xform() );
       count_func.m_prune_rcut2 = count_func.m_rcut2 * ( 1.0 + 1.0e-9 );
-      count_func.m_prune = *subcell_pruning;
+      m_inputs.prepare( count_func, cells, n_cells, m_particle_start.data(), n_particles, *amr, *subcell_pruning, gpu_enabled, [this](const char* name){ return parallel_execution_context(name); } );
       const bool stats = *statistics;
       if( stats )
       {
@@ -616,8 +658,8 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       const auto t2 = clk::now();
 
       // pass 2 : fill
-      ChunkNeighborsGpuFunctor<CellT,true> fill_func = {};
-      fill_func.m_cells = count_func.m_cells;
+      ChunkNeighborsGpuFunctor<true> fill_func = {};
+      fill_func.m_pos = count_func.m_pos;
       fill_func.m_dims = count_func.m_dims;
       fill_func.m_ghost_layers = count_func.m_ghost_layers;
       fill_func.m_max_gap = count_func.m_max_gap;
@@ -628,7 +670,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       fill_func.m_skip_ghosts = count_func.m_skip_ghosts;
       fill_func.m_dual_offset = count_func.m_dual_offset;
       fill_func.m_num_offset_tables = num_offset_tables;
-      fill_func.m_particle_start = m_particle_start.data();
+      fill_func.m_particle_start = count_func.m_particle_start;
       fill_func.m_stream_pos = m_stream_pos.data();
       fill_func.m_cell_streams = chunk_neighbors->m_cell_stream.data();
       fill_func.m_sg_start = count_func.m_sg_start;
@@ -653,7 +695,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       }
 
       ldbg << "chunk_neighbors_gpu: particles="<<n_particles<<" pool="<<pool_bytes<<" bytes (pool kept "<<m_pool_reused<<", reallocated "<<m_pool_reallocated<<"), dyn_alloc="<<chunk_neighbors->m_nb_dyn_alloc
-           <<", max_nbh="<<max_nbh<<", prune="<<count_func.m_prune<<" sigma2="<<count_func.m_sigma2<<" n_sub="<<n_sub_total
+           <<", max_nbh="<<max_nbh<<", prune="<<count_func.m_prune<<" sigma2="<<count_func.m_sigma2
            <<", prefetch="<<prefetch_ms<<" ms ("<<prefetch_ranges<<" ranges, "<<prefetch_bytes/1048576<<" MiB, "<<prefetch_errors<<" errors)"
            <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count() - prefetch_ms
            <<" ms, count="<<std::chrono::duration<double,std::milli>(t1-tb).count()
@@ -732,8 +774,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
     ADD_SLOT( bool                , chunk_neighbors_on_gpu , INPUT_OUTPUT , false );
     ADD_SLOT( EllNeighborsCache   , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
-    onika::memory::CudaMMVector<double> m_cell_bbox;
-    onika::memory::CudaMMVector<double> m_sub_bbox;
+    NbhKernelInputs m_inputs;
     unsigned int m_last_max = 0;
     size_t m_nb_redo = 0;
 
@@ -768,34 +809,16 @@ consumers of the graph must be ELL kernels: the chunk neighbor streams stay empt
       chunk_neighbors->set_number_of_cells( n_cells );
       chunk_neighbors->set_chunk_size( 1 );
 
-      ChunkNeighborsGpuFunctor<CellT,false,true> func = {};
-      func.m_cells = cells;
+      ChunkNeighborsGpuFunctor<false,true> func = {};
       func.m_dims = dims;
       func.m_ghost_layers = grid->ghost_layers();
       func.m_max_gap = amr_grid_pairs->cell_layers();
       func.m_rcut2 = (*nbh_dist_lab) * (*nbh_dist_lab);
       func.m_xform = domain->xform();
       func.m_xform_identity = is_identity( domain->xform() );
-      func.m_particle_start = reinterpret_cast<const uint64_t*>( offsets );
-
-      const bool amr_ok = amr->sub_grid_start().size() == n_cells + 1 && ! amr->sub_grid_cells().empty();
-      const size_t * sg_start = amr_ok ? amr->sub_grid_start().data() : nullptr;
-      const uint32_t * sg_cells = amr_ok ? amr->sub_grid_cells().data() : nullptr;
-      const size_t n_sub_total = amr_ok ? ( amr->sub_grid_start()[n_cells] + n_cells ) : n_cells;
-      if( *subcell_pruning )
-      {
-        m_cell_bbox.resize( n_cells * 6 );
-        m_sub_bbox.resize( n_sub_total * 6 );
-        SubCellBBoxFunctor<CellT> bbox_func = { cells, sg_start, sg_cells, m_cell_bbox.data(), m_sub_bbox.data() };
-        onika::parallel::block_parallel_for( n_cells , bbox_func , parallel_execution_context("chunk_nbh_bbox") );
-      }
-      func.m_sg_start = sg_start;
-      func.m_sg_cells = sg_cells;
-      func.m_cell_bbox = m_cell_bbox.data();
-      func.m_sub_bbox = m_sub_bbox.data();
       func.m_sigma2 = xform_min_sigma2( domain->xform() );
       func.m_prune_rcut2 = func.m_rcut2 * ( 1.0 + 1.0e-9 );
-      func.m_prune = *subcell_pruning;
+      m_inputs.prepare( func, cells, n_cells, reinterpret_cast<const uint64_t*>( offsets ), nall, *amr, *subcell_pruning, gpu_enabled, [this](const char* name){ return parallel_execution_context(name); } );
 
       EllNeighbors & ell = ell_neighbors->state();
       ell.m_overflow.reserve( 1 , false );

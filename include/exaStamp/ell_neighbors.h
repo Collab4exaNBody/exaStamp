@@ -45,6 +45,7 @@ under the License.
 #include <onika/cuda/cuda_error.h>
 #include <onika/memory/allocator.h>
 #include <onika/parallel/block_parallel_for.h>
+#include <onika/parallel/parallel_for.h>
 #include <onika/parallel/parallel_execution_context.h>
 #include <onika/math/basic_types.h>
 #include <exanb/core/grid_algorithm.h>
@@ -56,6 +57,7 @@ under the License.
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -214,6 +216,57 @@ namespace exaStamp
     }
   };
 
+  // copy of an array read by kernels into an EllBuffer (device memory on GPU)
+  template<class T>
+  struct EllCopyFunctor
+  {
+    const T * m_src = nullptr;
+    T * m_dst = nullptr;
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const { m_dst[i] = m_src[i]; }
+  };
+
+  // neighbors of an ELL list within a shorter distance, same order. Block = cell, one thread per particle.
+  template<class PosT, class XFormT>
+  struct EllShortListFunctor
+  {
+    const size_t * m_offset = nullptr;
+    const PosT * m_pos = nullptr;          // positions by particle index: x, y, z
+    const uint32_t * m_nbh = nullptr;
+    const uint32_t * m_count = nullptr;
+    size_t m_stride = 0;
+    double m_dist2 = 0.0;
+    XFormT m_xform = {};
+    uint32_t * m_out_nbh = nullptr;
+    uint32_t * m_out_count = nullptr;
+    unsigned int m_out_width = 0;
+    unsigned int * m_out_max = nullptr;    // largest count, the list is written again if it exceeds m_out_width
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t cell ) const
+    {
+      const size_t base = m_offset[cell];
+      const unsigned int np = m_offset[cell+1] - base;
+      for(unsigned int p=ONIKA_CU_THREAD_IDX; p<np; p+=ONIKA_CU_BLOCK_SIZE)
+      {
+        const size_t i = base + p;
+        const PosT a = m_pos[i];
+        const unsigned int nn = m_count[i];
+        unsigned int n = 0;
+        for(unsigned int j=0;j<nn;j++)
+        {
+          const uint32_t jb = m_nbh[ size_t(j) * m_stride + i ];
+          const PosT b = m_pos[jb];
+          const exanb::Vec3d dr = m_xform.transformCoord( exanb::Vec3d{ b.x - a.x , b.y - a.y , b.z - a.z } );
+          if( dr.x*dr.x + dr.y*dr.y + dr.z*dr.z <= m_dist2 )
+          {
+            if( n < m_out_width ) m_out_nbh[ size_t(n) * m_stride + i ] = jb;
+            ++ n;
+          }
+        }
+        m_out_count[i] = n;
+        ONIKA_CU_ATOMIC_MAX( *m_out_max , n );
+      }
+    }
+  };
+
 }
 
 // GPU compatibility of the functor: must be declared before block_parallel_for is instantiated
@@ -222,6 +275,8 @@ namespace onika
   namespace parallel
   {
     template<class CellsT> struct BlockParallelForFunctorTraits< exaStamp::EllDecodeFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class T> struct ParallelForFunctorTraits< exaStamp::EllCopyFunctor<T> > { static inline constexpr bool CudaCompatible = true; };
+    template<class PosT, class XFormT> struct BlockParallelForFunctorTraits< exaStamp::EllShortListFunctor<PosT,XFormT> > { static inline constexpr bool CudaCompatible = true; };
   }
 }
 
@@ -382,6 +437,28 @@ namespace exaStamp
     }
   };
 
+  // copies n elements of src into dst (device memory on GPU), returns the copy
+  template<class T>
+  inline const T * ell_copy( EllBuffer<T>& dst, const T * src, size_t n, bool on_gpu, onika::parallel::ParallelExecutionContext * pec )
+  {
+    dst.reserve( n , on_gpu );
+    onika::parallel::parallel_for( n , EllCopyFunctor<T>{ src , dst.data() } , pec );
+    return dst.data();
+  }
+
+  // Part of the shared list within a shorter distance, see EllNeighbors::short_list. Same stride as the shared list.
+  struct EllShortList
+  {
+    EllBuffer<uint32_t> m_nbh;
+    EllBuffer<uint32_t> m_count;
+    EllBuffer<unsigned int> m_max;
+    unsigned int m_last_max = 0;
+    size_t m_nb_particles = 0;
+    uint64_t m_build_id = std::numeric_limits<uint64_t>::max();
+    inline const uint32_t * nbh() const { return m_nbh.data(); }
+    inline const uint32_t * count() const { return m_count.data(); }
+  };
+
   // ELL list state. Only particles of the cells [gl, dims-gl) get a count; ghosts are only neighbors.
   struct EllNeighbors
   {
@@ -401,11 +478,40 @@ namespace exaStamp
     // chunk_neighbors_build_id value incremented after the builder ran).
     bool m_direct = false;
     bool m_direct_pending = false;
+    std::map< double , EllShortList > m_short_lists;   // by distance
 
     inline const uint32_t * nbh() const { return m_nbh.data(); }
     inline const uint32_t * count() const { return m_count.data(); }
     inline size_t stride() const { return m_stride; }
     inline unsigned int width() const { return m_width; }
+
+    // Neighbors within dist (cutoff + skin) of every particle, for kernels whose cutoff is much shorter than the longest
+    // one of the simulation (EAM with long range Coulomb). Built from this list at the first call after a neighbor list
+    // rebuild, so with the positions of the rebuild: the caller must run at each evaluation of the forces. The list
+    // must hold the ghosts' neighbors (update called with gl=0) and have a build id.
+    template<class PosT, class XFormT, class MakePecT>
+    inline const EllShortList & short_list( double dist, const size_t * offset, size_t nall, const PosT * pos, const XFormT& xform, bool on_gpu, MakePecT && make_pec )
+    {
+      EllShortList & sl = m_short_lists[dist];
+      if( sl.m_build_id == m_build_id && sl.m_nb_particles == nall ) return sl;
+      sl.m_max.reserve( 1 , false );
+      sl.m_count.reserve( m_stride , on_gpu );
+      unsigned int width = sl.m_last_max + sl.m_last_max / 16 + 1;
+      for(int pass=0;pass<2;pass++)
+      {
+        sl.m_nbh.reserve( m_stride * size_t(width) , on_gpu );
+        sl.m_max.data()[0] = 0;
+        onika::parallel::block_parallel_for( m_ncells , EllShortListFunctor<PosT,XFormT>{ offset, pos, nbh(), count(), m_stride, dist*dist, xform,
+                                             sl.m_nbh.data(), sl.m_count.data(), width, sl.m_max.data() } , make_pec() );
+        sl.m_last_max = sl.m_max.data()[0];
+        if( sl.m_last_max <= width ) break;
+        width = sl.m_last_max;
+      }
+      sl.m_build_id = m_build_id;
+      sl.m_nb_particles = nall;
+      onika::ldbg << "ELL short list: distance "<<dist<<", max "<<sl.m_last_max<<" neighbors of "<<m_width<<std::endl;
+      return sl;
+    }
 
     // Rebuilds the ELL list if the chunk neighbor lists changed (build id, cell count or list object), and in that
     // case first refreshes the grid's particle offsets, which the ELL indices refer to (the particle layout only

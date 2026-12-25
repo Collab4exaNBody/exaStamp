@@ -38,13 +38,13 @@ namespace exaStamp
   struct CoulombicSelfEnergyFunc
   {
     const KernelT m_kernel;
-    const ParticleSpecie * __restrict__ m_species = nullptr;
+    SpeciesCharges m_type_charge;
     template<class ChargeOrTypeT>
     ONIKA_HOST_DEVICE_FUNC inline void operator () (double& ep, ChargeOrTypeT ct) const
     {
       double q = 0.0;
       if constexpr ( PerAtomCharge ) q = ct;
-      else q = m_species[ct].m_charge;
+      else q = m_type_charge[ct];
       ep += m_kernel.self_energy( q );
     }
   };
@@ -70,12 +70,12 @@ namespace exaStamp
     auto ep = grid.field_accessor( field::ep );
     if( per_atom_charge )
     {
-      CoulombicSelfEnergyFunc<KernelT,true> func = { kernel , species.data() };
+      CoulombicSelfEnergyFunc<KernelT,true> func = { kernel , species };
       compute_cell_particles( grid , false , func , onika::make_flat_tuple( ep, grid.field_accessor( field::charge ) ) , exec_ctx() );
     }
     else
     {
-      CoulombicSelfEnergyFunc<KernelT,false> func = { kernel , species.data() };
+      CoulombicSelfEnergyFunc<KernelT,false> func = { kernel , species };
       compute_cell_particles( grid , false , func , onika::make_flat_tuple( ep, grid.field_accessor( field::type ) ) , exec_ctx() );
     }
   }
@@ -102,6 +102,11 @@ namespace exaStamp
     ADD_SLOT( bool                      , coulombic_self_energy_included , OUTPUT , DocString{"true when this operator computes the self energy term (read by coulombic_*_self to prevent double counting)"} );
     ADD_SLOT( double                    , rcut_max            , INPUT_OUTPUT , 0.0 );
     ADD_SLOT( GridParticleLocks         , particle_locks      , INPUT_OUTPUT , OPTIONAL , DocString{"particle spin locks"} );
+    ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter: the GPU then uses the shared ELL lists"} );
+    ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache         , ell_neighbors       , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
+
+    EllBuffer<CoulombicPackedParticle> m_particles;
 
   public:
     inline void execute () override final
@@ -127,7 +132,9 @@ namespace exaStamp
       ldbg << std::boolalpha << name() << ": rc="<< opt.rcut <<" , pair_weights="<< (opt.weights!=nullptr) <<" , log_energy="<< opt.log_energy
            <<" , use_symmetry="<< opt.use_symmetry <<" , ghost_fold_back="<< opt.ghost_fold_back <<" , per_atom_charge="<< opt.per_atom_charge << std::endl;
 
-      coulombic_pair_compute( *grid, *chunk_neighbors, *domain, *species, KernelT{ *parameters }, opt, [this](){ return parallel_execution_context(); } );
+      coulombic_pair_compute( *grid, *chunk_neighbors, *domain, *species, KernelT{ *parameters }, opt, [this](const char* tag){ return parallel_execution_context(tag); },
+        CoulombicEllContext{ global_cuda_ctx() != nullptr && global_cuda_ctx()->has_devices() , ell_neighbors.get_pointer() , chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr ,
+                             chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu , & m_particles , name().c_str() } );
 
       if constexpr ( CoulombicKernelWithSelfEnergy<KernelT> )
       {
