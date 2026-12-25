@@ -25,10 +25,10 @@ under the License.
 // Limits: no pair weights (compact_nbh_weight), chunk size 1, full lists. Use it in place of the
 // <potential>_compute_force operator, e.g. 'compute_force: lj_compute_force_ell' with a lj_compute_force_ell block.
 // Copied from the ELL scheme of exaNBody branch hip-optim-lj (lennard_jones_force_ell), generalized to all pair potentials.
-// Energy and virial: computed only when trigger_thermo_state is true (or absent), as LAMMPS does on its eflag/vflag
-// steps; the other steps compute forces only. On those steps a potential that defines USTAMP_POTENTIAL_FORCE_R2 (and
+// Energy and virial: computed only when trigger_thermo_state is true (or absent);
+// the other steps compute forces only. On those steps a potential that defines USTAMP_POTENTIAL_FORCE_R2 (and
 // USTAMP_POTENTIAL_FORCE_R2_PARAMS) in its potential.h uses that r^2 form instead of ForceOp (e.g. LJ: one division,
-// no square root, like LAMMPS lj/cut), unless force_r2 is false. The r^2 form changes round-off only.
+// no square root), unless force_r2 is false. The r^2 form changes round-off only.
 
 #define OPERATOR_NAME_STR USTAMP_STR(OPERATOR_NAME)
 #define PRIV_NAMESPACE_NAME USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_details)

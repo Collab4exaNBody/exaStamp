@@ -1,8 +1,8 @@
 // ELL path of sw_force (slot use_ell): one thread per central atom over the flat particle index (no idle lanes for
 // small cells), neighbors from the shared ELL list (include/exaStamp/ell_neighbors.h, decoded once per list rebuild),
 // positions + type + cell packed in one 32-byte record. The per-step short list (pairs inside their SW cutoff) is
-// written to a global ELL-shaped array instead of a per-thread compute buffer (no scratch memory), as the LAMMPS
-// KOKKOS d_neighbors_short. All the arithmetic is done on the short list: in the loop over the ELL list (~28 neighbors, 4
+// written to a global ELL-shaped array instead of a per-thread compute buffer (no scratch memory).
+// All the arithmetic is done on the short list: in the loop over the ELL list (~28 neighbors, 4
 // inside the cutoff for Si) some thread of the wave would need it at nearly every iteration.
 //   one species (moments = true): the triplet sum of atom i is rewritten with moments, O(n) instead of O(n^2):
 //     sum_{j<k} le g_j g_k (u_j.u_k - c0)^2 = le/2 [ M:M - 2 c0 V.V + c0^2 S^2 - (1-c0)^2 sum_j g_j^2 ],
