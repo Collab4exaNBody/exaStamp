@@ -36,6 +36,7 @@ under the License.
 #include <algorithm>
 #include <climits>
 #include <limits>
+#include <vector>
 
 #include <exaStamp/potential/coulombic/pppm.h>
 #include <exaStamp/potential/coulombic/pppm_fft.h>
@@ -638,6 +639,7 @@ inline namespace coulombic_ewald
     std::vector<size_t> m_b_brick_cnt, m_b_slab_cnt;
     int m_tmaps_key[5] = { -1, -1, -1, -1, -1 }; // nx,ny,nz,nprocs,rank the transpose maps were built for
     onika::memory::CudaMMVector<double> m_sendbuf, m_recvbuf;
+    std::vector<double> m_host_send, m_host_recv;       // what MPI sees
 
     // per mesh point loop : GPU (one thread per point) when the FFT runs there, OpenMP otherwise
     template<class FuncT>
@@ -694,7 +696,12 @@ inline namespace coulombic_ewald
         sc[r] = ( r == rank ) ? 0 : s; sd[r] = so; so += s;
         rc[r] = ( r == rank ) ? 0 : q; rd[r] = ro; ro += q;
       }
-      MPI_Alltoallv( send , sc.data() , sd.data() , MPI_DOUBLE , recv , rc.data() , rd.data() , MPI_DOUBLE , *mpi );
+      // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+      if( m_host_send.size() < so ) m_host_send.resize( so );
+      if( m_host_recv.size() < ro ) m_host_recv.resize( ro );
+      std::copy( send , send + so , m_host_send.data() );
+      MPI_Alltoallv( m_host_send.data() , sc.data() , sd.data() , MPI_DOUBLE , m_host_recv.data() , rc.data() , rd.data() , MPI_DOUBLE , *mpi );
+      std::copy( m_host_recv.data() , m_host_recv.data() + ro , recv );
     }
 
     static inline size_t total( const std::vector<size_t>& c ) { size_t t = 0; for( auto x : c ) t += x; return t; }
@@ -985,7 +992,13 @@ inline namespace coulombic_ewald
         PPPMMeshes meshes = {};
         if( ! distributed )
         {
-          if( nprocs > 1 ) MPI_Allreduce( MPI_IN_PLACE , density , nfft , MPI_DOUBLE , MPI_SUM , *mpi );
+          if( nprocs > 1 )
+          {
+            // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+            std::vector<double> sum( density , density + nfft );
+            MPI_Allreduce( MPI_IN_PLACE , sum.data() , static_cast<int>(nfft) , MPI_DOUBLE , MPI_SUM , *mpi );
+            std::copy( sum.begin() , sum.end() , density );
+          }
 
           // 2. rho(k), then V(k) = G(k) rho(k) / N (LAMMPS poisson_ik)
           mesh_for( nfft , PPPMLoadDensityFunc{ density , m_work1.data() } );

@@ -40,6 +40,8 @@ under the License.
 #include <onika/flat_tuple.h>
 #include <onika/parallel/parallel_for.h>
 #include <mpi.h>
+#include <algorithm>
+#include <vector>
 
 namespace exaStamp
 {
@@ -624,7 +626,13 @@ inline namespace coulombic_ewald
       int nprocs = 1;
       MPI_Comm_size( *mpi , &nprocs );
       static_assert( sizeof(Complexd) == 2*sizeof(double) );
-      if( nprocs > 1 ) MPI_Allreduce( MPI_IN_PLACE , (double*) rho , nk*2 , MPI_DOUBLE , MPI_SUM , *mpi );
+      if( nprocs > 1 )
+      {
+        // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+        std::vector<double> sum( reinterpret_cast<double*>( rho ) , reinterpret_cast<double*>( rho ) + size_t(nk)*2 );
+        MPI_Allreduce( MPI_IN_PLACE , sum.data() , static_cast<int>(size_t(nk)*2) , MPI_DOUBLE , MPI_SUM , *mpi );
+        std::copy( sum.begin() , sum.end() , reinterpret_cast<double*>( rho ) );
+      }
 
       if( n == 0 ) return;
 

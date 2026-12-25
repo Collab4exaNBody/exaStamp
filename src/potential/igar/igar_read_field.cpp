@@ -278,9 +278,18 @@ namespace exaStamp
         data = reinterpret_cast<unsigned char *>(field.m_f64.data());
         bytes = count * sizeof(double);
       }
+      // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+      int rank = 0, nprocs = 1;
+      MPI_Comm_rank(comm, &rank);
+      MPI_Comm_size(comm, &nprocs);
+      if (nprocs == 1) return bytes;
+      std::vector<unsigned char> chunk(std::min(bcast_chunk_bytes, bytes));
       for (size_t off = 0; off < bytes; off += bcast_chunk_bytes)
       {
-        MPI_Bcast(data + off, int(std::min(bcast_chunk_bytes, bytes - off)), MPI_BYTE, 0, comm);
+        const size_t n = std::min(bcast_chunk_bytes, bytes - off);
+        if (rank == 0) std::memcpy(chunk.data(), data + off, n);
+        MPI_Bcast(chunk.data(), int(n), MPI_BYTE, 0, comm);
+        if (rank != 0) std::memcpy(data + off, chunk.data(), n);
       }
       return bytes;
     }

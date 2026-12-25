@@ -30,6 +30,7 @@ under the License.
 
 #include <cstdint>
 #include <string>
+#include <algorithm>
 #include <vector>
 #include <mpi.h>
 
@@ -163,7 +164,12 @@ namespace exaStamp
         }
       }
 
-      MPI_Allreduce( MPI_IN_PLACE, arr, static_cast<int>(nrows*ncols), MPI_DOUBLE, MPI_SUM, *mpi );
+      {
+        // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+        std::vector<double> sum( arr , arr + nrows*ncols );
+        MPI_Allreduce( MPI_IN_PLACE , sum.data() , static_cast<int>(nrows*ncols) , MPI_DOUBLE , MPI_SUM , *mpi );
+        std::copy( sum.begin() , sum.end() , arr );
+      }
     }
 
     inline std::string documentation() const override final

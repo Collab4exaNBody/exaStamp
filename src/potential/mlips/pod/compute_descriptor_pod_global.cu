@@ -27,6 +27,7 @@ under the License.
 
 #include <cstdint>
 #include <string>
+#include <algorithm>
 #include <vector>
 #include <mpi.h>
 
@@ -175,7 +176,12 @@ namespace exaStamp
       }
 
       // Combine every rank's local partial contribution to all rows (descriptor, gradient, virial).
-      MPI_Allreduce( MPI_IN_PLACE, arr, static_cast<int>(rows*ncols), MPI_DOUBLE, MPI_SUM, *mpi );
+      {
+        // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+        std::vector<double> sum( arr , arr + rows*ncols );
+        MPI_Allreduce( MPI_IN_PLACE , sum.data() , static_cast<int>(rows*ncols) , MPI_DOUBLE , MPI_SUM , *mpi );
+        std::copy( sum.begin() , sum.end() , arr );
+      }
     }
 
     inline std::string documentation() const override final
