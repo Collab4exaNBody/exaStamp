@@ -45,6 +45,7 @@ under the License.
 #include <exaStamp/reactive/reactive_launch.h>
 #include <exaStamp/reactive/reactive_math.h>
 #include <exaStamp/reactive/reactive_flat_ghosts.h>
+#include <exanb/mpi/update_ghost_config.h>
 #include <exaStamp/reactive/reaxff_params.h>
 
 #include <mpi.h>
@@ -546,6 +547,7 @@ namespace exaStamp
     ADD_SLOT( Domain                    , domain            , INPUT , REQUIRED );
     ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors   , INPUT , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
     ADD_SLOT( GhostCommunicationScheme  , ghost_comm_scheme , INPUT , OPTIONAL , DocString{"ghost scheme of the last ghost update"} );
+    ADD_SLOT( UpdateGhostConfig         , update_ghost_config , INPUT , UpdateGhostConfig{} , DocString{"MPI gets the GPU buffers of the charges if gpu_buffer_pack is true and staging_buffer false (GPU-aware MPI), else host memory"} );
     ADD_SLOT( ParticleSpecies           , species           , INPUT , REQUIRED );
     ADD_SLOT( reaxff::ReaxFFContext     , reaxff            , INPUT , OPTIONAL , DocString{"ReaxFF parameters (from_reaxff)"} );
     ADD_SLOT( bool                      , from_reaxff       , INPUT , false , DocString{"chi, eta, gamma from the ReaxFF force field (needs reaxff_init)"} );
@@ -746,9 +748,10 @@ namespace exaStamp
         if( nprocs > 1 || grid->ghost_layers() > 0 ) fatal_error() << "qeq_reaxff: no ghost communication scheme (a ghost update must run before qeq_reaxff)" << std::endl;
       }
       else wk.ghosts.build( *mpi, *scheme, poff );
+      const bool gpu_aware_mpi = update_ghost_config->gpu_buffer_pack && ! update_ghost_config->staging_buffer;
       auto to_ghosts = [&](onika::memory::CudaMMVector<double>& v, size_t ncol)
       {
-        if( scheme != nullptr ) wk.ghosts.forward( *mpi, v.data(), int(ncol), pec );
+        if( scheme != nullptr ) wk.ghosts.forward( *mpi, v.data(), int(ncol), pec, gpu_aware_mpi );
       };
       const size_t nblk = ( n + kBlock - 1 ) / kBlock;
       auto vec = [&](VecFunctor f, double red_out[4])

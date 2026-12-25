@@ -18,9 +18,11 @@ under the License.
 
 // Forward ghost exchange of flat per-atom vectors kept on the device (QEq: one exchange per CG iteration), with the
 // message layout of exanb::flat_buffer_ghost_exchange<true>: local images copied by a kernel, remote rows packed and
-// unpacked by kernels. build() once per operator call, forward() as often as needed.
+// unpacked by kernels. MPI never sees managed memory: with GPU-aware MPI, Cray MPICH fails on it between two ranks of a node
+// (hsa_agent_get_info error 4100). It gets the device buffers if gpu_aware_mpi is true, else a copy in host memory. build() once per operator call, forward() as often as needed.
 
 #include <exanb/mpi/ghosts_comm_scheme.h>
+#include <exaStamp/reactive/reactive_launch.h>
 #include <onika/memory/allocator.h>
 #include <onika/cuda/cuda.h>
 #include <onika/log.h>
@@ -53,7 +55,7 @@ namespace exaStamp
       std::vector<size_t> m_send_base, m_send_count, m_recv_base, m_recv_count;
       onika::memory::CudaMMVector<int> m_send_idx, m_recv_idx;     // remote partners, in message order
       onika::memory::CudaMMVector<int> m_self_src, m_self_dst;     // periodic images within this process
-      onika::memory::CudaMMVector<double> m_send_buf, m_recv_buf;
+      DeviceArray<double> m_send_buf, m_recv_buf;                  // kernels: data(), MPI: host()
       size_t m_nsend = 0, m_nrecv = 0, m_nself = 0;
       int m_rank = 0, m_nprocs = 1;
       bool m_valid = false;
@@ -101,32 +103,38 @@ namespace exaStamp
 
       // owner rows of v (ncol doubles per atom) to their ghost images
       template<class LaunchT>
-      inline void forward( MPI_Comm comm, double* v, int ncol, const LaunchT& pec, int tag = 4401 )
+      inline void forward( MPI_Comm comm, double* v, int ncol, const LaunchT& pec, bool gpu_aware_mpi = false, int tag = 4401 )
       {
         if( ! m_valid ) exanb::fatal_error() << "FlatGhostExchanger: forward before build" << std::endl;
         std::vector<MPI_Request> reqs;
+        const bool direct = gpu_aware_mpi && pec.gpu();
         if( m_nrecv > 0 )
         {
-          if( m_recv_buf.size() < m_nrecv * ncol ) m_recv_buf.resize( m_nrecv * ncol );
+          m_recv_buf.resize( m_nrecv * ncol , pec.gpu() );
           for(size_t p=0;p<m_recv_count.size();p++) if( m_recv_count[p] > 0 )
           {
             reqs.push_back( MPI_REQUEST_NULL );
-            MPI_Irecv( m_recv_buf.data() + m_recv_base[p] * ncol, count( m_recv_count[p] * ncol ), MPI_DOUBLE, int(p), tag, comm, &reqs.back() );
+            MPI_Irecv( ( direct ? m_recv_buf.data() : m_recv_buf.host() ) + m_recv_base[p] * ncol, count( m_recv_count[p] * ncol ), MPI_DOUBLE, int(p), tag, comm, &reqs.back() );
           }
         }
         if( m_nsend > 0 )
         {
-          if( m_send_buf.size() < m_nsend * ncol ) m_send_buf.resize( m_nsend * ncol );
+          m_send_buf.resize( m_nsend * ncol , pec.gpu() );
           pec.flat( m_nsend , FlatRowCopyFunctor{ m_send_idx.data(), nullptr, v, m_send_buf.data(), ncol } , "flat_ghost_pack" );
+          if( ! direct ) m_send_buf.to_host( m_nsend * ncol );
           for(size_t p=0;p<m_send_count.size();p++) if( m_send_count[p] > 0 )
           {
             reqs.push_back( MPI_REQUEST_NULL );
-            MPI_Isend( m_send_buf.data() + m_send_base[p] * ncol, count( m_send_count[p] * ncol ), MPI_DOUBLE, int(p), tag, comm, &reqs.back() );
+            MPI_Isend( ( direct ? m_send_buf.data() : m_send_buf.host() ) + m_send_base[p] * ncol, count( m_send_count[p] * ncol ), MPI_DOUBLE, int(p), tag, comm, &reqs.back() );
           }
         }
         if( m_nself > 0 ) pec.flat( m_nself , FlatRowCopyFunctor{ m_self_src.data(), m_self_dst.data(), v, v, ncol } , "flat_ghost_self" );
         if( ! reqs.empty() ) MPI_Waitall( int( reqs.size() ), reqs.data(), MPI_STATUSES_IGNORE );
-        if( m_nrecv > 0 ) pec.flat( m_nrecv , FlatRowCopyFunctor{ nullptr, m_recv_idx.data(), m_recv_buf.data(), v, ncol } , "flat_ghost_unpack" );
+        if( m_nrecv > 0 )
+        {
+          if( ! direct ) m_recv_buf.to_device( m_nrecv * ncol );
+          pec.flat( m_nrecv , FlatRowCopyFunctor{ nullptr, m_recv_idx.data(), m_recv_buf.data(), v, ncol } , "flat_ghost_unpack" );
+        }
       }
 
       static inline int count( size_t n )
