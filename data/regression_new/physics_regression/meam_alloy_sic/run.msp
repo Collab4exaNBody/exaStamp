@@ -39,3 +39,4 @@ setup_system:
 +global:
   rcut_inc: 1.0 ang
   dt: 0.5e-3 ps
+  pr_acc_threshold: 1.e-8                  # accelerations up to 2.7e3: round-off between compilers and processors (1.04e-9 with GCC 16 on ARM)
