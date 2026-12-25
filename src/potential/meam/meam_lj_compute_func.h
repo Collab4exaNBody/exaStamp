@@ -15,15 +15,18 @@ specific language governing permissions and limitations
 under the License.
 */
 
+/// @file 
+/// @brief Definition of MEAM  potential
+/// @author Raphael Pratt (c) CEA 2016
+
 #pragma once
 
 #include "meam_compute_func.h"
 #include <exaStamp/potential/pair_potentials/lennard_jones/lennard_jones.h>
 #include <exanb/core/particle_type_pair.h>
 
-#ifndef XSTAMP_MEAM_MULTIMAT_MAX_TYPES
-#define XSTAMP_MEAM_MULTIMAT_MAX_TYPES 4
-#endif
+#include <string>
+#include <vector>
 
 namespace exaStamp
 {
@@ -45,226 +48,52 @@ namespace exaStamp
 
   using UserMeamLJParameters = std::vector<UserMeamLJPair>;
 
-  struct MeamLJMultiMatParms
+  // Lennard-Jones between all the pairs of types other than MEAM-MEAM: force on atom i, half of the energy and of the virial of its pairs
+  template<bool HasVirial>
+  struct MeamLJPairFunctor
   {
-    static constexpr unsigned int MAX_TYPES = XSTAMP_MEAM_MULTIMAT_MAX_TYPES;
-    static constexpr unsigned int MAX_TYPE_PAIRS = exanb::UnorderedPairCount<MAX_TYPES>::count;
-    int m_meam_type = -1;
-    int m_meam_pair_id = -1;
-    double m_meam_rcut2 = 0.0;
-    MeamLJParms m_lj_parms[MAX_TYPE_PAIRS];
-  };
+    MeamCandidates candidates;
+    MeamOwnedCells owned;
+    const double* __restrict__ x = nullptr;
+    int meam_type = -1;
+    const MeamLJParms* __restrict__ lj_parms = nullptr; // by unique_pair_id
+    double* __restrict__ f = nullptr;
+    double* __restrict__ ep = nullptr;
+    double* __restrict__ virial = nullptr;
 
-  // MEAM Extra storage needed along with compute buffer
-  template<size_t NMaxParticles = MeamParameters::MAX_PARTICLE_NEIGHBORS >
-  struct alignas(DEFAULT_ALIGNMENT) MeamLJExtraStorageT
-  {
-    // temporary arrays
-    alignas(DEFAULT_ALIGNMENT) double S[NMaxParticles];
-//    alignas(DEFAULT_ALIGNMENT) double dfx[NMaxParticles];
-//    alignas(DEFAULT_ALIGNMENT) double dfy[NMaxParticles];
-//    alignas(DEFAULT_ALIGNMENT) double dfz[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double dfSx[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double dfSy[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double dfSz[NMaxParticles];
-//    alignas(DEFAULT_ALIGNMENT) double den[NMaxParticles];
-
-    alignas(DEFAULT_ALIGNMENT) double drho0x[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho0y[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho0z[NMaxParticles];
-    
-    alignas(DEFAULT_ALIGNMENT) double drho1x[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho1y[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho1z[NMaxParticles];
-
-    alignas(DEFAULT_ALIGNMENT) double drho2x[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho2y[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho2z[NMaxParticles];
-
-    alignas(DEFAULT_ALIGNMENT) double drho3x[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho3y[NMaxParticles];
-    alignas(DEFAULT_ALIGNMENT) double drho3z[NMaxParticles];
-    
-    const MeamLJMultiMatParms * m_meam_lj_multimat = nullptr;
-    size_t m_meam_lj_nb_lj_pairs = 0;
-  };
-  using MeamLJExtraStorage = MeamLJExtraStorageT<>;
-
-  struct MeamLJNeighborFilter
-  {
-    template<class ComputeBufferT, class FieldArraysT>
-    ONIKA_HOST_DEVICE_FUNC inline void operator () (ComputeBufferT& tab, const Vec3d& dr, double d2, FieldArraysT cells, size_t cell_b, size_t p_b, double weight) const noexcept
-    {      
-      const MeamLJMultiMatParms* mmp = tab.ext.m_meam_lj_multimat;
-      const unsigned int type_a = tab.ta;
-      const unsigned int type_b = cells[cell_b][field::type][p_b];
-      const unsigned int pair_id = unique_pair_id(type_a,type_b);
-      
-      if( int(pair_id) != mmp->m_meam_pair_id )
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t i ) const
+    {
+      if( ! owned( candidates.cell_of[i] ) ) return;
+      const double* a = x + 4*i;
+      const int ta = int( a[3] );
+      double fx = 0.0, fy = 0.0, fz = 0.0, e_sum = 0.0;
+      double v[9] = { 0.,0.,0., 0.,0.,0., 0.,0.,0. };
+      candidates.for_each( i , [&]( size_t j )
       {
-        if( d2 <= mmp->m_lj_parms[pair_id].rcut2 )
+        const double* b = x + 4*j;
+        const int tb = int( b[3] );
+        if( ta == meam_type && tb == meam_type ) return;
+        const MeamLJParms& lj = lj_parms[ exanb::unique_pair_id( ta, tb ) ];
+        const double dx = b[0]-a[0], dy = b[1]-a[1], dz = b[2]-a[2];
+        const double d2 = dx*dx + dy*dy + dz*dz;
+        if( d2 > lj.rcut2 ) return;
+        const double r = sqrt( d2 );
+        double e = 0.0, de = 0.0;
+        lj_compute_energy( lj.lj , PairPotentialMinimalParameters{} , r , e , de );
+        de /= r;
+        const double gx = dx*de, gy = dy*de, gz = dz*de;
+        fx += gx; fy += gy; fz += gz;
+        e_sum += .5 * ( e - lj.ecut );
+        if constexpr ( HasVirial )
         {
-          const double r = sqrt(d2);
-          //const double weight = tab.nbh_data.get(i);
-          double e=0.0, de=0.0;
-          lj_compute_energy( mmp->m_lj_parms[pair_id].lj , PairPotentialMinimalParameters{} , r , e , de );
-          e -= mmp->m_lj_parms[pair_id].ecut;
-          de /= r;
-          e *= weight;
-          de *= weight;        
-          const Vec3d fe = dr * de;
-          tab.ext.S[0] += fe.x;
-          tab.ext.S[1] += fe.y;
-          tab.ext.S[2] += fe.z;
-          tab.ext.S[3] += .5 * e;
-          ++ tab.ext.m_meam_lj_nb_lj_pairs;
+          v[0] -= .5*gx*dx; v[1] -= .5*gx*dy; v[2] -= .5*gx*dz; v[3] -= .5*gy*dx; v[4] -= .5*gy*dy; v[5] -= .5*gy*dz; v[6] -= .5*gz*dx; v[7] -= .5*gz*dy; v[8] -= .5*gz*dz;
         }
-      }
-      else if ( d2 <= mmp->m_meam_rcut2 )
-      {
-#       ifdef XSTAMP_MEAM_ENFORCE_OVERFLOW_CHECK
-        if( ssize_t(count) >= ssize_t(MaxNeighbors) )
-        {
-          printf("Compute buffer overflow : max capacity (%d) reached (count=%d)\n" , int(MaxNeighbors) , int(count) );
-          ONIKA_CU_ABORT();
-        }
-#       endif
-        exanb::DefaultComputePairBufferAppendFunc{} ( tab, dr, d2, cells, cell_b, p_b, weight );
-      }
+      } );
+      f[3*i] += fx; f[3*i+1] += fy; f[3*i+2] += fz;
+      ep[i] += e_sum;
+      if constexpr ( HasVirial ) for(int k=0;k<9;k++) virial[9*i+k] += v[k];
     }
   };
-
-  template<class CellParticles, class ComputeBufferT>
-  struct MeamLJForceComputeFunctor
-  {
-#   ifdef XSTAMP_MEAM_MERGE_FORCE_UPDATES
-    using BaseMeamFunctor = MeamForceComputeFunctor<CellParticles,ComputeBufferT,false>;
-#   else
-    using BaseMeamFunctor = MeamForceComputeFunctor<CellParticles,ComputeBufferT,true>;
-#   endif
-    BaseMeamFunctor m_nofilter_func;
-    MeamLJMultiMatParms m_meam_lj_multimat;
-
-    template<class CellsAccessorT>
-    ONIKA_HOST_DEVICE_FUNC inline void operator () (ComputeBufferT& tab, CellsAccessorT cells, size_t cell_a, size_t p_a, exanb::ComputePairParticleContextStart) const
-    {
-      tab.ext.m_meam_lj_multimat = & m_meam_lj_multimat;
-      tab.ext.m_meam_lj_nb_lj_pairs = 0;
-      tab.ta = cells[cell_a][field::type][p_a];
-      tab.ext.S[0] = 0.0;
-      tab.ext.S[1] = 0.0;
-      tab.ext.S[2] = 0.0;
-      tab.ext.S[3] = 0.0;
-    }
-
-    template<class CellsAccessorT>
-    ONIKA_HOST_DEVICE_FUNC inline void operator () (int n, ComputeBufferT& tab, double& _ep, double& _fx, double& _fy, double& _fz, Mat3d&, CellsAccessorT cells) const
-    {
-      ComputePairOptionalLocks<false> locks;
-      FakeParticleLock particle_lock;
-      (*this) ( n,tab,_ep,_fx,_fy,_fz,cells,locks,particle_lock );
-    }
-
-    template<class CellsAccessorT>
-    ONIKA_HOST_DEVICE_FUNC inline void operator () (int n, ComputeBufferT& tab,double& _ep,double& _fx,double& _fy,double& _fz,CellsAccessorT cells) const
-    {
-      ComputePairOptionalLocks<false> locks;
-      FakeParticleLock particle_lock;
-      (*this) ( n,tab,_ep,_fx,_fy,_fz,cells,locks,particle_lock );
-    }
-
-    template<class CellsAccessorT, class GridCellParticleLocksT , class ParticleLockT >
-    ONIKA_HOST_DEVICE_FUNC inline void operator () (int n, ComputeBufferT& tab,double& _ep,double& _fx,double& _fy,double& _fz,Mat3d&,CellsAccessorT cells,GridCellParticleLocksT locks,ParticleLockT & particle_lock) const
-    {
-      (*this) ( n,tab,_ep,_fx,_fy,_fz,cells,locks,particle_lock );
-    }
-
-    template<class CellsAccessorT, class GridCellParticleLocksT , class ParticleLockT >
-    ONIKA_HOST_DEVICE_FUNC inline void operator ()
-      (
-      int n,
-      ComputeBufferT& tab,
-      double& _ep,
-      double& _fx,
-      double& _fy,
-      double& _fz,
-      CellsAccessorT cells,
-      GridCellParticleLocksT locks,
-      ParticleLockT & particle_lock
-      ) const
-    {
-      // get central particle's type
-      //const unsigned int type_a = tab.ta; // static_cast<unsigned int>( tab.ext.S[0] );
-      assert( n==0 || int(tab.ta)==int(m_meam_lj_multimat.m_meam_type) );
-
-      // get contributions from LJ pairs stored in S array
-
-      // this one doesn't need to be guarded
-#     ifdef XSTAMP_MEAM_MERGE_FORCE_UPDATES
-      double fx = 0.0;
-      double fy = 0.0;
-      double fz = 0.0;
-      double ep = 0.0; 
-      if( tab.ext.m_meam_lj_nb_lj_pairs > 0 )
-      {
-        fx = tab.ext.S[0];
-        fy = tab.ext.S[1];
-        fz = tab.ext.S[2];
-        ep = tab.ext.S[3];
-      }
-#     else
-      if( tab.ext.m_meam_lj_nb_lj_pairs > 0 )
-      {
-        particle_lock.lock();
-        ONIKA_CU_ATOMIC_ADD( _fx , tab.ext.S[0] );
-        ONIKA_CU_ATOMIC_ADD( _fy , tab.ext.S[1] );
-        ONIKA_CU_ATOMIC_ADD( _fz , tab.ext.S[2] );
-        particle_lock.unlock();
-        _ep += tab.ext.S[3];
-      }
-#     endif
-
-      if( n > 0 )
-      {
-#       ifdef XSTAMP_MEAM_MERGE_FORCE_UPDATES
-        FakeParticleLock no_particle_lock;
-        m_nofilter_func( n, tab, ep, fx, fy, fz, cells, locks, no_particle_lock );
-#       else
-        m_nofilter_func( n, tab, _ep, _fx, _fy, _fz, cells, locks, particle_lock );
-#       endif
-      }
-    
-#     ifdef XSTAMP_MEAM_MERGE_FORCE_UPDATES
-      if( n > 0 || tab.ext.m_meam_lj_nb_lj_pairs > 0 )
-      {
-        particle_lock.lock();
-        ONIKA_CU_ATOMIC_ADD( _fx , fx );
-        ONIKA_CU_ATOMIC_ADD( _fy , fy );
-        ONIKA_CU_ATOMIC_ADD( _fz , fz );
-        particle_lock.unlock();
-        _ep += ep;
-      }
-#     endif
-
-      tab.ext.m_meam_lj_nb_lj_pairs = 0;
-    }
-    
-    ONIKA_HOST_DEVICE_FUNC inline double rcut() const { return m_nofilter_func.m_pot.p.Rcut; }
-  };
-
-}
-
-namespace exanb
-{
-
-  template<class CellParticles, class ComputeBufferT>
-  struct ComputePairTraits< exaStamp::MeamLJForceComputeFunctor<CellParticles,ComputeBufferT> >
-  {
-    //static inline constexpr bool RequiresBlockSynchronousCall = true;
-    static inline constexpr bool CudaCompatible = true;
-    static inline constexpr bool HasParticleContextStart = true;
-  };
-
 }
 
 #include <yaml-cpp/yaml.h>

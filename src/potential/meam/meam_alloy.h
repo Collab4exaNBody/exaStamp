@@ -19,6 +19,7 @@ under the License.
 #pragma once
 
 #include "meam_alloy_parameters.h"
+#include "meam_density.h"
 
 #include <onika/cuda/cuda.h>
 #include <onika/cuda/cuda_math.h>
@@ -32,12 +33,8 @@ under the License.
 //
 // Energy of atom i:   E_i = F( rho_i / rho_ref ) + 1/2 sum_j w_ij phi_ij(r_ij) ,   w_ij = S_ij fc(r_ij)
 //
-// The densities are sums over the neighbors that are linear in w_ij, so that with the derivatives of F with respect to these
-// sums (MeamEmbedding, 23 numbers per atom), the change of F with one neighbor is a polynomial of the direction of that
-// neighbor: value and gradient cost one evaluation per neighbor. Each atom adds the full gradient of its own energy
-// to itself, its neighbors j and the atoms k that screen them: nothing is needed from the densities of the other atoms.
-//
-// Tensor components: xx xy xz yy yz zz , xxx xxy xxz xyy xyz xzz yyy yyz yzz zzz (as MeamPotential::derivedRhoS)
+// Each atom adds the full gradient of its own energy (see meam_density.h) to itself, its neighbors j and the atoms k that screen
+// them: nothing is needed from the densities of the other atoms.
 
 namespace exaStamp
 {
@@ -71,56 +68,6 @@ namespace exaStamp
     num = 2.0 * rij2 * ( rik2 + rjk2 ) - u * u - rij2 * rij2;
     return true;
   }
-
-  // sums over the neighbors of one atom
-  struct MeamDensity
-  {
-    double rho0 = 0.0;
-    double Ta[3] = {0.,0.,0.};
-    double Tab[6] = {0.,0.,0.,0.,0.,0.};
-    double Tab0 = 0.0;                                      // correction term of rho2
-    double Tabc[10] = {0.,0.,0.,0.,0.,0.,0.,0.,0.,0.};
-    double Tabc0[3] = {0.,0.,0.};                           // correction term of rho3
-    double t[3] = {0.,0.,0.};                               // sums for the averages of t1, t2, t3
-    double tt[3] = {0.,0.,0.};
-
-    // neighbor in direction (x,y,z), rho: its densities l = 0 to 3 times w_ij
-    ONIKA_HOST_DEVICE_FUNC inline void add( double x, double y, double z, const double* __restrict__ rho )
-    {
-      rho0 += rho[0];
-      Ta[0] += rho[1] * x; Ta[1] += rho[1] * y; Ta[2] += rho[1] * z;
-      const double x2 = rho[2] * x, y2 = rho[2] * y;
-      Tab[0] += x2 * x; Tab[1] += x2 * y; Tab[2] += x2 * z; Tab[3] += y2 * y; Tab[4] += y2 * z; Tab[5] += rho[2] * z * z;
-      Tab0 += rho[2];
-      const double x3 = rho[3] * x, y3 = rho[3] * y, z3 = rho[3] * z;
-      Tabc0[0] += x3; Tabc0[1] += y3; Tabc0[2] += z3;
-      const double xx = x3 * x, xy = x3 * y, yy = y3 * y, zz = z3 * z;
-      Tabc[0] += xx * x; Tabc[1] += xx * y; Tabc[2] += xx * z; Tabc[3] += xy * y; Tabc[4] += xy * z;
-      Tabc[5] += zz * x; Tabc[6] += yy * y; Tabc[7] += yy * z; Tabc[8] += zz * y; Tabc[9] += zz * z;
-    }
-
-    // squares of the densities l = 1, 2, 3
-    ONIKA_HOST_DEVICE_FUNC inline void squares( double* __restrict__ q ) const
-    {
-      q[0] = Ta[0]*Ta[0] + Ta[1]*Ta[1] + Ta[2]*Ta[2];
-      q[1] = Tab[0]*Tab[0] + Tab[3]*Tab[3] + Tab[5]*Tab[5] + 2.0 * ( Tab[1]*Tab[1] + Tab[2]*Tab[2] + Tab[4]*Tab[4] ) - Tab0*Tab0 / 3.0;
-      q[2] = Tabc[0]*Tabc[0] + Tabc[6]*Tabc[6] + Tabc[9]*Tabc[9]
-           + 3.0 * ( Tabc[1]*Tabc[1] + Tabc[2]*Tabc[2] + Tabc[3]*Tabc[3] + Tabc[5]*Tabc[5] + Tabc[7]*Tabc[7] + Tabc[8]*Tabc[8] )
-           + 6.0 * Tabc[4]*Tabc[4] - 0.6 * ( Tabc0[0]*Tabc0[0] + Tabc0[1]*Tabc0[1] + Tabc0[2]*Tabc0[2] );
-    }
-  };
-
-  // derivatives of the embedding energy of one atom. For a neighbor of densities rho_l w in direction n:
-  //   dF = w [ rho_0 ( c0 + sum_l ct_l t_l + ctt_l t_l^2 ) + rho_1 c1.n + rho_2 c2:nn + rho_3 c3:nnn ]
-  struct MeamEmbedding
-  {
-    double c0 = 0.0;
-    double ct[3] = {0.,0.,0.};
-    double ctt[3] = {0.,0.,0.};
-    double c1[3] = {0.,0.,0.};
-    double c2[6] = {0.,0.,0.,0.,0.,0.};
-    double c3[10] = {0.,0.,0.,0.,0.,0.,0.,0.,0.,0.};
-  };
 
   struct MeamAlloyPotential
   {
@@ -309,16 +256,7 @@ namespace exaStamp
       double q[3], dq[3];
       D.squares( q );
       const double F = embedding( e, D.rho0, q, D.t, D.tt, M.c0, dq, M.ct, M.ctt );
-      const double a1 = 2.0 * dq[0], a2 = 2.0 * dq[1], a3 = 2.0 * dq[2];
-      for(int k=0;k<3;k++) M.c1[k] = a1 * D.Ta[k];
-      const double b2 = D.Tab0 / 3.0;                 // corrections: |n| = 1 puts them into the same polynomials
-      M.c2[0] = a2 * ( D.Tab[0] - b2 ); M.c2[3] = a2 * ( D.Tab[3] - b2 ); M.c2[5] = a2 * ( D.Tab[5] - b2 );
-      M.c2[1] = 2.0 * a2 * D.Tab[1]; M.c2[2] = 2.0 * a2 * D.Tab[2]; M.c2[4] = 2.0 * a2 * D.Tab[4];
-      const double bx = 0.6 * D.Tabc0[0], by = 0.6 * D.Tabc0[1], bz = 0.6 * D.Tabc0[2];
-      M.c3[0] = a3 * ( D.Tabc[0] - bx );       M.c3[1] = a3 * ( 3.0*D.Tabc[1] - by ); M.c3[2] = a3 * ( 3.0*D.Tabc[2] - bz );
-      M.c3[3] = a3 * ( 3.0*D.Tabc[3] - bx );   M.c3[4] = a3 * 6.0*D.Tabc[4];          M.c3[5] = a3 * ( 3.0*D.Tabc[5] - bx );
-      M.c3[6] = a3 * ( D.Tabc[6] - by );       M.c3[7] = a3 * ( 3.0*D.Tabc[7] - bz ); M.c3[8] = a3 * ( 3.0*D.Tabc[8] - by );
-      M.c3[9] = a3 * ( D.Tabc[9] - bz );
+      M.set( D, dq );
       return F;
     }
 
@@ -328,32 +266,11 @@ namespace exaStamp
       double rh[4];
       rhoi( e, r, rh );
       const double inv_r = 1.0 / r;
-      x *= inv_r; y *= inv_r; z *= inv_r;
-
+      const double drh[4] = { -e.r0*e.beta0*rh[0], -e.r0*e.beta1*rh[1], -e.r0*e.beta2*rh[2], -e.r0*e.beta3*rh[3] };
       double A = M.c0;
       if( t_average == 0 )      A += M.ct[0]*e.t1 + M.ct[1]*e.t2 + M.ct[2]*e.t3;
       else if( t_average == 1 ) A += ( M.ct[0] + M.ctt[0]*e.t1 )*e.t1 + ( M.ct[1] + M.ctt[1]*e.t2 )*e.t2 + ( M.ct[2] + M.ctt[2]*e.t3 )*e.t3;
-
-      const double L = M.c1[0]*x + M.c1[1]*y + M.c1[2]*z;
-
-      const double Qx = 2.0*M.c2[0]*x + M.c2[1]*y + M.c2[2]*z;
-      const double Qy = M.c2[1]*x + 2.0*M.c2[3]*y + M.c2[4]*z;
-      const double Qz = M.c2[2]*x + M.c2[4]*y + 2.0*M.c2[5]*z;
-      const double Q2 = Qx*x + Qy*y + Qz*z;           // 2 Q
-
-      const double xx = x*x, xy = x*y, xz = x*z, yy = y*y, yz = y*z, zz = z*z;
-      const double Cx = 3.0*M.c3[0]*xx + 2.0*( M.c3[1]*xy + M.c3[2]*xz ) + M.c3[3]*yy + M.c3[4]*yz + M.c3[5]*zz;
-      const double Cy = M.c3[1]*xx + 2.0*( M.c3[3]*xy + M.c3[7]*yz ) + M.c3[4]*xz + 3.0*M.c3[6]*yy + M.c3[8]*zz;
-      const double Cz = M.c3[2]*xx + M.c3[4]*xy + 2.0*( M.c3[5]*xz + M.c3[8]*yz ) + M.c3[7]*yy + 3.0*M.c3[9]*zz;
-      const double C3 = Cx*x + Cy*y + Cz*z;           // 3 C
-
-      const double E0 = rh[0]*A, E1 = rh[1]*L, E2 = 0.5*rh[2]*Q2, E3 = rh[3]*C3 / 3.0;
-      const double radial = -e.r0 * ( e.beta0*E0 + e.beta1*E1 + e.beta2*E2 + e.beta3*E3 ) - inv_r * ( E1 + 2.0*E2 + 3.0*E3 );
-      const double t1 = inv_r*rh[1], t2 = inv_r*rh[2], t3 = inv_r*rh[3];
-      gx = radial*x + t1*M.c1[0] + t2*Qx + t3*Cx;
-      gy = radial*y + t1*M.c1[1] + t2*Qy + t3*Cy;
-      gz = radial*z + t1*M.c1[2] + t2*Qz + t3*Cz;
-      return E0 + E1 + E2 + E3;
+      return M.neighbor( A, rh, drh, x*inv_r, y*inv_r, z*inv_r, inv_r, gx, gy, gz );
     }
   };
 

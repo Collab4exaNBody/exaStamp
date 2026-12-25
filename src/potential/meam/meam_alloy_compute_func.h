@@ -19,103 +19,10 @@ under the License.
 #pragma once
 
 #include "meam_alloy.h"
-
-#include <exaStamp/ell_neighbors.h>
-#include <exaStamp/reactive/reactive_launch.h>
-
-#include <algorithm>
-#include <cstdint>
-#include <memory>
+#include "meam_neighbors.h"
 
 namespace exaStamp
 {
-  // Neighbors within MeamAlloyPotential::Rcut of the owned atoms, filled by reactive::build_column_list. Rows are stored by
-  // slices: entry c of atom i at ( (i/slice)*cap + c )*slice + i%slice. slice = 8 on a GPU (consecutive threads read consecutive
-  // addresses), 1 on a CPU (a row is contiguous).
-  struct MeamNeighborsView
-  {
-    static constexpr int ELEMENT_SHIFT = 28;            // j and its element in one word
-    static constexpr uint32_t INDEX_MASK = ( 1u << ELEMENT_SHIFT ) - 1u;
-    uint32_t* j = nullptr;
-    double* d = nullptr;                                // [3] r_j - r_i
-    double* S = nullptr;                                // screening, written and read by the force kernel
-    uint32_t* count = nullptr;
-    size_t cap = 0;
-    size_t slice = 1;
-    ONIKA_HOST_DEVICE_FUNC inline size_t row( size_t i ) const { return ( i / slice ) * cap * slice + i % slice; }
-  };
-
-  // row of one atom
-  struct MeamNeighborRow
-  {
-    const uint32_t* __restrict__ j = nullptr;
-    const double* __restrict__ d = nullptr;
-    size_t stride = 1;
-    size_t row = 0;
-    ONIKA_HOST_DEVICE_FUNC inline size_t at( int k ) const { return row + size_t(k) * stride; }
-    ONIKA_HOST_DEVICE_FUNC inline void get( int k, double& x, double& y, double& z ) const
-    {
-      // the 3 coordinates are stored slice by slice too: x of the slice, then y, then z
-      const size_t q = ( row - row % stride + size_t(k) * stride ) * 3 + row % stride;
-      x = d[q]; y = d[q+stride]; z = d[q+2*stride];
-    }
-    ONIKA_HOST_DEVICE_FUNC inline int type( int k ) const { return int( j[at(k)] >> MeamNeighborsView::ELEMENT_SHIFT ); }
-    ONIKA_HOST_DEVICE_FUNC inline size_t index( int k ) const { return j[at(k)] & MeamNeighborsView::INDEX_MASK; }
-  };
-
-  struct MeamNeighborsEmit
-  {
-    static constexpr bool kColumn = true;
-    MeamNeighborsView v;
-    unsigned int* flags = nullptr;                      // rows over cap, longest of them
-    ONIKA_HOST_DEVICE_FUNC inline bool active() const { return v.count != nullptr; }
-    ONIKA_HOST_DEVICE_FUNC inline void col( size_t i, int64_t c, uint32_t jf, int, int tj, const exanb::Vec3d& r, double ) const
-    {
-      if( size_t(c) >= v.cap ) return;
-      const size_t base = ( ( i / v.slice ) * v.cap + size_t(c) ) * v.slice, lane = i % v.slice;
-      v.j[ base + lane ] = jf | ( uint32_t(tj) << MeamNeighborsView::ELEMENT_SHIFT );
-      double* q = v.d + 3 * base + lane;
-      q[0] = r.x; q[v.slice] = r.y; q[2*v.slice] = r.z;
-    }
-    ONIKA_HOST_DEVICE_FUNC inline void end_row( size_t i, int64_t entries ) const
-    {
-      v.count[i] = uint32_t( size_t(entries) < v.cap ? size_t(entries) : v.cap );
-      if( size_t(entries) > v.cap )
-      {
-        ONIKA_CU_ATOMIC_ADD( flags[0] , 1u );
-        ONIKA_CU_ATOMIC_MAX( flags[1] , static_cast<unsigned int>( entries ) );
-      }
-    }
-  };
-
-  // storage (see reactive::build_column_list), kept from step to step
-  struct MeamNeighbors
-  {
-    using emit_type = MeamNeighborsEmit;
-    struct Buffers { EllBuffer<uint32_t> j, count; EllBuffer<double> d, S; };
-    std::shared_ptr<Buffers> buffers;
-    reactive::DeviceArray<unsigned int> flags;
-    MeamNeighborsView view;
-    size_t cap = 0;
-
-    inline MeamNeighborsEmit make_emit( size_t n, bool gpu )
-    {
-      if( n >= size_t( MeamNeighborsView::INDEX_MASK ) ) exanb::fatal_error() << "MEAM: too many atoms in a sub-domain (" << n << ")" << std::endl;
-      if( buffers == nullptr ) buffers = std::make_shared<Buffers>();
-      view.cap = cap;
-      view.slice = gpu ? 8 : 1;
-      const size_t ne = std::max( ( ( n + view.slice - 1 ) / view.slice ) * view.slice * cap , size_t(1) );
-      buffers->j.reserve( ne, gpu ); buffers->S.reserve( ne, gpu ); buffers->d.reserve( 3*ne, gpu );
-      buffers->count.reserve( std::max( n , size_t(1) ) , gpu );
-      view.j = buffers->j.data(); view.S = buffers->S.data(); view.d = buffers->d.data(); view.count = buffers->count.data();
-      flags.resize( 2, gpu );
-      flags.host()[0] = flags.host()[1] = 0; flags.to_device( 2 );
-      return MeamNeighborsEmit{ view, flags.data() };
-    }
-    inline bool complete() { flags.to_host( 2 ); return flags.host()[0] == 0; }
-    inline size_t longest() const { return flags.m_host[1]; }
-  };
-
   // Energy of one owned atom and its gradient. Same order as MeamForceComputeFunctor: screening, densities, embedding, forces.
   // f: forces of all the atoms, ghosts included (sent to their owners afterwards)
   struct MeamAlloyForceComputeFunctor
