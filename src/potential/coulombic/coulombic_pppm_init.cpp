@@ -24,7 +24,7 @@ under the License.
 #include <exanb/core/domain.h>
 #include <onika/log.h>
 #include <onika/cpp_utils.h>
-#include <exaStamp/potential/coulombic/pppm.h>
+#include <exaStamp/potential/coulombic/pppm_influence.h>
 #include <mpi.h>
 #include <vector>
 #include <string>
@@ -103,7 +103,7 @@ inline namespace coulombic_ewald
           || *slab != p.slab_user || *slab_auto != p.slab_auto
           || mesh_user[0] != p.mesh_user[0] || mesh_user[1] != p.mesh_user[1] || mesh_user[2] != p.mesh_user[2] );
 
-        // cell change only (NPT, deformation) : keep mesh and g_ewald, update volume dependent quantities (LAMMPS PPPM::setup)
+        // cell change only (NPT, deformation) : keep mesh and g_ewald, update volume dependent quantities
         const bool need_setup = ! empty_domain && ! need_init && ! ewald_same_cell( cell , p.cell );
 
         if( need_init )
@@ -123,7 +123,18 @@ inline namespace coulombic_ewald
           }
 
           const bool first_init = ( p.volume == 0.0 );
-          pppm_init_parameters( *g_ewald , *radius , *accuracy_relative , *order , mesh_user , diff_ad , *slab , *slab_auto , mesh_distributed , cell , *natoms , *sum_square_charge , *sum_charge , *mpi , p );
+          p.accuracy_relative = *accuracy_relative;
+          p.g_ewald_user = *g_ewald;
+          p.radius = *radius;
+          p.order = *order;
+          for( int d = 0 ; d < 3 ; d++ ) p.mesh_user[d] = mesh_user[d];
+          p.diff_ad = diff_ad;
+          p.slab_user = *slab;
+          p.slab_auto = *slab_auto;
+          p.mesh_distributed_user = mesh_distributed;
+          p.qsum = *sum_charge;
+          p.sum_q2 = *sum_square_charge;
+          pppm_init_parameters( p , cell , *natoms , *mpi );
 
           if( rank == 0 && first_init )
           {
@@ -135,7 +146,7 @@ inline namespace coulombic_ewald
             lout << "order   = "<< p.order << std::endl;
             lout << "diff    = "<< ( p.diff_ad ? "ad" : "ik" ) << std::endl;
             lout << "mesh decomposition = "<< ( p.dec.distributed ? "distributed" : "replicated" ) << " ("<< nprocs <<" ranks)" << std::endl;
-            if( p.slab() ) lout << "slab    = "<< p.slab_volfactor << ( p.slab_auto ? " (auto)" : "" ) << " , extended z = "<< restricted_cell(cell).lz * p.slab_volfactor << std::endl;
+            if( p.slab() ) lout << "slab    = "<< p.slab_scale << ( p.slab_auto ? " (auto)" : "" ) << " , extended z = "<< restricted_cell(cell).lz * p.slab_scale << std::endl;
             lout << "accuracy_relative  = "<< p.accuracy_relative << std::endl;
             lout << "estimated accuracy = "<< p.estimated_accuracy << " eV/ang (relative "<< p.estimated_accuracy / COULOMB_CONSTANT_EV_ANG <<")" << std::endl;
             lout << "qsum    = "<< p.qsum << std::endl;
@@ -149,7 +160,7 @@ inline namespace coulombic_ewald
         }
         else if( need_setup )
         {
-          pppm_setup( p , cell , *mpi );
+          pppm_update_cell( p , cell , *mpi );
           ldbg << "PPPM setup for new cell "<<cell<<" volume="<<p.volume<<std::endl;
         }
 

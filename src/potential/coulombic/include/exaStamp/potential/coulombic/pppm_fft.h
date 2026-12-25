@@ -18,7 +18,7 @@ under the License.
 #pragma once
 
 // 3D complex-to-complex FFT on a nx*ny*nz mesh stored with x fastest (index (iz*ny+iy)*nx+ix).
-// Unnormalized, forward = exp(-i k.x), backward = exp(+i k.x), as LAMMPS FFT3d used by PPPM.
+// Unnormalized, forward = exp(-i k.x), backward = exp(+i k.x).
 // GPU : cuFFT (Cuda builds, EXASTAMP_PPPM_CUFFT) or hipFFT (HIP builds, EXASTAMP_PPPM_HIPFFT), in place on unified
 // memory, asynchronous on the given stream :
 // call sync() before the results are used from another stream or from the host.
