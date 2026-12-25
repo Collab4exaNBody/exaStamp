@@ -642,6 +642,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       const auto t3 = clk::now();
 
       chunk_neighbors->update_stream_pool_hint();
+      ++ chunk_neighbors->m_build_id;   // the GPU copy of the streams (GridChunkNeighbors::device_data) is renewed when this changes
 
       if( stats )
       {
