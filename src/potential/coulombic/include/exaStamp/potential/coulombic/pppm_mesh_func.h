@@ -330,22 +330,56 @@ inline namespace coulombic_ewald
     }
   };
 
-  // Buffer packed by the kernels and given to MPI : device memory with GPU-aware MPI, pinned host memory written and read
-  // by the GPU without it, host memory without GPU. Never managed memory : Cray MPICH fails on it between two ranks of a node.
+  // Message buffer : data() is read and written by the kernels, mpi_data() is given to MPI.
+  // - GPU-aware MPI : the same device memory for both.
+  // - NVIDIA GPU without it : device memory for the kernels, pinned host memory for MPI, copied by copy_to_mpi / copy_from_mpi.
+  //   Kernels working directly in pinned host memory reach only 0.5 GB/s through PCIe (A100).
+  // - AMD GPU without it : pinned host memory for both.
+  // - no GPU : host memory for both.
+  // Never managed memory : Cray MPICH fails on it between two ranks of a node.
   struct PPPMMessageBuffer
   {
     EllBuffer<double> m_dev;
     EllPinnedBytes m_pin;
     std::vector<double> m_host;
     double * m_ptr = nullptr;
+    double * m_mpi_ptr = nullptr;
     inline void resize( size_t n , bool gpu , bool aware )
     {
       if( n == 0 ) return; // e.g. a rank whose mesh points are all in the vacuum of a slab
-      if( gpu && aware ) { m_dev.reserve( n , true ); if( ! m_dev.m_device ) fatal_error() << "coulombic_pppm : no device memory for the MPI buffers" << std::endl; m_ptr = m_dev.data(); }
-      else if( gpu ) { m_pin.reserve( n * sizeof(double) ); m_ptr = reinterpret_cast<double*>( m_pin.m_ptr ); }
-      else { if( m_host.size() < n ) m_host.resize( n ); m_ptr = m_host.data(); }
+#     ifdef ONIKA_HIP_VERSION
+      const bool device = gpu && aware;
+#     else
+      const bool device = gpu;
+#     endif
+      const bool pinned = gpu && ! aware;
+      if( device )
+      {
+        m_dev.reserve( n , true );
+        if( ! m_dev.m_device ) fatal_error() << "coulombic_pppm : no device memory for the MPI buffers" << std::endl;
+      }
+      if( pinned ) m_pin.reserve( n * sizeof(double) );
+      if( ! gpu && m_host.size() < n ) m_host.resize( n );
+      m_mpi_ptr = pinned ? reinterpret_cast<double*>( m_pin.m_ptr ) : ( gpu ? m_dev.data() : m_host.data() );
+      m_ptr = device ? m_dev.data() : m_mpi_ptr;
     }
     inline double* data() const { return m_ptr; }
+    inline double* mpi_data() const { return m_mpi_ptr; }
+
+    // the n first values, except [skip_lo, skip_lo+skip_n) (this rank's own points, never sent)
+    inline void copy_to_mpi( size_t n , size_t skip_lo , size_t skip_n ) const { copy( m_mpi_ptr , m_ptr , n , skip_lo , skip_n ); }
+    inline void copy_from_mpi( size_t n , size_t skip_lo , size_t skip_n ) const { copy( m_ptr , m_mpi_ptr , n , skip_lo , skip_n ); }
+  private:
+    static inline void copy( double* dst , const double* src , size_t n , size_t skip_lo , size_t skip_n )
+    {
+      if( dst == src ) return;
+#     ifdef ONIKA_CUDA_VERSION
+      const size_t after = skip_lo + skip_n;
+      if( skip_lo > 0 ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( dst , src , skip_lo * sizeof(double) ) ); }
+      if( n > after ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( dst + after , src + after , ( n - after ) * sizeof(double) ) ); }
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_DEVICE_SYNCHRONIZE() );
+#     endif
+    }
   };
 
 }

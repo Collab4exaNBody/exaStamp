@@ -220,7 +220,9 @@ inline namespace coulombic_ewald
       if( ns == own && nr == own ) return;
       resize_buffers( ns , nr );
       mesh_for( ns - own , PPPMPackRealFunc{ src , sidx , m_sendbuf.data() , so , own } );
-      exchange( m_sendbuf.data() , scnt , m_recvbuf.data() , rcnt , 1 , rank );
+      m_sendbuf.copy_to_mpi( ns , so , own );
+      exchange( m_sendbuf.mpi_data() , scnt , m_recvbuf.mpi_data() , rcnt , 1 , rank );
+      m_recvbuf.copy_from_mpi( nr , ro , own );
       mesh_for( nr - own , PPPMUnpackAddRealFunc{ dst , didx , m_recvbuf.data() , ro , own } );
     }
 
@@ -238,7 +240,9 @@ inline namespace coulombic_ewald
       PPPMPackComplexFunc pack = {}; pack.K = K; pack.idx = sidx; pack.buf = reinterpret_cast<Complexd*>( m_sendbuf.data() ); pack.skip_lo = so; pack.skip_n = own;
       for( int q = 0 ; q < K ; q++ ) pack.src[q] = src[q];
       mesh_for( ns - own , pack );
-      exchange( m_sendbuf.data() , scnt , m_recvbuf.data() , rcnt , 2*K , rank );
+      m_sendbuf.copy_to_mpi( 2*K*ns , 2*K*so , 2*K*own );
+      exchange( m_sendbuf.mpi_data() , scnt , m_recvbuf.mpi_data() , rcnt , 2*K , rank );
+      m_recvbuf.copy_from_mpi( 2*K*nr , 2*K*ro , 2*K*own );
       PPPMUnpackComplexFunc unpack = {}; unpack.K = K; unpack.idx = didx; unpack.buf = reinterpret_cast<const Complexd*>( m_recvbuf.data() ); unpack.skip_lo = ro; unpack.skip_n = own;
       for( int q = 0 ; q < K ; q++ ) unpack.dst[q] = dst[q];
       mesh_for( nr - own , unpack );
