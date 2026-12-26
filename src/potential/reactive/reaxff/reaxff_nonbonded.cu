@@ -173,7 +173,7 @@ namespace exaStamp
         const IJK loc_a = grid_index_to_ijk( dims, c );
         if( loc_a.i < gl || loc_a.j < gl || loc_a.k < gl || loc_a.i >= dims.i - gl || loc_a.j >= dims.j - gl || loc_a.k >= dims.k - gl ) return;
         const unsigned int np = cells[c].size();
-        if( np == 0 || nbh[c] == nullptr ) return;
+        if( np == 0 || ( enbh == nullptr && nbh[c] == nullptr ) ) return;   // chunk_neighbors_ell: ELL list, no streams
 
         const ReaxFFParamsRO& p = *P;
         const double cut_nbsq = p.nonb_cut * p.nonb_cut;
