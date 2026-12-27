@@ -89,7 +89,10 @@ namespace exaStamp
     static inline void grow_device( onika::memory::CudaMMVector<T>& v, size_t n )
     {
       if( v.size() >= n ) return;
-      v.resize( n + n / 8 );
+      {
+        onika::memory::ManagedOwnRangeScope own_range;   // a block of the managed memory pool of onika cannot be prefetched
+        v.resize( n + n / 8 );
+      }
 #     ifdef ONIKA_CUDA_VERSION
       auto* ctx = onika::scg::OperatorNode::global_cuda_ctx();
       if( ctx != nullptr && ctx->has_devices() && ! onika::memory::GenericHostAllocator::unified_memory() && v.data() != nullptr )

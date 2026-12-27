@@ -43,6 +43,7 @@ under the License.
 #include <onika/log.h>
 #include <onika/cuda/cuda.h>
 #include <onika/cuda/cuda_error.h>
+#include <onika/cuda/cuda_context.h>
 #include <onika/memory/allocator.h>
 #include <onika/parallel/block_parallel_for.h>
 #include <onika/parallel/parallel_for.h>
@@ -122,10 +123,8 @@ namespace exaStamp
 #     endif
       m_ptr = onika::memory::CudaManagedAllocator<T>{}.allocate( m_capacity );
 #     ifdef ONIKA_HIP_VERSION
-      // only a hint: where the driver refuses it (e.g. HSA_XNACK=0), pages are placed at first GPU touch
-      int dev = 0;
-      if( on_gpu && hipGetDevice( &dev ) == hipSuccess
-       && hipMemPrefetchAsync( m_ptr , m_capacity * sizeof(T) , dev , 0 ) == hipSuccess )
+      // only a hint: where it is refused (driver, or block of a pooled range), pages are placed at first GPU touch
+      if( on_gpu && ONIKA_CU_MEM_PREFETCH( m_ptr , m_capacity * sizeof(T) , 0 , 0 ) == hipSuccess )
       {
         ONIKA_CU_CHECK_ERRORS( hipStreamSynchronize( 0 ) );
       }
