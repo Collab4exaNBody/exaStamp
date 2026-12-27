@@ -3,6 +3,8 @@
 ######################################################################################################
 
 configuration:
+  onika:
+    gpu_memory: auto    # standard | auto | pool | mirror | unified, see data/benchmarks/README.md
   physics:
     units:
       length: angstrom

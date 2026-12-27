@@ -46,10 +46,23 @@ lmp -k on g 1 -sf kk -pk kokkos neigh half newton on neigh/transpose on comm dev
 
 ### Environment on AMD GPUs
 
-| | |
-|---|---|
-| MI300A | `HSA_XNACK=1` and `ONIKA_UNIFIED_MEMORY=1` |
-| discrete GPUs (MI250X, ...) | `ONIKA_UNIFIED_MEMORY` unset. `HSA_XNACK=0` (no page migration) is the fastest on MI250X with a rebuild every 20 steps; try both. We also set `HSA_ENABLE_SDMA=0` on MI250X, against hangs in GPU copies |
+Set `HSA_XNACK=0`, and on MI250X also `HSA_ENABLE_SDMA=0` (against hangs in GPU copies). Nothing else is needed: exaStamp
+chooses the memory mode from the GPU.
+
+### GPU memory mode
+
+`configuration.onika.gpu_memory` in an input file, or `--onika-gpu_memory <mode>` at the end of the command line. It says where the
+memory shared by the CPU and the GPU lives. The mode in use is printed at start-up: `GPU memory: mirror (auto, <name of the GPU>)`.
+
+| mode | what it does | GPUs | `HSA_XNACK` (AMD) |
+|---|---|---|---|
+| `auto` | default of exaStamp: `pool` on GH200 and MI300A, `mirror` on MI250X and MI355X, `standard` on A100 and other NVIDIA GPUs | all | 0 |
+| `standard` | one managed allocation per array, pages move between CPU and GPU on demand: the behavior before this option | all, not advised on MI355X | 1 |
+| `pool` | arrays grouped in large managed blocks | all | 0 |
+| `mirror` | `pool`, plus a copy of the particles in GPU memory | AMD | 0 |
+| `unified` | ordinary CPU memory, used directly by the GPU | APU: MI300A | 1 |
+
+A mode that the GPU cannot use stops the run, with a message that says what to change.
 
 ### What to expect
 
