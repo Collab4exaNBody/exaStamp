@@ -48,6 +48,10 @@ the change that explains it:
 The script runs each case once (1 MPI process, 1 thread) in a temporary copy with `create_references.msp`, then copies
 both reference files back into the case folder.
 
+The `mlip_snap_optim_*` cases check `snap_force_optim` against the references of `snap_force_fp64`: their reference files
+are copies of those of `mlip_snap_fp64_ta` and `mlip_snap_fp64_wbe`. Copy them again if these change:
+`make_references.sh all` leaves these cases out.
+
 ## Adding a case
 
 Create `<case>/run.msp`: include `../common.yaml`, define species, the potential, `compute_force` and `setup_system`

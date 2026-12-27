@@ -9,7 +9,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 exe=$1 ; shift
 [ -n "$exe" ] && [ $# -gt 0 ] || { echo "usage: $0 <exaStamp launcher> <case ...|all>" >&2 ; exit 1 ; }
 cases="$*"
-[ "$cases" = "all" ] && cases=$(cd "$here" && ls -d */ | tr -d '/')
+# mlip_snap_optim_* use the references of the snap_force_fp64 cases, see README.md
+[ "$cases" = "all" ] && cases=$(cd "$here" && ls -d */ | tr -d '/' | grep -v '^mlip_snap_optim_')
 status=0
 for c in $cases ; do
   [ -f "$here/$c/run.msp" ] || { echo "$c: no run.msp" >&2 ; status=1 ; continue ; }
