@@ -32,7 +32,7 @@ if(ONIKA_USE_HIP)
   if(EXASTAMP_GPU_HW_FP_ATOMICS AND "${CMAKE_HIP_ARCHITECTURES}" MATCHES "gfx90a")
     list(APPEND MEAM_GPU_OPTIONS -munsafe-fp-atomics)
   endif()
-  set_source_files_properties(meam_force.cu meam_lj_force.cu meam_alloy_force.cu PROPERTIES COMPILE_OPTIONS "${MEAM_GPU_OPTIONS}")
+  set_source_files_properties(meam_force.cu meam_lj_force.cu meam_alloy_force.cu meam_alloy_force_opt.cu PROPERTIES COMPILE_OPTIONS "${MEAM_GPU_OPTIONS}")
 endif()
 
 onika_add_plugin(exaStampMEAM ${CMAKE_CURRENT_SOURCE_DIR})

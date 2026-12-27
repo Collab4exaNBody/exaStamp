@@ -46,6 +46,7 @@ under the License.
 
 #include "meam_alloy.h"
 #include "meam_alloy_compute_func.h"
+#include "meam_alloy_work.h"
 
 #include <mpi.h>
 #include <iomanip>
@@ -71,18 +72,6 @@ namespace YAML
 namespace exaStamp
 {
   using namespace exanb;
-
-  // potential and work arrays
-  struct MeamAlloyWork
-  {
-    onika::memory::CudaMMVector<MeamAlloyPotential> pot;
-    onika::memory::CudaMMVector<double> phi_table;
-    MeamNeighbors neighbors;
-    reactive::BondList atoms;                          // types, cells and packed positions of the flat atoms
-    onika::memory::CudaMMVector<double> x, f, ep;
-    onika::memory::CudaMMVector<int64_t> id;
-    onika::memory::CudaMMVector<char> owned;
-  };
 
   class MeamAlloyInit : public OperatorNode
   {
