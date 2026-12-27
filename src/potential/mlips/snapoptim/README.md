@@ -147,6 +147,26 @@ atom and adds it to up to 5 targets (14637 products for 31902 terms at 2J = 8); 
 and nothing at 64K, so it stays off by default (`y_shared_slots` 16 and 48 are slower than 32). Rejected here:
 `y_block_size: 64` (9.07) and 256 (no change), `y_atoms_per_block: 4` (8.32), fused force with `u_columns` (8.99).
 
+## GH200 (CUDA 13.1, fp64, one GPU, lane kernels, `y_atoms_per_block: 2`, 2026-12-26, ms per step)
+
+The order of the shared-product tables of the Y kernel is chosen when they are built (`snap_optim_tables.h`), the kernel is the same:
+`spread_shared_reads` orders the products of a chunk so that the threads of a warp read different banks of the shared memory, and
+`spread_shared_adds` deals the chunks and orders their targets so that few threads add to the same element together.
+`y_shared_spread: false` goes back to the increasing order.
+
+| Time of `snap_force_optim` | 64K | 256K | 2.048M |
+|---|---|---|---|
+| tables in increasing order, `y_shared_slots: 32` | 6.82 | 26.3 | 206.3 |
+| `spread_shared_reads` | 6.52 | 25.1 | 197.1 |
+| `spread_shared_reads`, `y_shared_slots: 48` | 6.22 | 24.2 | 190.7 |
+| both | 6.04 | 23.1 | |
+| both, `y_shared_slots: 48` | 5.85 | 22.4 | 176.1 |
+
+Energies identical within rounding. 24, 40 and 64 slots are slower than 48 (23.7, 23.3 and 24.5 at 256K). The default stays 32, the best value
+on MI355X, where these tables have not been measured yet: the timings above for MI355X were made with the tables in increasing order
+(`y_shared_spread: false`). AMD GPUs have groups of 64 threads, not 32, and gain less: 4 % on MI300A (144 to 138 ms per step with 2.048M
+atoms), 3 % on MI250.
+
 ## Next optimisations
 
 - MI250X profile of the new kernel set (rocprofv3 kernel split, then counters) to see which of force / U / Y now

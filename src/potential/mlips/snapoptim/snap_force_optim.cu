@@ -211,6 +211,7 @@ namespace exaStamp
     ADD_SLOT( bool                  , zbl_in_force      , INPUT , OPTIONAL , DocString{"With zbl and force_lane_block (at most 2 particle types): no ZBL kernel. The ZBL term of each pair of the SNAP pair list is computed by the force kernel, which reads the geometry of the pair anyway, by the threads of its shortest group of rows, with the constants of the pair of types (screening lengths, switching polynomial) taken from a table instead of recomputed for every pair; the neighbors inside the ZBL cutoff but outside the SNAP cutoff are taken by the pair list kernel. Same formulas; forces and energies equal to the ZBL kernel up to roundoff. The virial of the ZBL term is computed too (same formula as the ZBL kernel). Not tested: 2 particle types, virial field, triclinic cell. Default: false"} );
     ADD_SLOT( bool                  , y_shared_products , INPUT , OPTIONAL , DocString{"Y with y_atoms_per_block: each product Utot[u1]*Utot[u2] computed once and added to all its targets (2J=8: 14637 products for 31902 terms). Default: false"} );
     ADD_SLOT( long                  , y_shared_slots    , INPUT , OPTIONAL , DocString{"products per chunk of the y_shared_products program, read when the tables are built. Default: 32"} );
+    ADD_SLOT( bool                  , y_shared_spread   , INPUT , OPTIONAL , DocString{"order of the y_shared_products program, read when the tables are built. true: fewer threads of a warp meet in the same bank or on the same element of the shared memory (order made for NVIDIA GPUs, warps of 32 threads). false: increasing order. Same energies within rounding. Default: true"} );
     ADD_SLOT( long                  , y_block_size      , INPUT , OPTIONAL , DocString{"GPU threads per block of the y_atoms_per_block kernel. Default: 128"} );
     ADD_SLOT( long                  , u_columns         , INPUT , OPTIONAL , DocString{"U with y_atoms_per_block: one thread per (neighbor, column), rows of the recursion in registers, no barrier; value = neighbors per block: 6, 12 (one wavefront of 64 on AMD) or 24. Default: 0 (level by level in shared memory, pairs_per_block neighbors per block)"} );
     ADD_SLOT( bool                  , force_adjoint     , INPUT , OPTIONAL , DocString{"force kernel by reverse differentiation of the U recursion (u forward, adjoints backward, no du): about a third of the arithmetic of the forward-mode kernel, forces equal to roundoff. Default: false. Ignored with force_rows or split_directions"} );
@@ -380,9 +381,9 @@ is not launched. Not tested with zbl_in_force: 2 particle types, virial field, t
       const bool flanes = ! rows && ! split && ( force_lanes.has_value() ? *force_lanes : false );
       if( flanes && st.tables.twoj != 8 ) fatal_error() << "snap_force_optim: force_lanes needs twojmax = 8" << std::endl;
       if( flanes && ! snap_optim::ulane_tables_match( st.tables ) ) fatal_error() << "snap_force_optim: force_lanes: compile time coefficients differ from the tables" << std::endl;
-      const bool flgeom = flanes && on_gpu && ( force_lane_geom.has_value() ? *force_lane_geom : false );
+      const bool flgeom = flanes && ( force_lane_geom.has_value() ? *force_lane_geom : false );
       const bool flbuf = flgeom && std::is_same_v<RealT,double> && ( force_lane_buffer.has_value() ? *force_lane_buffer : false );
-      const bool flblock = flgeom && std::is_same_v<RealT,double> && ( force_lane_block.has_value() ? *force_lane_block : false );
+      const bool flblock = flgeom && on_gpu && std::is_same_v<RealT,double> && ( force_lane_block.has_value() ? *force_lane_block : false );
       const long ybatch = y_term_batch.has_value() ? *y_term_batch : 0;
       if( ybatch != 0 && ybatch != 4 && ybatch != 8 && ybatch != 16 && ybatch != 32 ) fatal_error() << "snap_force_optim: y_term_batch must be 0, 4, 8, 16 or 32" << std::endl;
       const bool adjoint = ! rows && ! split && ! flanes && ( force_adjoint.has_value() ? *force_adjoint : false );
@@ -769,10 +770,11 @@ is not launched. Not tested with zbl_in_force: 2 particle types, virial field, t
         if( *y_shared_slots < 1 || *y_shared_slots > 255 ) fatal_error() << "snap_force_optim: y_shared_slots must be in [1,255]" << std::endl;
         st.tables.ys_slots = int( *y_shared_slots );
       }
+      if( y_shared_spread.has_value() ) st.tables.ys_spread = *y_shared_spread;
       st.tables.build( *st.sna, coefs, rad, weight, cfg.rcutfac() );
       ldbg << "snap_force_optim: 2J="<<st.tables.twoj<<", "<<coefs.size()<<" species, rcut="<<st.rcut
            <<", Y program: "<<st.tables.view.n_yterms<<" terms in "<<st.tables.view.n_ychunks<<" chunks, "
-           <<st.tables.view.n_yproducts<<" products in "<<st.tables.view.n_yschunks<<" chunks of "<<st.tables.view.ys_slots<<" ("
+           <<st.tables.view.n_yproducts<<" products in "<<st.tables.view.n_yschunks<<" chunks of "<<st.tables.view.ys_slots<<( st.tables.ys_spread ? ", spread" : "" )<<" ("
            <<half_size(st.tables.twoj)<<" half elements, "<<utot_size(st.tables.twoj)<<" U elements)" << std::endl;
       st.initialized = true;
     }

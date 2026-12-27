@@ -203,6 +203,7 @@ namespace exaStamp
       onika::memory::CudaMMVector<uint16_t> ys_tgt;
       onika::memory::CudaMMVector<uint8_t> ys_k;
       int ys_slots = 32;   // products per chunk of the shared-product program (set before build)
+      bool ys_spread = true;   // order of its chunks, products and targets that lowers the conflicts in shared memory (set before build)
       onika::memory::CudaMMVector<double> half_weight;
       onika::memory::CudaMMVector<uint16_t> half_to_utot;
       onika::memory::CudaMMVector<double> species_rad;
@@ -287,6 +288,122 @@ namespace exaStamp
         if( 2*mb == jp && ma == mb ) { idx = mb*n + ma; m_r = 1.0; m_i = -1.0; return; }
         if( 2*mb == jp && ma > mb ) { const int sma = jp - ma; const double sg = ( (sma+mb) & 1 ) ? -1.0 : 1.0; idx = mb*n + sma; m_r = sg; m_i = -sg; return; }
         idx = mb*n + ma; m_r = 1.0; m_i = 1.0;
+      }
+
+      // Order of the products in the chunks of the shared-product program. The threads of a warp read Utot[u1], then
+      // Utot[u2], of slot sl of their chunks at the same time, in shared memory: a row of its 32 banks of 4 bytes holds
+      // 8 complex numbers in fp64, and different elements with the same u % 8 are read one after the other. With the
+      // products in increasing order, a read takes 5.7 cycles on average (count made on the table, 2J=8, 32 slots).
+      // The products of a chunk are exchanged between its slots, and u1 with u2, as long as this lowers the number of
+      // cycles: 2.9 on average, same count. The sums of a chunk are the same, in another order.
+      static inline constexpr size_t YSWarpSize = 32;
+      static inline constexpr int YSBankRow = 8;
+      static inline constexpr std::pair<int,int> ys_no_product = { -1 , -1 };   // padding: reads element 0 with a zero coefficient
+      inline void spread_shared_reads( const std::vector< std::vector< std::pair<int,int> > * > & group , int S ) const
+      {
+        const int nu = utot_size(twoj);
+        std::vector<int> readers( size_t(S) * 2 * nu , 0 );          // threads that read element u, per slot, for u1 and u2
+        std::vector<int> bank( size_t(S) * 2 * YSBankRow , 0 );      // different elements read in each bank
+        auto move = [&]( int sl , const std::pair<int,int> & p , int d )
+        {
+          for(int q=0;q<2;q++)
+          {
+            const int u = std::max( ( q == 0 ) ? p.first : p.second , 0 );
+            int & r = readers[ ( size_t(sl)*2 + q ) * nu + u ];
+            int & b = bank[ ( size_t(sl)*2 + q ) * YSBankRow + u % YSBankRow ];
+            if( d > 0 ) { if( r++ == 0 ) ++ b; }
+            else        { if( --r == 0 ) -- b; }
+          }
+        };
+        // the cycles are those of the most loaded bank; the small sum of squares guides the search on plateaus
+        auto cost = [&]( int sl ) -> int
+        {
+          int t = 0;
+          for(int q=0;q<2;q++)
+          {
+            int m = 0 , sq = 0;
+            for(int r=0;r<YSBankRow;r++) { const int n = bank[ ( size_t(sl)*2 + q ) * YSBankRow + r ]; m = std::max( m , n ); sq += n * n; }
+            t += 50 * m + sq;
+          }
+          return t;
+        };
+        for(const auto * c : group) for(int sl=0;sl<S;sl++) move( sl , (*c)[sl] , 1 );
+        bool changed = true;
+        for(int sweep=0; sweep<20 && changed; sweep++)
+        {
+          changed = false;
+          for(auto * c : group) for(int s1=0;s1<S;s1++)
+          {
+            auto & p1 = (*c)[s1];
+            if( p1 != ys_no_product )
+            {
+              const auto p = p1; const std::pair<int,int> r { p.second , p.first };
+              const int before = cost(s1);
+              move( s1 , p , -1 ); move( s1 , r , 1 );
+              if( cost(s1) < before ) { p1 = r; changed = true; }
+              else { move( s1 , r , -1 ); move( s1 , p , 1 ); }
+            }
+            for(int s2=s1+1;s2<S;s2++)
+            {
+              const auto a = p1 , b = (*c)[s2];
+              const int before = cost(s1) + cost(s2);
+              move( s1 , a , -1 ); move( s2 , b , -1 ); move( s1 , b , 1 ); move( s2 , a , 1 );
+              if( cost(s1) + cost(s2) < before ) { std::swap( p1 , (*c)[s2] ); changed = true; }
+              else { move( s1 , b , -1 ); move( s2 , a , -1 ); move( s1 , a , 1 ); move( s2 , b , 1 ); }
+            }
+          }
+        }
+      }
+
+      // Order of the chunks, and of the targets in each chunk. The threads of a warp add the sums of their target k to Y at
+      // the same time, with an atomic operation: those that have the same target wait for each other (2J=8, 32 slots: the
+      // most shared target of an addition has 6.1 threads on average when chunks with equal target sets follow each other).
+      // Among the chunks with the same number of targets, each warp takes those whose targets it has the least; then
+      // the targets of a chunk are put in the order that meets the fewest equal targets of the warp (1.4 threads).
+      template<class ChunkT>
+      inline void spread_shared_adds( std::vector<ChunkT> & chk ) const
+      {
+        static constexpr int DoublesPerBankRow = 16;
+        const int nh = half_size(twoj);
+        std::vector<ChunkT> rest , out;
+        rest.swap( chk );
+        while( ! rest.empty() )
+        {
+          const size_t first = out.size();
+          std::vector<int> count( nh , 0 );
+          while( out.size() < first + YSWarpSize && ! rest.empty() )
+          {
+            const size_t K = rest.front().tgt.size();
+            size_t best = 0; long best_cost = -1;
+            for(size_t j=0; j<rest.size() && rest[j].tgt.size()==K; j++)
+            {
+              long c = 0;
+              for(int h : rest[j].tgt) c += 2 * count[h] + 1;
+              if( best_cost < 0 || c < best_cost ) { best_cost = c; best = j; }
+            }
+            for(int h : rest[best].tgt) ++ count[h];
+            out.push_back( std::move( rest[best] ) );
+            rest.erase( rest.begin() + best );
+          }
+          // threads per (position, target), and per (position, memory bank)
+          std::vector<int> same( YShareMaxTargets * nh , 0 ) , bank( YShareMaxTargets * DoublesPerBankRow , 0 );
+          for(size_t i=first;i<out.size();i++)
+          {
+            auto & tgt = out[i].tgt;
+            auto t = tgt;
+            std::sort( t.begin() , t.end() );
+            long best_cost = -1;
+            do
+            {
+              long c = 0;
+              for(size_t k=0;k<t.size();k++) { const long n = same[ k*nh + t[k] ]; c += 20 * n * ( n + 1 ) + bank[ k*DoublesPerBankRow + t[k] % DoublesPerBankRow ]; }
+              if( best_cost < 0 || c < best_cost ) { best_cost = c; tgt = t; }
+            }
+            while( std::next_permutation( t.begin() , t.end() ) );
+            for(size_t k=0;k<tgt.size();k++) { ++ same[ k*nh + tgt[k] ]; ++ bank[ k*DoublesPerBankRow + tgt[k] % DoublesPerBankRow ]; }
+          }
+        }
+        chk.swap( out );
       }
 
       // sna: initialized SNA tables (cglist, idxz, idxcg_block, idxb_block, idxb, bzero)
@@ -454,6 +571,17 @@ namespace exaStamp
           // decreasing number of targets: the threads of a warp work on chunks with the same number of targets
           std::stable_sort( chk.begin(), chk.end(), []( const YSChunk & a , const YSChunk & b ) { return a.tgt.size() > b.tgt.size(); } );
           const size_t nch = chk.size() , cs = size_t(S) * nch;
+          if( ys_spread )
+          {
+            spread_shared_adds( chk );
+            for(auto & c : chk) c.prods.resize( S , ys_no_product );
+            for(size_t c=0;c<nch;c+=YSWarpSize)
+            {
+              std::vector< std::vector< std::pair<int,int> > * > group;
+              for(size_t i=c;i<std::min(nch,c+YSWarpSize);i++) group.push_back( & chk[i].prods );
+              spread_shared_reads( group , S );
+            }
+          }
           ys_u.assign( cs , 0 );
           ys_coef.assign( size_t(nspecies) * KMAX * cs , 0.0 );
           ys_tgt.assign( nch * KMAX , 0 );
@@ -465,11 +593,12 @@ namespace exaStamp
             for(size_t k=0;k<chk[c].tgt.size();k++) ys_tgt[ c*KMAX + k ] = uint16_t( chk[c].tgt[k] );
             for(size_t sl=0;sl<chk[c].prods.size();sl++)
             {
+              if( chk[c].prods[sl] == ys_no_product ) continue;
               const auto [u1,u2] = chk[c].prods[sl];
               ys_u[ sl*nch + c ] = uint32_t(u1) | ( uint32_t(u2) << 16 );
               for(size_t k=0;k<chk[c].tgt.size();k++)
               {
-                const auto it = terms.find( std::make_tuple( chk[c].tgt[k] , u1 , u2 ) );
+                const auto it = terms.find( std::make_tuple( chk[c].tgt[k] , std::min(u1,u2) , std::max(u1,u2) ) );
                 if( it == terms.end() ) continue;
                 ++ nplaced;
                 for(int s=0;s<nspecies;s++) ys_coef[ ( ( size_t(s)*KMAX + k ) * S + sl ) * nch + c ] = it->second[s];
