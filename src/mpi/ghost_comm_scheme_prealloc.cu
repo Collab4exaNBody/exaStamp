@@ -29,6 +29,12 @@ under the License.
 #include <exanb/core/particle_id_codec.h>
 #include <exanb/grid_cell_particles/grid_cell_values.h>
 
+#include <onika/cuda/cuda.h>
+#include <onika/memory/allocator.h>
+#include <onika/parallel/block_parallel_for.h>
+
+#include <onika/cuda/cuda_context.h>
+#include <exaStamp/gpu_cells_check.h>
 #include <exanb/mpi/ghosts_comm_scheme.h>
 #include <exanb/mpi/update_ghosts_comm_manager.h>
 
@@ -50,11 +56,49 @@ under the License.
  * On MI250X a managed array freed after GPU use and a fresh one cost ~60 + ~20 us (Benchmarking/alloc_bench): this was
  * ~4800 such calls per rebuild at 1M atoms. Same comm scheme content and order as before.
  *
+ * gpu_positions (default false): only the cells near the faces of the grid are read here, but on a discrete GPU with managed
+ * memory they are spread over most of the pages, which come back to the host one by one. With this option, a GPU kernel
+ * copies the positions of these cells side by side, and the host reads the copy.
+ *
  * Selected in data/config/config_move_particles.msp (ghost_full_update). Registered under a new name and defined in
  * namespace exaStamp: an operator registered twice under the same name is resolved by plugin load order, and a
  * class with the same name as exaNBody's could bind to exaNBody's instantiation. Remove this file once exaNBody
  * includes the change, and select ghost_comm_scheme again.
  */
+
+namespace exaStamp
+{
+  using namespace exanb;
+
+  // positions of the particles of the listed cells, side by side
+  template<class CellT>
+  struct PackCellPositionsFunctor
+  {
+    const CellT * m_cells = nullptr;
+    const uint32_t * m_list = nullptr;
+    const uint64_t * m_begin = nullptr;
+    Vec3d * m_pos = nullptr;
+
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t b ) const
+    {
+      const auto & cell = m_cells[ m_list[b] ];
+      const double * __restrict__ rx = cell[field::rx];
+      const double * __restrict__ ry = cell[field::ry];
+      const double * __restrict__ rz = cell[field::rz];
+      Vec3d * __restrict__ pos = m_pos + m_begin[b];
+      const unsigned int n = m_begin[b+1] - m_begin[b];
+      for(unsigned int p=ONIKA_CU_THREAD_IDX;p<n;p+=ONIKA_CU_BLOCK_SIZE) pos[p] = Vec3d{ rx[p] , ry[p] , rz[p] };
+    }
+  };
+}
+
+namespace onika
+{
+  namespace parallel
+  {
+    template<class CellT> struct BlockParallelForFunctorTraits< exaStamp::PackCellPositionsFunctor<CellT> > { static inline constexpr bool CudaCompatible = true; };
+  }
+}
 
 namespace exaStamp
 {
@@ -98,12 +142,53 @@ namespace exaStamp
     ADD_SLOT( Domain   , domain             , INPUT , REQUIRED );
     ADD_SLOT( bool     , enable_cell_values , INPUT , false, DocString{"if true, empty cells are included, so that per cell values can be communicated even if cell has no particles"} );
     
+    ADD_SLOT( bool     , gpu_positions      , INPUT , false, DocString{"read a copy of the positions made by a GPU kernel, instead of the cells (discrete GPUs)"} );
+
     // declared IN/OUT so that it is connected to the one created during init.
     // if no particle movement is triggered, the originally computed comunication scheme is used
     ADD_SLOT( GhostCommunicationScheme , ghost_comm_scheme , INPUT_OUTPUT);
 
     // spare per-cell send lists (managed memory) of previous schemes, per partner, reused by the next build
     std::vector< std::vector< onika::memory::CudaMMVector<uint32_t> > > m_spare;
+
+    // gpu_positions: packed positions, and where those of each cell start (NOT_PACKED: read the cell)
+    static inline constexpr uint64_t NOT_PACKED = ~ uint64_t(0);
+    onika::memory::CudaMMVector<uint32_t> m_packed_cells;
+    onika::memory::CudaMMVector<uint64_t> m_packed_begin;
+    onika::memory::CudaMMVector<Vec3d> m_packed_pos;
+    std::vector<uint64_t> m_cell_packed_begin;
+    GpuCellsCheck m_cells_check;
+
+    inline void pack_positions( const GridT& grid )
+    {
+      const IJK dims = grid.dimension();
+      const ssize_t gl = grid.ghost_layers();
+      const auto * cells = grid.cells();
+      const bool on_gpu = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
+      m_cells_check.begin( grid.number_of_cells() );
+      m_cell_packed_begin.assign( grid.number_of_cells() , NOT_PACKED );
+      m_packed_cells.clear();
+      m_packed_begin.clear();
+      uint64_t n = 0;
+      GRID_FOR_BEGIN( dims , c , loc )
+      {
+        if( ! inside_grid_shell( dims , 0 , gl , loc ) && inside_grid_shell( dims , gl , gl , loc )
+         && ( ! on_gpu || m_cells_check.addressable( cells , c , grid.cell_allocator() ) ) )
+        {
+          m_cell_packed_begin[c] = n;
+          m_packed_cells.push_back( c );
+          m_packed_begin.push_back( n );
+          n += cells[c].size();
+        }
+      }
+      GRID_FOR_END
+      m_packed_begin.push_back( n );
+      if( m_packed_pos.size() < n ) { m_packed_pos.clear(); m_packed_pos.resize( n + n/16 ); }
+      using CellT = std::remove_cv_t< std::remove_reference_t< decltype( cells[0] ) > >;
+      onika::parallel::block_parallel_for( m_packed_cells.size()
+        , PackCellPositionsFunctor<CellT>{ cells , m_packed_cells.data() , m_packed_begin.data() , m_packed_pos.data() }
+        , parallel_execution_context("ghost_scheme_pos") );    // waits for completion
+    }
 
     inline void execute () override final
     {
@@ -189,6 +274,9 @@ namespace exaStamp
 
       // send counts
       std::vector<size_t> send_count(nprocs);
+
+      m_cell_packed_begin.clear();
+      if( *gpu_positions ) pack_positions( grid );
 
 #     pragma omp parallel //num_threads(1)
       {
@@ -448,7 +536,9 @@ namespace exaStamp
       auto * psend_buffer = & send_buffer;
       const auto * pgrid = & grid;
       const auto * pdomain = & domain;
-#     pragma omp task default(none) firstprivate(partner_block,dom_shift,cur_send_item,expected_partner_nb_cells /*shared*/,pcomm_scheme,psend_buffer,pgrid,pdomain) 
+      const uint64_t * packed_begin = m_cell_packed_begin.empty() ? nullptr : m_cell_packed_begin.data();
+      const Vec3d * packed_pos = m_packed_pos.data();
+#     pragma omp task default(none) firstprivate(partner_block,dom_shift,cur_send_item,expected_partner_nb_cells /*shared*/,pcomm_scheme,psend_buffer,pgrid,pdomain,packed_begin,packed_pos) 
       {
         auto & comm_scheme = *pcomm_scheme;
         auto & send_buffer = *psend_buffer;
@@ -508,6 +598,8 @@ namespace exaStamp
             const auto* __restrict__ rx = cells[my_cell_i][field::rx];
             const auto* __restrict__ ry = cells[my_cell_i][field::ry];
             const auto* __restrict__ rz = cells[my_cell_i][field::rz];
+            const Vec3d * __restrict__ pos = ( packed_begin != nullptr && packed_begin[my_cell_i] != NOT_PACKED ) ? packed_pos + packed_begin[my_cell_i] : nullptr;
+            auto position = [=](size_t p_i) -> Vec3d { return ( pos != nullptr ) ? pos[p_i] : Vec3d{ rx[p_i], ry[p_i], rz[p_i] }; };
 
             assert( cur_send_item < comm_scheme.m_sends.size() );
             GhostCellSendScheme & send_scheme = comm_scheme.m_sends[ cur_send_item ];   // filled in place: keeps a reused list's capacity
@@ -521,13 +613,13 @@ namespace exaStamp
             size_t n_send = 0;
             for(size_t p_i=0;p_i<n_particles;p_i++)
             {
-              const Vec3d r{ rx[p_i], ry[p_i], rz[p_i] };
+              const Vec3d r = position( p_i );
               if( is_inside( partner_outter_bounds, boundary.apply_r_modifier(r,cell_boundary_flags) ) ) ++ n_send;
             }
             if( send_scheme.m_particle_i.capacity() < n_send ) send_scheme.m_particle_i.reserve( n_send + n_send / 8 + 8 );   // headroom: fewer reallocations at the next rebuilds
             for(size_t p_i=0;p_i<n_particles && send_scheme.m_particle_i.size()<n_send;p_i++)
             {
-              const Vec3d r{ rx[p_i], ry[p_i], rz[p_i] };
+              const Vec3d r = position( p_i );
               const Vec3d ghost_r = boundary.apply_r_modifier(r,cell_boundary_flags);
               if( is_inside( partner_outter_bounds, ghost_r ) )
               {

@@ -216,6 +216,7 @@ namespace exaStamp
       , const double max_nbh_dist
       , GridCellValues * grid_cell_values
       , OptionalParticleDataMigrationHelperT opt_data_helper = {}
+      , ParticleBuffer * late_arrivals = nullptr   // if not null and the grid does not change, received particles are left there for the caller to insert
       ) 
     {
       using onika::spin_mutex_array;
@@ -733,6 +734,10 @@ namespace exaStamp
              << (no_storage.size()-ns) <<" new cells without storage (first insert allocates "<<cell_fill_guess<<"), "<<freed<<" freed"<<std::endl;
       }
       size_t * const cell_fill_ptr = cell_fill.empty() ? nullptr : cell_fill.data();
+      ParticleBuffer * late_ptr = nullptr;
+#     ifdef NDEBUG   // the particle counts checked in debug builds include the received particles
+      if constexpr ( null_opt_data ) { if( ! lb_changed ) late_ptr = late_arrivals; }
+#     endif
       
       // re-allocate per cell scalars
       if( cell_scalars != nullptr )
@@ -961,10 +966,10 @@ namespace exaStamp
 
             // ldbg << "internal copy of "<< it->size() << " particles"<<std::endl;
             auto* buf_ptr = & (*it);
-#           pragma omp task default(none) firstprivate(buf_ptr,cell_fill_ptr,cell_fill_guess) shared(grid,opt_data_helper,out_ghost_layers)
+#           pragma omp task default(none) firstprivate(buf_ptr,cell_fill_ptr,cell_fill_guess,late_ptr) shared(grid,opt_data_helper,out_ghost_layers)
             {
               NullLockArray nla;
-              insert_particles_to_grid( grid , nla, *buf_ptr, out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess );
+              insert_particles_to_grid( grid , nla, *buf_ptr, out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess, late_ptr );
               buf_ptr->clear();
               buf_ptr->shrink_to_fit();
             }
@@ -1085,15 +1090,15 @@ namespace exaStamp
               extra_recv_buffer_pos_hint = extra_buf.first + 1;
               std::swap( receive_buffer[p] , * extra_buf.second );
               //++ n_unpacked_buffers_async;
-#             pragma omp task default(none) firstprivate(extra_buf,cell_fill_ptr,cell_fill_guess) shared(grid,cell_locks_taskyield,extra_recv_buffer_ptrs,extra_rcv_bufs,opt_data_helper,out_ghost_layers)
+#             pragma omp task default(none) firstprivate(extra_buf,cell_fill_ptr,cell_fill_guess,late_ptr) shared(grid,cell_locks_taskyield,extra_recv_buffer_ptrs,extra_rcv_bufs,opt_data_helper,out_ghost_layers)
               {
-                insert_particles_to_grid( grid, cell_locks_taskyield, * extra_buf.second, out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess );
+                insert_particles_to_grid( grid, cell_locks_taskyield, * extra_buf.second, out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess, late_ptr );
                 give_receive_buffer_back( extra_recv_buffer_ptrs, extra_rcv_bufs, extra_buf );
               }
             }
             else // synchronous receive buffer unpacking
             {
-              insert_particles_to_grid( grid, cell_locks_taskyield, receive_buffer[p], out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess );
+              insert_particles_to_grid( grid, cell_locks_taskyield, receive_buffer[p], out_ghost_layers, opt_data_helper, cell_fill_ptr, cell_fill_guess, late_ptr );
             }
             /* ------------------------- */
             
@@ -1235,11 +1240,18 @@ namespace exaStamp
     }
     
     template<class LockArrayT, class OptDataMigrationT>
-    static inline size_t insert_particles_to_grid(GridT& grid, LockArrayT& cell_locks, std::vector<ParticleTuple>& particles, ssize_t ghost_layers, OptDataMigrationT& opt_data_helper, size_t * cell_fill = nullptr, size_t cell_fill_guess = 0 )
+    static inline size_t insert_particles_to_grid(GridT& grid, LockArrayT& cell_locks, std::vector<ParticleTuple>& particles, ssize_t ghost_layers, OptDataMigrationT& opt_data_helper, size_t * cell_fill = nullptr, size_t cell_fill_guess = 0, ParticleBuffer * late_arrivals = nullptr )
     {
       static constexpr bool null_opt_data = std::is_same_v<OptDataMigrationT,NullOptionalParticleDataMigrationHelper>;
       using ParticleTuplePtrT = std::conditional_t< null_opt_data , ParticleTuple const * const __restrict__ , ParticleTuple * const __restrict__ >;
  			assert( opt_data_helper.check() );
+
+      if( late_arrivals != nullptr )
+      {
+#       pragma omp critical(migrate_late_arrivals)
+        late_arrivals->insert( late_arrivals->end() , particles.begin() , particles.end() );
+        return particles.size();
+      }
     
       size_t n_particles_inserted = 0;
     

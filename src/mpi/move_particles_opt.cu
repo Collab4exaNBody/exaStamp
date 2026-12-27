@@ -33,6 +33,13 @@ under the License.
  *   5. resize   (per touched cell) : one reallocation at most, preserving the kept prefix
  *   6. scatter  (per incoming)     : incoming particles written to their slots
  * Particles leaving the local grid, or entering a ghost cell, go to otb_particles (in move order).
+ *
+ * gpu_kernels (default false): steps 1, 2, 4 and 6 run as GPU kernels, with the same slots for the same particles. The host
+ * only handles per cell counts (step 3) and cell storage (step 5). On a discrete GPU with managed memory, the host version
+ * brings all the cells back to the host page by page at each rebuild (A100, 4M atoms: 145 ms of the 178 ms of a call), and
+ * the next kernels send them again. Use it with rebuild_amr_gpu, otherwise rebuild_amr reads all the cells on the host
+ * just after. What the kernels do not handle (a crossed mirror, very large incoming counts, cells that are not in memory
+ * readable by the GPU) is found before any cell is modified, and goes to the host version.
  */
 
 #include <onika/scg/operator.h>
@@ -45,8 +52,17 @@ under the License.
 #include <exanb/core/domain.h>
 #include <exanb/core/geometry.h>
 #include <exanb/core/grid_algorithm.h>
+#include <onika/cuda/cuda.h>
+#include <onika/cuda/cuda_context.h>
+#include <onika/memory/allocator.h>
+#include <onika/parallel/block_parallel_for.h>
+#include <exaStamp/ell_neighbors.h>
+#include <exaStamp/gpu_cells_check.h>
 
 #include <vector>
+#include <algorithm>
+#include <cstring>
+#include <iostream>
 #include <cmath>
 #include <limits>
 #include <cassert>
@@ -99,11 +115,11 @@ namespace exaStamp
       return p;
     }
 
-    inline ssize_t positive_mod( ssize_t i, ssize_t n ) { return ( (i % n) + n ) % n; }
-    inline ssize_t floor_to_index( double x ) { return static_cast<ssize_t>( std::floor(x) ); }
+    ONIKA_HOST_DEVICE_FUNC inline ssize_t positive_mod( ssize_t i, ssize_t n ) { return ( (i % n) + n ) % n; }
+    ONIKA_HOST_DEVICE_FUNC inline ssize_t floor_to_index( double x ) { return static_cast<ssize_t>( std::floor(x) ); }
 
     // same as exanb::domain_periodic_location : absolute (domain) cell of r, with the periodic wrapping applied to r
-    inline IJK periodic_location( const LocateParams& p, Vec3d& r )
+    ONIKA_HOST_DEVICE_FUNC inline IJK periodic_location( const LocateParams& p, Vec3d& r )
     {
       IJK loc = { floor_to_index( (r.x - p.dom_origin.x) / p.dom_cell_size ),
                   floor_to_index( (r.y - p.dom_origin.y) / p.dom_cell_size ),
@@ -114,13 +130,13 @@ namespace exaStamp
       return loc;
     }
 
-    inline bool grid_has_cell( const IJK& dims, const IJK& loc )
+    ONIKA_HOST_DEVICE_FUNC inline bool grid_has_cell( const IJK& dims, const IJK& loc )
     {
       return loc.i >= 0 && loc.i < dims.i && loc.j >= 0 && loc.j < dims.j && loc.k >= 0 && loc.k < dims.k;
     }
 
     // mirror boundaries cannot be crossed: 0 if ok, else (axis+1) for the low side, -(axis+1) for the high side
-    inline int check_mirror_crossing( const LocateParams& p, const Vec3d& r )
+    ONIKA_HOST_DEVICE_FUNC inline int check_mirror_crossing( const LocateParams& p, const Vec3d& r )
     {
       const double rc[3] = { r.x, r.y, r.z };
       const double lo[3] = { p.dom_origin.x, p.dom_origin.y, p.dom_origin.z };
@@ -135,7 +151,7 @@ namespace exaStamp
 
     // same decision as exanb::move_particles_across_cells: PARTICLE_STAYS, the destination cell index, or n_cells
     // for a particle leaving the local grid (or entering a ghost cell)
-    inline uint32_t classify_particle( const LocateParams& p, const IJK& src_loc, Vec3d r, uint32_t n_cells )
+    ONIKA_HOST_DEVICE_FUNC inline uint32_t classify_particle( const LocateParams& p, const IJK& src_loc, Vec3d r, uint32_t n_cells )
     {
       const Vec3d ro = r;
       const IJK abs_loc = periodic_location( p, r );
@@ -162,7 +178,204 @@ namespace exaStamp
       uint32_t keep = 0;      // number of leading particles whose content must be preserved
       uint32_t new_size = 0;  // final number of particles in the cell
     };
+
+    // ---------------- GPU kernels (gpu_kernels: true), one block per cell ----------------
+
+    // step 1: move code of each particle of an inner cell, particles leaving and entering each cell
+    template<class CellT>
+    struct ClassifyFunctor
+    {
+      const CellT * m_cells = nullptr;
+      LocateParams m_lp = {};
+      IJK m_inner_dims = {0,0,0};
+      bool m_fast_inside = false;
+      uint32_t m_n_cells = 0;
+      const uint64_t * m_offset = nullptr;
+      uint32_t * m_codes = nullptr;
+      uint32_t * m_n_out = nullptr;
+      uint32_t * m_n_in = nullptr;        // n_cells+1 values, the last one for the particles leaving the grid
+      uint32_t * m_n_mirror = nullptr;    // particles that crossed a mirror boundary
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t b ) const
+      {
+        const IJK inner = grid_index_to_ijk( m_inner_dims, b );
+        const IJK src_loc = { inner.i + m_lp.ghost_layers, inner.j + m_lp.ghost_layers, inner.k + m_lp.ghost_layers };
+        const size_t c = grid_ijk_to_index( m_lp.grid_dims, src_loc );
+        const double * __restrict__ rx = m_cells[c][field::rx];
+        const double * __restrict__ ry = m_cells[c][field::ry];
+        const double * __restrict__ rz = m_cells[c][field::rz];
+        const uint32_t n = m_offset[c+1] - m_offset[c];
+        uint32_t * __restrict__ codes = m_codes + m_offset[c];
+        // same fast path as the host version
+        const double cs = m_lp.dom_cell_size, margin = cs * 1.0e-9;
+        const IJK dl = { src_loc.i + m_lp.grid_offset.i, src_loc.j + m_lp.grid_offset.j, src_loc.k + m_lp.grid_offset.k };
+        const double lo_x = m_lp.dom_origin.x + dl.i * cs + margin, hi_x = lo_x + cs - 2.0 * margin;
+        const double lo_y = m_lp.dom_origin.y + dl.j * cs + margin, hi_y = lo_y + cs - 2.0 * margin;
+        const double lo_z = m_lp.dom_origin.z + dl.k * cs + margin, hi_z = lo_z + cs - 2.0 * margin;
+        const bool fast_path = m_fast_inside && grid_has_cell( m_lp.dom_dims, dl );
+        for(uint32_t j=ONIKA_CU_THREAD_IDX;j<n;j+=ONIKA_CU_BLOCK_SIZE)
+        {
+          const Vec3d r = { rx[j], ry[j], rz[j] };
+          if( fast_path && r.x > lo_x && r.x < hi_x && r.y > lo_y && r.y < hi_y && r.z > lo_z && r.z < hi_z ) { codes[j] = PARTICLE_STAYS; continue; }
+          if( check_mirror_crossing( m_lp, r ) != 0 ) { ONIKA_CU_ATOMIC_ADD( *m_n_mirror , 1u ); }
+          const uint32_t code = classify_particle( m_lp, src_loc, r, m_n_cells );
+          codes[j] = code;
+          if( code != PARTICLE_STAYS )
+          {
+            ONIKA_CU_ATOMIC_ADD( m_n_out[c] , 1u );
+            ONIKA_CU_ATOMIC_ADD( m_n_in[code] , 1u );
+          }
+        }
+      }
+    };
+
+    // step 2: moving particles of a source cell to their place in move order (cell, then index), and registration in the
+    // list of their destination cell. That list is filled in any order: ScatterFunctor ranks its entries.
+    template<class CellT, class TupleT>
+    struct GatherFunctor
+    {
+      const CellT * m_cells = nullptr;
+      LocateParams m_lp = {};
+      const uint64_t * m_offset = nullptr;
+      const uint64_t * m_move_base = nullptr;
+      const uint64_t * m_in_begin = nullptr;
+      const uint32_t * m_codes = nullptr;
+      uint32_t * m_cursor = nullptr;
+      TupleT * m_gather = nullptr;
+      uint32_t * m_move_src_idx = nullptr;
+      uint32_t * m_in_moves = nullptr;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t c ) const
+      {
+        const uint64_t mb = m_move_base[c];
+        if( m_move_base[c+1] == mb ) return;
+        const uint32_t n = m_offset[c+1] - m_offset[c];
+        const uint32_t * __restrict__ codes = m_codes + m_offset[c];
+        uint32_t rank = 0, counted = 0;   // moving particles in [0,counted)
+        for(uint32_t j=ONIKA_CU_THREAD_IDX;j<n;j+=ONIKA_CU_BLOCK_SIZE)
+        {
+          const uint32_t code = codes[j];
+          if( code == PARTICLE_STAYS ) continue;
+          for(;counted<j;counted++) { if( codes[counted] != PARTICLE_STAYS ) ++ rank; }
+          const uint64_t k = mb + rank;
+          TupleT t = m_cells[c][j];
+          Vec3d r = { t[field::rx], t[field::ry], t[field::rz] };
+          periodic_location( m_lp, r );
+          t[field::rx] = r.x; t[field::ry] = r.y; t[field::rz] = r.z;
+          m_gather[k] = t;
+          m_move_src_idx[k] = j;
+          const uint32_t slot = ONIKA_CU_ATOMIC_ADD( m_cursor[code] , 1u );
+          m_in_moves[ m_in_begin[code] + slot ] = k;
+        }
+      }
+    };
+
+    // step 4: the i-th hole below the number of kept particles gets the i-th kept particle at or beyond it
+    template<class CellT>
+    struct CompactFunctor
+    {
+      CellT * m_cells = nullptr;
+      const uint64_t * m_offset = nullptr;
+      const uint64_t * m_move_base = nullptr;
+      const uint32_t * m_codes = nullptr;
+      const uint32_t * m_move_src_idx = nullptr;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t c ) const
+      {
+        const uint64_t mb = m_move_base[c];
+        const uint32_t n_out = m_move_base[c+1] - mb;
+        if( n_out == 0 ) return;
+        const uint32_t n = m_offset[c+1] - m_offset[c];
+        const uint32_t keep = n - n_out;
+        const uint32_t * __restrict__ codes = m_codes + m_offset[c];
+        uint32_t rank = 0, counted = keep;   // kept particles in [keep,counted)
+        for(uint32_t j=keep+ONIKA_CU_THREAD_IDX;j<n;j+=ONIKA_CU_BLOCK_SIZE)
+        {
+          if( codes[j] != PARTICLE_STAYS ) continue;
+          for(;counted<j;counted++) { if( codes[counted] == PARTICLE_STAYS ) ++ rank; }
+          m_cells[c].set_tuple( m_move_src_idx[mb+rank], m_cells[c][j] );
+        }
+      }
+    };
+
+    // step 6: particles entering a cell, after the kept ones, in move order
+    template<class CellT, class TupleT>
+    struct ScatterFunctor
+    {
+      CellT * m_cells = nullptr;
+      const uint64_t * m_offset = nullptr;
+      const uint64_t * m_move_base = nullptr;
+      const uint64_t * m_in_begin = nullptr;
+      const uint32_t * m_in_moves = nullptr;
+      const TupleT * m_gather = nullptr;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t c ) const
+      {
+        const uint32_t * __restrict__ in = m_in_moves + m_in_begin[c];
+        const uint32_t n_in = m_in_begin[c+1] - m_in_begin[c];
+        if( n_in == 0 ) return;
+        const uint32_t keep = ( m_offset[c+1] - m_offset[c] ) - ( m_move_base[c+1] - m_move_base[c] );
+        for(uint32_t i=ONIKA_CU_THREAD_IDX;i<n_in;i+=ONIKA_CU_BLOCK_SIZE)
+        {
+          const uint32_t k = in[i];
+          uint32_t rank = 0;
+          for(uint32_t q=0;q<n_in;q++) { if( in[q] < k ) ++ rank; }
+          m_cells[c].set_tuple( keep + rank, m_gather[k] );
+        }
+      }
+    };
+
+    // the kernels below split a flat range in blocks of PER_BLOCK elements
+    static inline constexpr uint32_t PER_BLOCK = 1024;
+
+    // list of the particles leaving the grid, from device memory to memory read by the host
+    struct CopyIndicesFunctor
+    {
+      const uint32_t * m_src = nullptr;
+      uint32_t * m_dst = nullptr;
+      uint32_t m_n = 0;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t b ) const
+      {
+        const uint32_t begin = b * PER_BLOCK, end = ( m_n - begin < PER_BLOCK ) ? m_n : begin + PER_BLOCK;
+        for(uint32_t i=begin+ONIKA_CU_THREAD_IDX;i<end;i+=ONIKA_CU_BLOCK_SIZE) m_dst[i] = m_src[i];
+      }
+    };
+
+    // particles leaving the grid, in move order, to memory read by the host
+    template<class TupleT>
+    struct PackOtbFunctor
+    {
+      const uint32_t * m_moves = nullptr;
+      const TupleT * m_gather = nullptr;
+      TupleT * m_otb = nullptr;
+      uint32_t m_n = 0;
+
+      ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t b ) const
+      {
+        const uint32_t begin = b * PER_BLOCK, end = ( m_n - begin < PER_BLOCK ) ? m_n : begin + PER_BLOCK;
+        for(uint32_t i=begin+ONIKA_CU_THREAD_IDX;i<end;i+=ONIKA_CU_BLOCK_SIZE) m_otb[i] = m_gather[ m_moves[i] ];
+      }
+    };
   }
+}
+
+namespace onika
+{
+  namespace parallel
+  {
+    template<class CellT> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::ClassifyFunctor<CellT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class CellT, class TupleT> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::GatherFunctor<CellT,TupleT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class CellT> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::CompactFunctor<CellT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class CellT, class TupleT> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::ScatterFunctor<CellT,TupleT> > { static inline constexpr bool CudaCompatible = true; };
+    template<> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::CopyIndicesFunctor > { static inline constexpr bool CudaCompatible = true; };
+    template<class TupleT> struct BlockParallelForFunctorTraits< exaStamp::move_opt_details::PackOtbFunctor<TupleT> > { static inline constexpr bool CudaCompatible = true; };
+  }
+}
+
+namespace exaStamp
+{
+  using namespace exanb;
 
   template<class GridT>
   class MoveParticlesOpt : public OperatorNode
@@ -200,6 +413,21 @@ namespace exaStamp
       std::vector<uint32_t> m_view_req;
       std::vector<size_t> m_view_capacity;
       long long m_error_count = 0;
+      // GPU version: per cell counts in managed memory, per particle data in device memory
+      onika::memory::CudaMMVector<uint64_t> m_gpu_offset;
+      onika::memory::CudaMMVector<uint64_t> m_gpu_move_base;
+      onika::memory::CudaMMVector<uint64_t> m_gpu_in_begin;
+      onika::memory::CudaMMVector<uint32_t> m_gpu_n_out;
+      onika::memory::CudaMMVector<uint32_t> m_gpu_n_in;
+      onika::memory::CudaMMVector<uint32_t> m_gpu_cursor;
+      onika::memory::CudaMMVector<uint32_t> m_gpu_n_mirror;
+      onika::memory::CudaMMVector<uint32_t> m_gpu_otb_moves;
+      onika::memory::CudaMMVector<ParticleTuple> m_gpu_otb;
+      EllBuffer<uint32_t> m_gpu_codes;
+      EllBuffer<uint32_t> m_gpu_move_src_idx;
+      EllBuffer<uint32_t> m_gpu_in_moves;
+      EllBuffer<ParticleTuple> m_gpu_gather;
+      GpuCellsCheck m_gpu_cells_check;
     };
 
     ADD_SLOT( Domain         , domain                  , INPUT , REQUIRED );
@@ -208,6 +436,8 @@ namespace exaStamp
     ADD_SLOT( Scratch        , move_particles_opt_scratch , PRIVATE );
     ADD_SLOT( bool           , profile_phases          , INPUT , false , DocString{"print the time of each phase (ms) at each call"} );
     ADD_SLOT( bool           , fast_classify           , INPUT , true , DocString{"particles strictly inside their cell are kept without the full location test"} );
+    ADD_SLOT( bool           , gpu_kernels             , INPUT , false , DocString{"move the particles with GPU kernels (discrete GPUs). Use rebuild_amr_gpu with it"} );
+    ADD_SLOT( bool           , verify                  , INPUT , false , DocString{"with gpu_kernels: also run the host version and compare all particles (slow, for validation)"} );
 
   public:
     inline std::string documentation() const override final
@@ -218,6 +448,186 @@ namespace exaStamp
     }
 
     inline void execute() override final
+    {
+      if( ! *gpu_kernels ) { execute_host(); return; }
+      if( *verify ) { execute_verify(); return; }
+      if( ! execute_gpu() ) execute_host();
+    }
+
+  private:
+
+    // same result as execute_host. Returns false, with nothing modified, if the host version has to be used.
+    inline bool execute_gpu()
+    {
+      using namespace move_opt_details;
+      static constexpr uint32_t MAX_INCOMING = 8192;   // ScatterFunctor compares all pairs of incoming particles of a cell
+      GridT& g = *grid;
+      ParticleVector& otb = *otb_particles;
+      Scratch& s = *move_particles_opt_scratch;
+      using clk = std::chrono::steady_clock;
+      clk::time_point t_last = clk::now();
+      std::ostringstream prof;
+      auto phase = [&](const char* name) { if( ! *profile_phases ) return; const auto t = clk::now();
+        prof << " " << name << "=" << std::chrono::duration<double,std::milli>(t - t_last).count(); t_last = t; };
+
+      const size_t n_cells = g.number_of_cells();
+      if( n_cells == 0 || n_cells >= size_t(PARTICLE_STAYS) ) return false;
+      const bool on_gpu = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
+      CellParticles * const cells = g.cells();
+      if( on_gpu && ! s.m_gpu_cells_check.all_addressable( cells, n_cells, g.cell_allocator() ) ) return false;   // particles just read from a file
+      const IJK dims = g.dimension();
+      const ssize_t gl = g.ghost_layers();
+      const IJK inner_dims = { std::max(dims.i-2*gl, ssize_t(0)), std::max(dims.j-2*gl, ssize_t(0)), std::max(dims.k-2*gl, ssize_t(0)) };
+      const size_t n_inner_cells = inner_dims.i * inner_dims.j * inner_dims.k;
+      const LocateParams lp = make_locate_params( *domain, g );
+      const bool fast_inside = *fast_classify && std::abs( lp.grid_cell_size - lp.dom_cell_size ) <= 1e-12 * lp.dom_cell_size
+                            && norm( lp.grid_origin - lp.dom_origin ) <= 1e-12 * lp.dom_cell_size && domain->xform_is_identity();
+
+      s.m_gpu_offset.resize( n_cells + 1 );
+      uint64_t n_particles = 0;
+      for(size_t c=0;c<n_cells;c++) { s.m_gpu_offset[c] = n_particles; n_particles += cells[c].size(); }
+      s.m_gpu_offset[n_cells] = n_particles;
+      if( n_particles >= std::numeric_limits<uint32_t>::max() ) return false;   // move indices are 32 bits
+      s.m_gpu_n_out.assign( n_cells , 0 );
+      s.m_gpu_n_in.assign( n_cells + 1 , 0 );
+      s.m_gpu_n_mirror.assign( 1 , 0 );
+      s.m_gpu_codes.reserve( n_particles , on_gpu );
+      phase("offsets");
+
+      // the wrapper returned by block_parallel_for waits for completion when it is destroyed
+      onika::parallel::block_parallel_for( n_inner_cells
+        , ClassifyFunctor<CellParticles>{ cells, lp, inner_dims, fast_inside, uint32_t(n_cells), s.m_gpu_offset.data(), s.m_gpu_codes.data()
+                                        , s.m_gpu_n_out.data(), s.m_gpu_n_in.data(), s.m_gpu_n_mirror.data() }
+        , parallel_execution_context("move_classify") );
+      phase("classify");
+      if( s.m_gpu_n_mirror[0] > 0 ) return false;    // the host version reports the error
+
+      s.m_gpu_move_base.resize( n_cells + 1 );
+      s.m_gpu_in_begin.resize( n_cells + 2 );
+      uint64_t n_moves = 0, n_incoming = 0;
+      uint32_t max_in = 0;
+      for(size_t c=0;c<n_cells;c++)
+      {
+        s.m_gpu_move_base[c] = n_moves; n_moves += s.m_gpu_n_out[c];
+        s.m_gpu_in_begin[c] = n_incoming; n_incoming += s.m_gpu_n_in[c];
+        max_in = std::max( max_in , s.m_gpu_n_in[c] );
+      }
+      s.m_gpu_move_base[n_cells] = n_moves;
+      s.m_gpu_in_begin[n_cells] = n_incoming;
+      const uint32_t n_otb = s.m_gpu_n_in[n_cells];
+      s.m_gpu_in_begin[n_cells+1] = n_incoming + n_otb;
+      if( n_incoming + n_otb != n_moves ) fatal_error() << "move_particles_opt: " << n_moves << " particles leave a cell, " << n_incoming << " enter one and " << n_otb << " leave the grid" << std::endl;
+      if( max_in > MAX_INCOMING ) return false;
+
+      // from here the cells are modified
+      otb.clear();
+      if( n_moves == 0 ) { g.rebuild_particle_offsets(); return true; }
+      s.m_gpu_cursor.assign( n_cells + 1 , 0 );
+      s.m_gpu_gather.reserve( n_moves , on_gpu );
+      s.m_gpu_move_src_idx.reserve( n_moves , on_gpu );
+      s.m_gpu_in_moves.reserve( n_moves , on_gpu );
+      phase("counts");
+
+      onika::parallel::block_parallel_for( n_cells
+        , GatherFunctor<CellParticles,ParticleTuple>{ cells, lp, s.m_gpu_offset.data(), s.m_gpu_move_base.data(), s.m_gpu_in_begin.data(), s.m_gpu_codes.data()
+                                                    , s.m_gpu_cursor.data(), s.m_gpu_gather.data(), s.m_gpu_move_src_idx.data(), s.m_gpu_in_moves.data() }
+        , parallel_execution_context("move_gather") );
+      phase("gather");
+      onika::parallel::block_parallel_for( n_cells
+        , CompactFunctor<CellParticles>{ cells, s.m_gpu_offset.data(), s.m_gpu_move_base.data(), s.m_gpu_codes.data(), s.m_gpu_move_src_idx.data() }
+        , parallel_execution_context("move_compact") );
+      phase("compact");
+
+      // sizes and storage, on the host. Only the cells that are reallocated have their particles read here.
+      s.m_resize_requests.clear();
+      for(size_t c=0;c<n_cells;c++)
+      {
+        if( s.m_gpu_n_out[c] > 0 || s.m_gpu_n_in[c] > 0 )
+        {
+          const uint32_t keep = uint32_t( s.m_gpu_offset[c+1] - s.m_gpu_offset[c] ) - s.m_gpu_n_out[c];
+          s.m_resize_requests.push_back( CellResizeRequest{ static_cast<uint32_t>(c), keep, keep + s.m_gpu_n_in[c] } );
+        }
+      }
+      resize_cells_preserving_prefix( cells, g.cell_allocator(), s );
+      phase("resize");
+
+      onika::parallel::block_parallel_for( n_cells
+        , ScatterFunctor<CellParticles,ParticleTuple>{ cells, s.m_gpu_offset.data(), s.m_gpu_move_base.data(), s.m_gpu_in_begin.data(), s.m_gpu_in_moves.data(), s.m_gpu_gather.data() }
+        , parallel_execution_context("move_scatter") );
+      phase("scatter");
+
+      if( n_otb > 0 )
+      {
+        // the list of "cell" n_cells was filled in any order: sorted, it is in move order
+        const size_t n_blocks = ( n_otb + PER_BLOCK - 1 ) / PER_BLOCK;
+        s.m_gpu_otb_moves.resize( n_otb );
+        s.m_gpu_otb.resize( n_otb );
+        onika::parallel::block_parallel_for( n_blocks , CopyIndicesFunctor{ s.m_gpu_in_moves.data() + n_incoming, s.m_gpu_otb_moves.data(), n_otb }
+          , parallel_execution_context("move_copy_otb") );
+        std::sort( s.m_gpu_otb_moves.begin() , s.m_gpu_otb_moves.end() );
+        onika::parallel::block_parallel_for( n_blocks , PackOtbFunctor<ParticleTuple>{ s.m_gpu_otb_moves.data(), s.m_gpu_gather.data(), s.m_gpu_otb.data(), n_otb }
+          , parallel_execution_context("move_pack_otb") );
+        otb.assign( s.m_gpu_otb.data() , s.m_gpu_otb.data() + n_otb );
+      }
+      phase("otb");
+      g.rebuild_particle_offsets();
+      phase("offsets_rebuild");
+      ldbg << "move_particles_opt: GPU kernels, incoming " << n_incoming << ", outside " << n_otb << ", touched cells " << s.m_resize_requests.size() << std::endl;
+      if( *profile_phases ) lout << "move_particles_opt: gpu moves=" << n_moves << "/" << n_particles << " touched=" << s.m_resize_requests.size()
+                                  << " reallocs=" << s.m_view_req.size() << " ms:" << prof.str() << std::endl;
+      return true;
+    }
+
+    // byte comparison of all fields (some field types have no operator ==)
+    static inline bool same_particle( const ParticleTuple& a , const ParticleTuple& b )
+    {
+      bool same = true;
+      a.apply_fields( [&]( auto f , const auto& va ) { const auto vb = b[f]; same = same && std::memcmp( &va , &vb , sizeof(vb) ) == 0; } );
+      return same;
+    }
+
+    // runs both versions from the same particles, compares them, and keeps the result of the GPU version
+    inline void execute_verify()
+    {
+      GridT& g = *grid;
+      auto snapshot = [&g]()
+      {
+        std::vector<ParticleVector> v( g.number_of_cells() );
+        for(size_t c=0;c<v.size();c++) for(size_t j=0;j<g.cells()[c].size();j++) v[c].push_back( g.cells()[c][j] );
+        return v;
+      };
+      auto restore = [&g]( const std::vector<ParticleVector>& v )
+      {
+        for(size_t c=0;c<v.size();c++)
+        {
+          g.cells()[c].clear( g.cell_allocator() );
+          g.cells()[c].resize( v[c].size() , g.cell_allocator() );
+          for(size_t j=0;j<v[c].size();j++) g.cells()[c].set_tuple( j , v[c][j] );
+        }
+        g.rebuild_particle_offsets();
+      };
+      const auto before = snapshot();
+      if( ! execute_gpu() ) { lout << "move_particles_opt: verify: host version used" << std::endl; execute_host(); return; }
+      const auto gpu = snapshot();
+      const ParticleVector gpu_otb = *otb_particles;
+      restore( before );
+      execute_host();
+      const auto host = snapshot();
+      size_t n = 0, bad_sizes = 0, bad_particles = 0, bad_otb = ( gpu_otb.size() != otb_particles->size() );
+      for(size_t c=0;c<host.size();c++)
+      {
+        n += host[c].size();
+        if( gpu[c].size() != host[c].size() ) { ++ bad_sizes; continue; }
+        for(size_t j=0;j<host[c].size();j++) if( ! same_particle( gpu[c][j] , host[c][j] ) ) ++ bad_particles;
+      }
+      if( ! bad_otb ) for(size_t i=0;i<gpu_otb.size();i++) if( ! same_particle( gpu_otb[i] , (*otb_particles)[i] ) ) ++ bad_otb;
+      std::cout << "move_particles_opt: verify: " << n << " particles, " << gpu_otb.size() << " outside, differences: cell sizes=" << bad_sizes
+                << " particles=" << bad_particles << " outside=" << bad_otb << ( bad_sizes + bad_particles + bad_otb == 0 ? " OK" : " FAILED" ) << std::endl;
+      restore( gpu );
+      *otb_particles = gpu_otb;
+    }
+
+    inline void execute_host()
     {
       GridT& g = *grid;
       ParticleVector& otb = *otb_particles;

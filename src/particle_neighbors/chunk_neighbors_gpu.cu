@@ -69,6 +69,7 @@ under the License.
 #include <exanb/particle_neighbors/chunk_neighbors_execute.h>
 
 #include <exaStamp/ell_neighbors.h>
+#include <exaStamp/gpu_prefetch.h>
 #include <chrono>
 #include <cstring>
 #include <algorithm>
@@ -524,44 +525,14 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       const unsigned int num_offset_tables = config->build_particle_offset ? ( config->dual_particle_offset ? 2 : 1 ) : 0;
 
       // optional bulk prefetch of what the CPU passes of the rebuild (move_particles, rebuild_amr) wrote in managed memory
-      double prefetch_ms = 0.0; size_t prefetch_ranges = 0, prefetch_bytes = 0, prefetch_errors = 0;
+      GpuPrefetchStats prefetch;
       if( *prefetch_cells && gpu_enabled && ! onika::memory::GenericHostAllocator::unified_memory() )
       {
-        const auto tp = clk::now();
-        std::vector< std::pair<uintptr_t,uintptr_t> > ranges;
-        ranges.reserve( n_cells + 3 );
-        for(size_t c=0;c<n_cells;c++)
-        {
-          if( cells[c].capacity() == 0 || cells[c].storage_ptr() == nullptr ) continue;
-          const uintptr_t p = reinterpret_cast<uintptr_t>( cells[c].storage_ptr() );
-          ranges.push_back( { p , p + cells[c].storage_size() } );
-        }
-        auto add_range = [&ranges]( const void* p , size_t bytes ) { if( p != nullptr && bytes > 0 ) ranges.push_back( { reinterpret_cast<uintptr_t>(p) , reinterpret_cast<uintptr_t>(p) + bytes } ); };
-        add_range( cells , n_cells * sizeof(CellT) );
-        add_range( amr->sub_grid_start().data() , amr->sub_grid_start().size() * sizeof( amr->sub_grid_start()[0] ) );
-        add_range( amr->sub_grid_cells().data() , amr->sub_grid_cells().size() * sizeof( amr->sub_grid_cells()[0] ) );
-        // one call per run of adjacent or overlapping allocations (never across a gap: it may not be managed memory)
-        std::sort( ranges.begin() , ranges.end() );
-        size_t i = 0;
-        while( i < ranges.size() )
-        {
-          uintptr_t s = ranges[i].first , e = ranges[i].second;
-          size_t j = i + 1;
-          while( j < ranges.size() && ranges[j].first <= e ) { e = std::max( e , ranges[j].second ); ++ j; }
-          if( ONIKA_CU_MEM_PREFETCH( s , e - s , 0 , 0 ) != onikaSuccess )
-          {
-            ++ prefetch_errors;   // not managed memory: skipped, and the sticky error cleared
-#           if defined(ONIKA_CUDA_VERSION) && defined(ONIKA_HIP_VERSION)
-            (void) hipGetLastError();
-#           elif defined(ONIKA_CUDA_VERSION)
-            (void) cudaGetLastError();
-#           endif
-          }
-          ++ prefetch_ranges; prefetch_bytes += e - s;
-          i = j;
-        }
-        ONIKA_CU_DEVICE_SYNCHRONIZE();   // onika streams are non-blocking: finish the prefetches before the first kernel
-        prefetch_ms = std::chrono::duration<double,std::milli>( clk::now() - tp ).count();
+        GpuPrefetchList list;
+        list.add_cells( cells , n_cells );
+        list.add( amr->sub_grid_start().data() , amr->sub_grid_start().size() * sizeof( amr->sub_grid_start()[0] ) );
+        list.add( amr->sub_grid_cells().data() , amr->sub_grid_cells().size() * sizeof( amr->sub_grid_cells()[0] ) );
+        prefetch = list.prefetch();
       }
 
       // flat particle indexing
@@ -696,8 +667,8 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
 
       ldbg << "chunk_neighbors_gpu: particles="<<n_particles<<" pool="<<pool_bytes<<" bytes (pool kept "<<m_pool_reused<<", reallocated "<<m_pool_reallocated<<"), dyn_alloc="<<chunk_neighbors->m_nb_dyn_alloc
            <<", max_nbh="<<max_nbh<<", prune="<<count_func.m_prune<<" sigma2="<<count_func.m_sigma2
-           <<", prefetch="<<prefetch_ms<<" ms ("<<prefetch_ranges<<" ranges, "<<prefetch_bytes/1048576<<" MiB, "<<prefetch_errors<<" errors)"
-           <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count() - prefetch_ms
+           <<", prefetch="<<prefetch.ms<<" ms ("<<prefetch.calls<<" calls, "<<prefetch.bytes/1048576<<" MiB, "<<prefetch.skipped<<" allocations skipped)"
+           <<", bbox="<<std::chrono::duration<double,std::milli>(tb-t0).count() - prefetch.ms
            <<" ms, count="<<std::chrono::duration<double,std::milli>(t1-tb).count()
            <<" ms, host="<<std::chrono::duration<double,std::milli>(t2-t1).count()
            <<" ms, fill="<<std::chrono::duration<double,std::milli>(t3-t2).count()<<" ms"<<std::endl;

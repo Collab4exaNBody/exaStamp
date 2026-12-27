@@ -28,6 +28,9 @@ trigger_move_particles:
 rebuild_amr:
   sub_grid_density: 6.5
   enforced_ordering: 1
+rebuild_amr_gpu:           # same sub-cells and same order, sorted on the GPU. See data/benchmarks/options/rebuild_on_gpu.msp
+  sub_grid_density: 6.5
+rebuild_amr_impl: rebuild_amr
 ####################################################
 
 ######################################################################################################
@@ -91,6 +94,7 @@ ghost_full_update:
   - ghost_comm_scheme_prealloc
   - profile_ghost_comm_scheme
   - restore_ghost_cells      # gives ghost cells back the storage park_ghost_cells kept (see parallel_update_particles)
+  - prefetch_cells_to_gpu    # off by default. 'prefetch_cells_to_gpu: { enable: true }' with 'gpu_memory: pool', for discrete GPUs (A100)
   - ghost_update_all_impl
 
 # park_ghost_cells keeps the ghost cells' storage, which migrate_cell_particles would free, until restore_ghost_cells
@@ -99,7 +103,7 @@ parallel_update_particles:
   - park_ghost_cells
   - migrate_cell_particles_prealloc
   - cell_capacity_headroom   # spare capacity for full inner cells (no realloc at every rebuild, see its source)
-  - rebuild_amr
+  - rebuild_amr_impl
   - backup_r_prealloc
   - ghost_full_update
   - grid_post_processing

@@ -27,6 +27,12 @@ under the License.
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/grid_cell_particles/grid_cell_values.h>
 
+#include <onika/cuda/cuda.h>
+#include <onika/memory/allocator.h>
+#include <onika/parallel/block_parallel_for.h>
+#include <onika/cuda/cuda_context.h>
+#include <exaStamp/gpu_cells_check.h>
+
 #include <mpi.h>
 #include <vector>
 #include <cstring>
@@ -38,13 +44,47 @@ under the License.
  * migrate_cell_particles_prealloc : exaNBody v2.2.0 operator migrate_cell_particles (src/mpi/migrate_cell_particles.cpp)
  * on top of MigrateCellParticlesPreallocImpl, which keeps cell storage across a load balancing change (see
  * include/exaStamp/mpi/migrate_cell_particles_prealloc.h). Same slots and defaults.
+ *
+ * gpu_insert (default false): when the grid does not change, the particles received from the other processes are written to
+ * their cells by a GPU kernel. The host only computes their cell and slot. On a discrete GPU with managed memory, writing
+ * them on the host brings back the pages of the cells near the faces of the grid.
  * Selected in data/config/config_move_particles.msp and config_molecule.msp (parallel_update_particles).
  * Remove once exaNBody has the change.
  */
 namespace exaStamp
 {
   using namespace exanb;
-  
+
+  // writes particle i in slot m_slot[i] of cell m_cell[i]
+  template<class CellT, class TupleT>
+  struct InsertParticlesFunctor
+  {
+    static inline constexpr uint32_t PER_BLOCK = 1024;
+    CellT * m_cells = nullptr;
+    const uint32_t * m_cell = nullptr;
+    const uint32_t * m_slot = nullptr;
+    const TupleT * m_particles = nullptr;
+    uint64_t m_n = 0;
+
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( uint64_t b ) const
+    {
+      const uint64_t begin = b * PER_BLOCK, end = ( m_n - begin < PER_BLOCK ) ? m_n : begin + PER_BLOCK;
+      for(uint64_t i=begin+ONIKA_CU_THREAD_IDX;i<end;i+=ONIKA_CU_BLOCK_SIZE) m_cells[ m_cell[i] ].set_tuple( m_slot[i] , m_particles[i] );
+    }
+  };
+}
+
+namespace onika
+{
+  namespace parallel
+  {
+    template<class CellT, class TupleT> struct BlockParallelForFunctorTraits< exaStamp::InsertParticlesFunctor<CellT,TupleT> > { static inline constexpr bool CudaCompatible = true; };
+  }
+}
+
+namespace exaStamp
+{
+  using namespace exanb;
 
   // operator interface
   template<class GridT, class CellValueMergeOperatorT=UpdateValueAdd >
@@ -87,6 +127,54 @@ namespace exaStamp
     
     // optional per cell set of scalar values
     ADD_SLOT( GridCellValues , grid_cell_values  , INPUT_OUTPUT , OPTIONAL , DocString{"Per grid cell scalar values to be migrated (optional)"} );
+
+    ADD_SLOT( bool , gpu_insert , INPUT , false , DocString{"write the received particles to their cells with a GPU kernel (discrete GPUs)"} );
+
+    ParticleBuffer m_late;
+    onika::memory::CudaMMVector<ParticleTuple> m_late_particles;
+    onika::memory::CudaMMVector<uint32_t> m_late_cell;
+    onika::memory::CudaMMVector<uint32_t> m_late_slot;
+    GpuCellsCheck m_cells_check;
+
+    inline void insert_late_arrivals()
+    {
+      GridT& g = *grid;
+      const size_t n = m_late.size();
+      auto * cells = g.cells();
+      m_late_particles.assign( m_late.begin() , m_late.end() );
+      m_late_cell.resize( n );
+      m_late_slot.resize( n );
+#     pragma omp parallel for schedule(static)
+      for(size_t i=0;i<n;i++)
+      {
+        const IJK loc = g.locate_cell( Vec3d{ m_late[i][field::rx] , m_late[i][field::ry] , m_late[i][field::rz] } );
+        if( ! g.contains( loc ) || g.is_ghost_cell( loc ) ) fatal_error() << "migrate_cell_particles_prealloc: received particle outside of the local grid, cell " << loc << std::endl;
+        m_late_cell[i] = g.cell_index( loc );
+      }
+      // sizes and storage on the host: only a cell that is reallocated has its particles read here
+      std::vector<uint32_t> added( g.number_of_cells() , 0 );
+      for(size_t i=0;i<n;i++) { const uint32_t c = m_late_cell[i]; m_late_slot[i] = cells[c].size() + ( added[c] ++ ); }
+      for(size_t c=0;c<added.size();c++) if( added[c] > 0 ) cells[c].resize( cells[c].size() + added[c] , g.cell_allocator() );
+      const bool on_gpu = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
+      bool use_kernel = true;
+      m_cells_check.begin( added.size() );
+      if( on_gpu ) for(size_t c=0;c<added.size() && use_kernel;c++) if( added[c] > 0 ) use_kernel = m_cells_check.addressable( cells , c , g.cell_allocator() );
+      if( use_kernel )
+      {
+        using CellT = std::remove_reference_t< decltype( cells[0] ) >;
+        using FuncT = InsertParticlesFunctor<CellT,ParticleTuple>;
+        onika::parallel::block_parallel_for( ( n + FuncT::PER_BLOCK - 1 ) / FuncT::PER_BLOCK
+          , FuncT{ cells , m_late_cell.data() , m_late_slot.data() , m_late_particles.data() , n }
+          , parallel_execution_context("migrate_insert") );   // waits for completion
+      }
+      else
+      {
+        for(size_t i=0;i<n;i++) cells[ m_late_cell[i] ].set_tuple( m_late_slot[i] , m_late_particles[i] );
+      }
+      g.rebuild_particle_offsets();
+      ldbg << "migrate_cell_particles_prealloc: " << n << " received particles written by the " << ( use_kernel ? "kernel" : "host" ) << std::endl;
+      m_late.clear();
+    }
 
   public:
     // -----------------------------------------------
@@ -141,7 +229,10 @@ the ghost cells are always empty after this operator.
         , *grid
         , *ghost_dist //max_nbh_dist
         , grid_cell_values_ptr
+        , NullOptionalParticleDataMigrationHelper{}
+        , *gpu_insert ? & m_late : nullptr
         );
+      if( ! m_late.empty() ) insert_late_arrivals();
       
       if( ! otb_particles->empty() )
       {
