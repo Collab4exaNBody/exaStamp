@@ -171,7 +171,7 @@ namespace exaStamp
       reactive::grow_device( wk.id, na ); reactive::grow_device( wk.owned, na );
 
       reactive::GatherAtomsFunctor<CellsT> ga;
-      ga.cells = grid->cells(); ga.poff = grid->cell_particle_offset_data(); ga.dims = grid->dimension(); ga.gl = grid->ghost_layers();
+      ga.cells = grid->kernel_cells( pec.gpu(), false ); ga.poff = grid->cell_particle_offset_data(); ga.dims = grid->dimension(); ga.gl = grid->ghost_layers();
       ga.xform = domain->xform(); ga.identity = domain->xform_is_identity();
       ga.x = wk.x.data(); ga.tag = wk.id.data(); ga.local = wk.owned.data(); ga.f = wk.f.data(); ga.eatom = wk.ep.data();
       pec.flat( n , reactive::GatherAtomFunctor<CellsT>{ ga, wk.atoms.cell_of.data() } , "meam_gather" );
@@ -182,7 +182,7 @@ namespace exaStamp
       auto scatter = [&]( auto with_virial )
       {
         reactive::ScatterAtomsFunctor<CellsT, decltype(with_virial)::value> sc;
-        sc.cells = grid->cells(); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.ep.data(); sc.x = wk.x.data();
+        sc.cells = grid->kernel_cells( pec.gpu() ); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.ep.data(); sc.x = wk.x.data();
         sc.conv = EXASTAMP_CONST_QUANTITY( 1.0 * eV );
         pec.flat( n , reactive::ScatterAtomFunctor<CellsT, decltype(with_virial)::value>{ sc, wk.atoms.cell_of.data() } , "meam_scatter" );
       };

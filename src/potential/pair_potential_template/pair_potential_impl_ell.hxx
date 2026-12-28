@@ -281,7 +281,8 @@ namespace exaStamp
       const size_t nall = grid->number_of_particles();
       const IJK dims = grid->dimension();
       const size_t * offset = grid->cell_particle_offset_data();
-      auto cells = grid->cells();
+      // device addresses of the particle arrays when the kernels run on the device (onika device mirror)
+      auto cells = grid->kernel_cells( on_gpu );
       using CellsT = decltype(cells);
       m_pos.reserve( nall , on_gpu );
       if( on_gpu ) grid->check_cells_are_gpu_addressable();

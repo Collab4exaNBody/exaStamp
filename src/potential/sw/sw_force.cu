@@ -135,7 +135,8 @@ Per-atom energy : half of each pair energy, and the whole energy of each triplet
       const size_t nall = grid->number_of_particles();
       const IJK dims = grid->dimension();
       const size_t * offset = grid->cell_particle_offset_data();
-      auto cells = grid->cells();
+      // device addresses of the particle arrays when the kernels run on the device (onika device mirror)
+      auto cells = grid->kernel_cells( on_gpu );
       using CellsT = decltype(cells);
       if( on_gpu ) grid->check_cells_are_gpu_addressable();
       const unsigned int max_short = static_cast<unsigned int>( std::max( 1L , *ell_max_short ) );
@@ -145,7 +146,7 @@ Per-atom energy : half of each pair energy, and the whole energy of each triplet
       block_parallel_for( all_cells, SWEllPackFunctor<CellsT>{ cells, offset, m_ell_pos.data(), dims }, parallel_execution_context("ell_pack") );
 
       auto vir_field = grid->field_accessor( field::virial );
-      auto acc = grid->cells_accessor();
+      auto acc = grid->kernel_cells_accessor( on_gpu );
       using VirFieldT = decltype(vir_field);
       using AccT = decltype(acc);
       const double rcut2 = sw_ctx->rcut * sw_ctx->rcut;

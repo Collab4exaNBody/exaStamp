@@ -343,7 +343,6 @@ namespace exaStamp
 
       reactive::build_atom_cell_map( *grid, *reaxff_nb_cell_of, pec );
       reaxff::NonbondedAtomFunctor<typename GridT::CellParticles, WithVirialT::value> f;
-      f.cells = grid->cells();
       f.poff = grid->cell_particle_offset_data();
       f.cell_of = reaxff_nb_cell_of->data();
       f.nbh = chunk_neighbors->data();
@@ -377,12 +376,15 @@ namespace exaStamp
         if( reaxff_nb_pos4->size() < 4*na ) reaxff_nb_pos4->resize( 4*na );
         if( reaxff_nb_charge->size() < na ) reaxff_nb_charge->resize( na );
         if( reaxff_nb_type->size() < na ) reaxff_nb_type->resize( na );
-        pec.flat( n , reactive::BondPackAtomFunctor<typename GridT::CellParticles>{ grid->cells(), grid->cell_particle_offset_data(), reaxff_nb_cell_of->data(),
+        pec.flat( n , reactive::BondPackAtomFunctor<typename GridT::CellParticles>{ grid->kernel_cells( pec.gpu(), false ), grid->cell_particle_offset_data(), reaxff_nb_cell_of->data(),
                                                                                     spt.data(), int( spt.size() ), reaxff_nb_pos4->data(), reaxff_nb_type->data() } , "reaxff_nb_pack" );
-        pec.flat( n , reaxff::NonbondedChargeFunctor<typename GridT::CellParticles>{ grid->cells(), grid->cell_particle_offset_data(), reaxff_nb_cell_of->data(), reaxff_nb_charge->data() } , "reaxff_nb_pack" );
+        pec.flat( n , reaxff::NonbondedChargeFunctor<typename GridT::CellParticles>{ grid->kernel_cells( pec.gpu(), false ), grid->cell_particle_offset_data(), reaxff_nb_cell_of->data(), reaxff_nb_charge->data() } , "reaxff_nb_pack" );
         f.pos4 = reaxff_nb_pos4->data(); f.qf = reaxff_nb_charge->data();
         f.enbh = ell.nbh(); f.ecount = ell.count(); f.estride = ell.stride();
       }
+      // device addresses of the particle arrays when the kernel runs on the device (onika device mirror); taken last:
+      // a host access to the cells after this point would leave the kernel with a stale device side
+      f.cells = grid->kernel_cells( pec.gpu() );
       pec.flat( n , f , "reaxff_nonbonded" );
 
       if( *print_energies )

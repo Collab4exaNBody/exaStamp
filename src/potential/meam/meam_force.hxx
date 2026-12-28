@@ -153,7 +153,7 @@ namespace exaStamp
       reactive::grow_device( wk.x, 4*na ); reactive::grow_device( wk.f, 3*na ); reactive::grow_device( wk.ep, na );
       if constexpr ( HasVirial ) reactive::grow_device( wk.virial, 9*na );
       double* virial = HasVirial ? wk.virial.data() : nullptr;
-      pec.flat( n , MeamGatherFunctor<CellsT>{ grid->cells(), poff, wk.cell_of.data(), domain->xform(), domain->xform_is_identity(),
+      pec.flat( n , MeamGatherFunctor<CellsT>{ grid->kernel_cells( gpu, false ), poff, wk.cell_of.data(), domain->xform(), domain->xform_is_identity(),
                                                wk.x.data(), wk.f.data(), wk.ep.data(), virial } , "meam_gather" );
 
       // ---- neighbors ----
@@ -186,7 +186,7 @@ namespace exaStamp
 #     ifdef XSTAMP_MEAM_LJ_MULTIMAT
       pec.flat( n , MeamLJPairFunctor<HasVirial>{ cand, owned, wk.x.data(), mtype, lj_parms->data(), wk.f.data(), wk.ep.data(), virial } , "meam_lj_pairs" );
 #     endif
-      pec.flat( n , MeamScatterFunctor<CellsT,HasVirial>{ grid->cells(), poff, wk.cell_of.data(), owned, ! *ghost, wk.f.data(), wk.ep.data(), virial } , "meam_scatter" );
+      pec.flat( n , MeamScatterFunctor<CellsT,HasVirial>{ grid->kernel_cells( gpu ), poff, wk.cell_of.data(), owned, ! *ghost, wk.f.data(), wk.ep.data(), virial } , "meam_scatter" );
     }
   };
 
