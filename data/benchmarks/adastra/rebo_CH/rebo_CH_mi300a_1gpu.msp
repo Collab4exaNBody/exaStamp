@@ -1,0 +1,37 @@
+# rebo_CH, 221184 atoms, cells for mi300a, made by make_input.py. See ../README.md.
+includes:
+  - rebo_CH_common.msp
+
+setup_system:
+  - domain:
+      cell_size: 15.0 ang
+      grid_dims: [8, 8, 8]
+      bounds: [ [ 0.0 ang, 0.0 ang, 0.0 ang ], [ 120.0 ang, 120.0 ang, 120.0 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: CUSTOM
+      types: [ C, H, H, C, H, H, C, H, H, C, H, H ]
+      positions: [ [ 0.289357, 0.315565, 0 ],
+                   [ 0.26037, 0.529109, 0 ],
+                   [ 0.433969, 0.294645, 0 ],
+                   [ 0.210643, 0.184435, 0.5 ],
+                   [ 0.066031, 0.205355, 0.5 ],
+                   [ 0.23963, 0.970891, 0.5 ],
+                   [ 0.789357, 0.684435, 0 ],
+                   [ 0.933969, 0.705355, 0 ],
+                   [ 0.76037, 0.470891, 0 ],
+                   [ 0.710643, 0.815565, 0.5 ],
+                   [ 0.73963, 0.029109, 0.5 ],
+                   [ 0.566031, 0.794645, 0.5 ] ]
+      size: [ 7.5 ang, 5.0 ang, 2.5 ang ]
+      shift: [ 0.01 ang, 0.01 ang, 0.01 ang ]   # keeps atoms off the faces of the box
+  - init_temperature_new:
+      T: 300 K
+      override_velocities: true
+      add_velocities: false
+      scale_velocities: false
+      zero_linear_momentum: true
+      distribution: "gaussian"
+      deterministic_noise: true

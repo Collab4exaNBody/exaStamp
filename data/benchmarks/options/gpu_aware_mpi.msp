@@ -4,5 +4,12 @@ update_ghost_config:
   update_ghost_config:
     gpu_buffer_pack: true
     staging_buffer: false
+ghost_update_opt:              # embedding term of EAM in several passes
+  update_ghost_config:
+    gpu_buffer_pack: true
+    async_buffer_pack: true
+    staging_buffer: false
+    serialize_pack_send: true
+    wait_all: true
 coulombic_pppm:
   gpu_aware_mpi: true

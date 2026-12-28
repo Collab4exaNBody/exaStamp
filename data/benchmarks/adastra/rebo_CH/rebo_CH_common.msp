@@ -1,0 +1,32 @@
+# REBO C-H (CH.rebo, Brenner 2002): crystalline polyethylene, orthorhombic, 2 chains per cell, 7.5 x 5 x 2.5 ang, 300 K, dt = 0.5 fs.
+includes:
+  - ../common.msp
+
+species:
+  - C: { z: 6 , mass: 12.0107 Da , charge: 0.0 e- }
+  - H: { z: 1 , mass: 1.00794 Da , charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - rebo_init:
+      parameters: { potential_file: "CH.rebo" }
+
+compute_force:
+  - rebo_force
+
+# forces and energies also land on ghost atoms: they are sent back to their owners
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+grid_flavor: grid_flavor_full
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 0.5e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 620
+  simulation_thermostate_screen_frequency: 620   # energies at the first and last steps only

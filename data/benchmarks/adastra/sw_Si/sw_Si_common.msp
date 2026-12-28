@@ -1,0 +1,25 @@
+# Stillinger-Weber silicon (Si.sw), diamond, a = 5.431 ang, 1000 K, dt = 1 fs.
+includes:
+  - ../common.msp
+  - config_update_symmetric_forces.msp   # forces of ghost atoms are sent back to their owners
+
+species:
+  - Si: { mass: 28.0855 Da , z: 14 , charge: 0.0 e- }
+
+init_parameters:
+  - species
+  - sw_init:
+      parameters: { file: "Si.sw" }
+
+compute_force:
+  - sw_force
+
+grid_flavor: grid_flavor_full
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 1020
+  simulation_thermostate_screen_frequency: 1020   # energies at the first and last steps only

@@ -3,6 +3,8 @@
 Ready-to-use inputs of the performance tests. One folder per potential, `options/` holds small files to add on the
 command line, after the input file, to change one setting.
 
+`adastra/`: 8 potentials (LJ, SW, EAM, MEAM, REBO, ReaxFF, UO2, SNAP) with the fastest settings on MI300A and MI250X, job script and reference times.
+
 ## SNAP W + ZBL (`snap_W`)
 
 Physics of the LAMMPS-KOKKOS SNAP benchmark: BCC tungsten at 800 K, SNAP 2J = 8 + ZBL, NVE, dt = 0.5 fs, 200 steps.
@@ -40,6 +42,8 @@ lmp -k on g 1 -sf kk -pk kokkos neigh half newton on neigh/transpose on comm dev
 | `steps_20.msp` | short run, to remove the start-up from the timings |
 | `snap_lanes.msp` | SNAP lane kernels, ZBL in the force kernel (GPU, 2J = 8, fp64): same results |
 | `separate_zbl.msp` | ZBL in its own operator, as before the option `zbl`: same results, slower |
+| `ell_lists.msp`, `chunk_lists.msp` | kind of neighbor lists, both written on the GPU |
+| `meam_reference_kernel.msp` | MEAM: `meam_alloy_force` instead of `meam_alloy_force_opt`, same physics |
 | `gpu_aware_mpi.msp` | several GPUs: MPI reads GPU memory directly. Needs a GPU-aware MPI (Cray: `MPICH_GPU_SUPPORT_ENABLED=1`) |
 | `small_migration_buffer.msp` | several GPUs: smaller send buffers at rebuilds, for small homogeneous systems |
 | `no_load_balancing.msp` | several GPUs: partition at the start only, for homogeneous systems |

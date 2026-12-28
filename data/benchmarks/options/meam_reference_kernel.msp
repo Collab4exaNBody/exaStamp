@@ -1,0 +1,3 @@
+# MEAM Ni: the reference kernel instead of meam_alloy_force_opt, same physics.
+compute_force:
+  - meam_alloy_force
