@@ -60,7 +60,7 @@ namespace exaStamp
       const double dist = norm(r_perp);
 
       double d_sign = dist - radius;
-      double d = abs(d_sign);
+      double d = std::abs(d_sign);
 
       if (d <= R && dist > 0.)
       {
