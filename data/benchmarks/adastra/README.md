@@ -56,6 +56,14 @@ O=../options; srun -n 4 --gpus-per-task=1 --gpu-bind=closest $EXASTAMP sw_Si/sw_
 
 EAM on MI300A: `n` and `b` are close at 221K atoms per GPU, `n` is faster on smaller systems.
 
+The kernels start one group of GPU threads per cell, so compare two machines or two versions with the same cells only. Too small is much worse
+than too large. ms/step on 1 GPU, 1.8M (LJ) and 2.1M (SW) atoms, 300 K for SW, chunk lists, ROCm 10.2:
+
+| | LJ, 5.7 Å | LJ, 11.4 Å | LJ, 22.9 Å | SW, 5.4 Å | SW, 10.9 Å | SW, 21.7 Å |
+|---|---:|---:|---:|---:|---:|---:|
+| MI300A | 18.7 | 3.79 | 2.91 | 7.34 | 3.59 | 3.45 |
+| MI250 (one chip) | 51.8 | 23.7 | 23.8 | 47.4 | 24.0 | 24.3 |
+
 ## Reference times
 
 2026-12-28, ms/step, sizes of the table above, mean of 2 runs (SNAP: median).
