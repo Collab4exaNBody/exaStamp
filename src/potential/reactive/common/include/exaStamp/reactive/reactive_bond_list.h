@@ -627,7 +627,7 @@ namespace exaStamp
         opt.ell->update( grid, chunk_neighbors, opt.ell_build_id, opt.ell_streams_on_gpu, 0, pec.gpu(),
                          [&pec](){ return pec.op->parallel_execution_context("reactive_ell"); }, "reactive_bond_list" );
         grow( bl.pos4, 4 * std::max( n_nodes , size_t(1) ) );
-        pec.flat( n_nodes , BondPackAtomFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), bl.cell_of.data(),
+        pec.flat( n_nodes , BondPackAtomFunctor<typename GridT::CellParticles>{ grid.kernel_cells( pec.gpu(), false ), grid.cell_particle_offset_data(), bl.cell_of.data(),
                                                                                  bl.sp_type.data(), int( species_type.size() ), bl.pos4.data(), bl.type.data() } , "reactive_bonds_pack" );
         ef.pos4 = bl.pos4.data(); ef.enbh = opt.ell->nbh(); ef.ecount = opt.ell->count(); ef.stride = opt.ell->stride();
         ef.cell_of = bl.cell_of.data(); ef.dims = grid.dimension();
@@ -673,7 +673,7 @@ namespace exaStamp
         ef.enbh = opt.sub->nbh.data(); ef.ecount = opt.sub->count.data();
       }
       BondGatherAtomFunctor<typename GridT::CellParticles,KeepT> gf;
-      gf.cells = grid.cells();
+      gf.cells = grid.kernel_cells( pec.gpu(), false );
       gf.nbh = chunk_neighbors.data();
       gf.cs = chunk_neighbors.m_chunk_size;
       gf.dims = grid.dimension();
@@ -770,7 +770,7 @@ namespace exaStamp
         bl->part.resize( std::max( nblk , size_t(1) ) , pec.gpu() );
         build_atom_cell_map( grid, bl->cell_of, pec );
         grow( bl->pos4, 4 * std::max( n_nodes , size_t(1) ) );
-        pec.flat( n_nodes , BondPackAtomFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), bl->cell_of.data(),
+        pec.flat( n_nodes , BondPackAtomFunctor<typename GridT::CellParticles>{ grid.kernel_cells( pec.gpu(), false ), grid.cell_particle_offset_data(), bl->cell_of.data(),
                                                                                  bl->sp_type.data(), int( species_type.size() ), bl->pos4.data(), bl->type.data() } , "reactive_bonds_pack" );
       }
       BondGatherEll2Functor<KeepA,KeepB> f;
