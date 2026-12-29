@@ -332,9 +332,9 @@ inline namespace coulombic_ewald
 
   // Message buffer : data() is read and written by the kernels, mpi_data() is given to MPI.
   // - GPU-aware MPI : the same device memory for both.
-  // - NVIDIA GPU without it : device memory for the kernels, pinned host memory for MPI, copied by copy_to_mpi / copy_from_mpi.
+  // - discrete GPU without it : device memory for the kernels, pinned host memory for MPI, copied by copy_to_mpi / copy_from_mpi.
   //   Kernels working directly in pinned host memory reach only 0.5 GB/s through PCIe (A100).
-  // - AMD GPU without it : pinned host memory for both.
+  // - AMD APU (MI300A) without it : pinned host memory for both, the GPU reads it at full speed.
   // - no GPU : host memory for both.
   // Never managed memory : Cray MPICH fails on it between two ranks of a node.
   struct PPPMMessageBuffer
@@ -348,7 +348,7 @@ inline namespace coulombic_ewald
     {
       if( n == 0 ) return; // e.g. a rank whose mesh points are all in the vacuum of a slab
 #     ifdef ONIKA_HIP_VERSION
-      const bool device = gpu && aware;
+      const bool device = gpu && ( aware || ! integrated_gpu() );
 #     else
       const bool device = gpu;
 #     endif
@@ -370,6 +370,13 @@ inline namespace coulombic_ewald
     inline void copy_to_mpi( size_t n , size_t skip_lo , size_t skip_n ) const { copy( m_mpi_ptr , m_ptr , n , skip_lo , skip_n ); }
     inline void copy_from_mpi( size_t n , size_t skip_lo , size_t skip_n ) const { copy( m_ptr , m_mpi_ptr , n , skip_lo , skip_n ); }
   private:
+#   ifdef ONIKA_HIP_VERSION
+    static inline bool integrated_gpu()
+    {
+      static const bool integrated = [] { int i = 0; ONIKA_CU_CHECK_ERRORS( ONIKA_CU_GET_DEVICE_ATTRIBUTE( &i , onikaDevAttrIntegrated , 0 ) ); return i != 0; }();
+      return integrated;
+    }
+#   endif
     static inline void copy( double* dst , const double* src , size_t n , size_t skip_lo , size_t skip_n )
     {
       if( dst == src ) return;
