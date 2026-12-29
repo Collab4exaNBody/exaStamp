@@ -256,7 +256,6 @@ namespace exaStamp
       double* masses = ttm_scratch_species_mass->data();
       for(size_t i=0;i<nSpecies;i++) { masses[i] = species->at(i).m_mass; }
 
-      auto cells = grid->cells();
       const ssize_t n_cells = grid->number_of_cells();
       const IJK dims = grid->dimension();
       const ssize_t gl = grid->ghost_layers();      
@@ -382,6 +381,9 @@ namespace exaStamp
 
         // Pass B, GPU-portable: exanb::compute_cell_particles + TtmLangevinCouplingFunctor, see
         // ttm_langevin_coupling.h -- replaces the old #pragma omp parallel / GRID_OMP_FOR_BEGIN block.
+        auto * coupling_ctx = parallel_execution_context();
+        // read only access (type and id): device addresses when the kernel runs on the GPU and the arrays are mirrored
+        auto * cells = grid->kernel_cells( coupling_ctx->has_gpu_context() && coupling_ctx->gpu_context()->has_devices(), false );
         TtmLangevinCouplingFunctor<decltype(cells),has_type_field_t::value,has_id_field> coupling_func = {
           cells,
           grid->origin(), grid->offset(), dims, gl, subdiv,
@@ -393,7 +395,7 @@ namespace exaStamp
         };
         compute_cell_particles( *grid, true, coupling_func,
           FieldSet<field::_rx,field::_ry,field::_rz,field::_vx,field::_vy,field::_vz,field::_fx,field::_fy,field::_fz>{},
-          parallel_execution_context() );
+          coupling_ctx );
 
         // Pass C: LAMMPS fix-ttm's transfer_energy (f_twotemp[2]): total energy transferred from
         // electrons to ions over this whole MD step -- cell_energy_transfer already holds it (fixed,

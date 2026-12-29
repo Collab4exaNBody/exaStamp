@@ -133,7 +133,7 @@ namespace exaStamp
       auto& ovf = *bonds_dump_ovf;
       ovf.resize( 1, pec.gpu() ); ovf.host()[0] = 0; ovf.to_device( 1 );
       reaxff::BondsDumpPackFunctor<typename GridT::CellParticles, has_charge> f;
-      f.cells = grid->cells(); f.poff = grid->cell_particle_offset_data(); f.cell_of = wk.bonds.cell_of.data();
+      f.cells = grid->kernel_cells( pec.gpu(), false ); f.poff = grid->cell_particle_offset_data(); f.cell_of = wk.bonds.cell_of.data();
       f.local = wk.local.data(); f.tag = wk.tag.data(); f.type = wk.bonds.type.data();
       f.bo_first = wk.bonds.offset.data(); f.bo_list = wk.bonds.j.data(); f.BO = wk.BO.data();
       f.total_bo = wk.total_bo.data(); f.Delta_lp = wk.Delta_lp.data(); f.P = reaxff->ro();

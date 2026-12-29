@@ -172,7 +172,7 @@ namespace exaStamp
       hist.to_device( nrows );
       if( g.env_row.size() < std::max( n , size_t(1) ) ) g.env_row.resize( std::max( n , size_t(1) ) );
       reaxff::BondGraphFunctor<typename GridT::CellParticles> f;
-      f.cells = grid->cells(); f.poff = grid->cell_particle_offset_data(); f.cell_of = wk.bonds.cell_of.data();
+      f.cells = grid->kernel_cells( pec.gpu(), false ); f.poff = grid->cell_particle_offset_data(); f.cell_of = wk.bonds.cell_of.data();
       f.local = wk.local.data(); f.bo_first = wk.bonds.offset.data(); f.bo_list = wk.bonds.j.data(); f.BO = wk.BO.data();
       f.code_to_env = tab.code_to_env.data(); f.nspecies = tab.nspecies; f.nenv = tab.nenv; f.max_bonds = tab.max_bonds;
       f.bo_cut = *bo_cut; f.round_bo = *round_bo;

@@ -1279,7 +1279,7 @@ namespace exaStamp
       pec.flat( 3 * n_nodes, ZeroFunctor{ B.f.data() }, "dpa3_zero" );
       pec.flat( 9 * n_nodes, ZeroFunctor{ B.virial_atom.data() }, "dpa3_zero" );
       pec.block( n_central, ForcesFunctor{ v, A, B.GG.data(), B.f.data(), B.virial_atom.data() }, "dpa3_forces" );
-      pec.flat( grid.number_of_cells(), ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), cpoff, B.f.data(),
+      pec.flat( grid.number_of_cells(), ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.kernel_cells( pec.gpu() ), cpoff, B.f.data(),
                 B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "dpa3_scatter" );
       return true;
     }

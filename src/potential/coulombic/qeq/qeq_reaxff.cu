@@ -696,7 +696,7 @@ namespace exaStamp
       for( auto* v : { &wk.Hdia_inv, &wk.eta_i, &wk.charge } ) grow( *v, na );
       wk.red.resize( 4, pec.gpu() );
 
-      QEqGatherFunctor<typename GridT::CellParticles> ga{ grid->cells(), grid->cell_particle_offset_data(), grid->dimension(), ssize_t( grid->ghost_layers() ), wk.local.data(), wk.tag.data() };
+      QEqGatherFunctor<typename GridT::CellParticles> ga{ grid->kernel_cells( pec.gpu(), false ), grid->cell_particle_offset_data(), grid->dimension(), ssize_t( grid->ghost_layers() ), wk.local.data(), wk.tag.data() };
       pec.flat( grid->number_of_cells() , ga , "qeq_gather" );
       const bool lanes = *lane_kernels && pec.gpu();       // lane-group kernels (GPU only)
       const unsigned int rpb = lanes_rows_per_block();
@@ -816,7 +816,7 @@ namespace exaStamp
       pec.flat( n , HistoryShiftFunctor{ wk.local.data(), wk.tag.data(), wk.x.data(), wk.s_hist.data(), wk.t_hist.data(), wk.prev_key.data() } , "qeq_history" );
       wk.prev_n = n; wk.has_prev = true;
       to_ghosts( wk.charge, 1 );
-      ScatterChargeFunctor<typename GridT::CellParticles> sc{ grid->cells(), poff, wk.charge.data() };
+      ScatterChargeFunctor<typename GridT::CellParticles> sc{ grid->kernel_cells( pec.gpu() ), poff, wk.charge.data() };
       pec.flat( grid->number_of_cells() , sc , "qeq_scatter" );
 
       if( *verbose )

@@ -349,6 +349,15 @@ namespace exaStamp
     return filter;
   }
 
+  // Tells if reduce_cell_particles runs functor type FuncT on the GPU with this execution context, i.e. if a cells
+  // pointer stored in the functor has to come from Grid::kernel_cells(true) (device side of the mirrored arrays).
+  template<class FuncT>
+  inline bool reduce_on_gpu( const onika::parallel::ParallelExecutionContext* exec_ctx )
+  {
+    return ReduceCellParticlesTraits<FuncT>::CudaCompatible && exec_ctx != nullptr
+        && exec_ctx->has_gpu_context() && exec_ctx->gpu_context()->has_devices();
+  }
+
   // ---------------------------------------------------------------------------------------------------------
   // Local (sub-domain) reduction. RIGIDMOL adds rotational energy and rotational degrees of freedom.
   // ---------------------------------------------------------------------------------------------------------
@@ -376,7 +385,7 @@ namespace exaStamp
     ThermoSumsSlots<NT> sums = {};
     if( grid.number_of_cells() == 0 ) return sums;
 
-    FuncT func = { grid.cells() , tables.m_mass.data() , tables.m_minert.data() , filter , filter.is_active() , type_base };
+    FuncT func = { grid.kernel_cells( reduce_on_gpu<FuncT>( exec_ctx ) ) , tables.m_mass.data() , tables.m_minert.data() , filter , filter.is_active() , type_base };
     reduce_cell_particles( grid , false , func , sums , FieldSet<>{} , exec_ctx );
     return sums;
   }
