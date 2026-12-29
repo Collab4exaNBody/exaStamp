@@ -59,7 +59,7 @@ def main():
     o = a.parse_args(); ff = o.ff; p = FF[ff]; cell = o.cells or CELLS[o.machine].get(ff, 'n')
     if cell not in p['cells']: a.error(f'{ff}: cells {", ".join(p["cells"])} only')
     extra = hns(p) if ff == 'reaxff_HNS' else EXTRA.get(ff, '')
-    smallest = len(p['types']) * math.prod(p['start'])
+    smallest = len(p['types']) * p['start'][0] * p['start'][1] * p['start'][2]
     doublings = max(0, round(math.log2(o.atoms / smallest)))
     m = [1, 1, 1]
     for _ in range(doublings):
