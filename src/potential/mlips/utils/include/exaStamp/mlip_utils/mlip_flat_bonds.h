@@ -595,11 +595,11 @@ namespace exaStamp
         if( fb.ell_builds_seen != ell.m_nb_builds || fb.cell_of.capacity() < n_nodes )
         {
           fb.cell_of.grow( std::max( n_nodes , size_t(1) ) );
-          pec.flat( ncells , EllCellOfFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), fb.cell_of.data() } , "mlip_ell_cell_of" );
+          pec.flat( ncells , EllCellOfFunctor<typename GridT::CellParticles>{ grid.kernel_cells( pec.gpu(), false ), grid.cell_particle_offset_data(), fb.cell_of.data() } , "mlip_ell_cell_of" );
           fb.ell_builds_seen = ell.m_nb_builds;
         }
         fb.pos4.grow( 4 * std::max( n_nodes , size_t(1) ) );
-        pec.flat( n_nodes , EllPackFunctor<typename GridT::CellParticles>{ grid.cells(), grid.cell_particle_offset_data(), fb.cell_of.data(),
+        pec.flat( n_nodes , EllPackFunctor<typename GridT::CellParticles>{ grid.kernel_cells( pec.gpu(), false ), grid.cell_particle_offset_data(), fb.cell_of.data(),
                                                                             fb.sp_type.data(), int( species_type.size() ), fb.pos4.data(), fb.type.data() } , "mlip_ell_pack" );
         GatherEllFunctor ef;
         ef.pos4 = fb.pos4.data(); ef.cell_of = fb.cell_of.data(); ef.enbh = ell.nbh(); ef.ecount = ell.count(); ef.stride = ell.stride();
@@ -666,7 +666,7 @@ namespace exaStamp
       }
 
       GatherCellFunctor<typename GridT::CellParticles> gf;
-      gf.cells = grid.cells();
+      gf.cells = grid.kernel_cells( pec.gpu(), false );
       gf.nbh = chunk_neighbors.data();
       gf.cs = chunk_neighbors.m_chunk_size;
       gf.dims = grid.dimension();
@@ -765,7 +765,7 @@ namespace exaStamp
       using namespace exanb;
       static constexpr bool has_virial_field = GridHasField<GridT, field::_virial>::value;
       ScatterCellFunctor<typename GridT::CellParticles, has_virial_field> sf;
-      sf.cells = grid.cells();
+      sf.cells = grid.kernel_cells( pec.gpu() );
       sf.poff = grid.cell_particle_offset_data();
       sf.f = fb.f.data();
       sf.energy_atom = want_energy_atom ? fb.energy_atom.data() : nullptr;

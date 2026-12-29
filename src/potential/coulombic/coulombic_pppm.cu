@@ -597,12 +597,11 @@ inline namespace coulombic_ewald
         {
           // same share for each particle
           unsigned long long np = 0;
-          const auto * cells = grid->cells();
           const IJK dims = grid->dimension();
           const ssize_t gl = grid->ghost_layers();
 #         pragma omp parallel for collapse(3) reduction(+:np)
           for( ssize_t kc = gl ; kc < dims.k-gl ; kc++ ) for( ssize_t jc = gl ; jc < dims.j-gl ; jc++ ) for( ssize_t ic = gl ; ic < dims.i-gl ; ic++ )
-            np += cells[ grid_ijk_to_index( dims , IJK{ic,jc,kc} ) ].size();
+            np += grid->cell_number_of_particles( grid_ijk_to_index( dims , IJK{ic,jc,kc} ) );
           MPI_Allreduce( MPI_IN_PLACE , &np , 1 , MPI_UNSIGNED_LONG_LONG , MPI_SUM , *mpi );
           const double h = 0.5 * COULOMB_CONSTANT / double( std::max( np , 1ull ) );
           const double * v = virial_k;

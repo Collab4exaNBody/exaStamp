@@ -41,7 +41,6 @@ namespace exaStamp
     {
       const IJK dims = grid->dimension();
       const size_t n_cells = grid->number_of_cells();
-      auto cells = grid->cells();
       auto& backup = *cg_r_backup;
 
       backup.m_cell_offset.assign( n_cells + 1 , 0 );
@@ -49,7 +48,7 @@ namespace exaStamp
       GRID_FOR_BEGIN(dims,i,loc)
       {
         backup.m_cell_offset[i] = total;
-        if( ! grid->is_ghost_cell(loc) ) total += cells[i].size();
+        if( ! grid->is_ghost_cell(loc) ) total += grid->cell_number_of_particles(i);
       }
       GRID_FOR_END
       backup.m_cell_offset[n_cells] = total;
