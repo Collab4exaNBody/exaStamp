@@ -149,6 +149,7 @@ namespace exaStamp
                                      FlatBonds& fb, BondsView& bv, OutputsView& out, int nth )
     {
       using namespace exanb;
+      chunk_neighbors.require_streams();   // here, not in the OpenMP threads below
       grid.rebuild_particle_offsets();
       const size_t ncells = grid.number_of_cells();
       const size_t* poff = grid.cell_particle_offset_data();

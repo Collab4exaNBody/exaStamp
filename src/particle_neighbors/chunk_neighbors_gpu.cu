@@ -754,7 +754,8 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
       return R"EOF(
 Neighbor lists written directly as the ELL list of the ELL kernels (same lists as chunk_neighbors_gpu, no
 encoded streams, no decode). Select it with 'chunk_neighbors_impl: chunk_neighbors_ell'. All neighbor list
-consumers of the graph must be ELL kernels: the chunk neighbor streams stay empty.
+consumers of the graph must be ELL kernels: the chunk neighbor streams stay empty, and an operator that needs
+them stops with an error.
 )EOF";
     }
 
@@ -775,10 +776,12 @@ consumers of the graph must be ELL kernels: the chunk neighbor streams stay empt
       const size_t * offsets = grid->cell_particle_offset_data();
       static_assert( sizeof(size_t) == sizeof(uint64_t) );
 
-      // empty chunk lists with the right number of cells: consumers check the cell count and chunk size
+      // empty chunk lists with the right number of cells: consumers check the cell count and chunk size.
+      // Reading them is an error: an operator that is not an ELL kernel would see particles without neighbors.
       chunk_neighbors->clear();
       chunk_neighbors->set_number_of_cells( n_cells );
       chunk_neighbors->set_chunk_size( 1 );
+      chunk_neighbors->set_streams_left_empty( "chunk_neighbors_ell" );
 
       ChunkNeighborsGpuFunctor<false,true> func = {};
       func.m_dims = dims;

@@ -674,7 +674,7 @@ namespace exaStamp
       }
       BondGatherAtomFunctor<typename GridT::CellParticles,KeepT> gf;
       gf.cells = grid.kernel_cells( pec.gpu(), false );
-      gf.nbh = chunk_neighbors.data();
+      if( ! use_ell ) gf.nbh = chunk_neighbors.data();
       gf.cs = chunk_neighbors.m_chunk_size;
       gf.dims = grid.dimension();
       gf.poff = grid.cell_particle_offset_data();

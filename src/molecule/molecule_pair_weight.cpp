@@ -70,6 +70,7 @@ namespace exaStamp
     inline void execute () override final
     {
       assert( chunk_neighbors->number_of_cells() == grid->number_of_cells() );
+      chunk_neighbors->require_streams();   // here, not in the OpenMP threads below
       const bool no_intramolecular = *ignore_intramolecular;
       
       std::map< std::string , size_t > molecule_name_map;
