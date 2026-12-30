@@ -55,7 +55,7 @@ namespace exaStamp
       r = xform.transformCoord(r);
 
       double d_sign = dot(r, N) + D;
-      double d = abs(d_sign);
+      double d = std::abs(d_sign);
 
       if (d <= R)
       {
