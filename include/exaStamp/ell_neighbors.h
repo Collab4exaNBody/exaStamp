@@ -388,6 +388,7 @@ namespace exaStamp
     {
       static constexpr size_t AL = 256;
       auto align = []( size_t x ) { return ( x + AL - 1 ) / AL * AL; };
+      cn.require_streams();
       const auto& pool = cn.m_fixed_stream_pool;
       const size_t n = cn.m_cell_stream.size();
       const size_t pool_bytes = align( pool.capacity() > 0 ? pool.memory_bytes() : 0 );
@@ -563,7 +564,7 @@ namespace exaStamp
       m_overflow.data()[0] = 0;
       if( on_gpu ) grid.check_cells_are_gpu_addressable();
       const bool stage = on_gpu && ! streams_on_gpu;
-      const uint16_t * const * streams = stage ? m_streams.stage( chunk_neighbors ) : chunk_neighbors.m_cell_stream.data();
+      const uint16_t * const * streams = stage ? m_streams.stage( chunk_neighbors ) : chunk_neighbors.data();
       const auto t1 = std::chrono::steady_clock::now();
       const IJK box = { dims.i - 2*gl , dims.j - 2*gl , dims.k - 2*gl };
       const size_t n_build_cells = ( box.i > 0 && box.j > 0 && box.k > 0 ) ? size_t(box.i) * box.j * box.k : 0;

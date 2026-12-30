@@ -345,7 +345,7 @@ is not launched. Not tested with zbl_in_force: 2 particle types, virial field, t
         grow( st.overflow , 1 );
         unsigned int overflow = 0;
         copy_to_buffer( st.overflow , & overflow , 1 );
-        block_parallel_for( inner_cells, SnapOptimEllBuildFunctor<CellsT>{ cells, offset, chunk_neighbors->m_cell_stream.data(), dims
+        block_parallel_for( inner_cells, SnapOptimEllBuildFunctor<CellsT>{ cells, offset, chunk_neighbors->data(), dims
                                                                         , st.nbh.data(), st.count.data(), st.stride, st.width, st.overflow.data() }
                           , parallel_execution_context("nbh_build") );
         copy_from_buffer( & overflow , st.overflow , 1 );

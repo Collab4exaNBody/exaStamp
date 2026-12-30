@@ -173,7 +173,7 @@ namespace exaStamp
         const IJK loc_a = grid_index_to_ijk( dims, c );
         if( loc_a.i < gl || loc_a.j < gl || loc_a.k < gl || loc_a.i >= dims.i - gl || loc_a.j >= dims.j - gl || loc_a.k >= dims.k - gl ) return;
         const unsigned int np = cells[c].size();
-        if( np == 0 || ( enbh == nullptr && nbh[c] == nullptr ) ) return;   // chunk_neighbors_ell: ELL list, no streams
+        if( np == 0 || ( enbh == nullptr && nbh[c] == nullptr ) ) return;   // nbh is not set in ELL mode
 
         const ReaxFFParamsRO& p = *P;
         const double cut_nbsq = p.nonb_cut * p.nonb_cut;
@@ -345,7 +345,6 @@ namespace exaStamp
       reaxff::NonbondedAtomFunctor<typename GridT::CellParticles, WithVirialT::value> f;
       f.poff = grid->cell_particle_offset_data();
       f.cell_of = reaxff_nb_cell_of->data();
-      f.nbh = chunk_neighbors->data();
       f.cs = chunk_neighbors->m_chunk_size;
       f.dims = grid->dimension();
       f.gl = grid->ghost_layers();
@@ -364,6 +363,7 @@ namespace exaStamp
       const size_t n = grid->number_of_particles();
       const bool ell_mode = *use_ell && chunk_neighbors->m_chunk_size == 1;
       ldbg << pathname() << ": pair candidates from " << ( ell_mode ? "the ELL list" : "the chunk streams" ) << std::endl;
+      if( ! ell_mode ) f.nbh = chunk_neighbors->data();
       if( ell_mode )
       {
         // same ELL list as qeq_reaxff and reaxff_bonded (every cell, gl = 0): decoded once per neighbor list build
