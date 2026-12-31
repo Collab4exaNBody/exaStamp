@@ -446,6 +446,27 @@ namespace exaStamp
     return dst.data();
   }
 
+  // A counter updated by a kernel (largest count of a list build). On GPU it is a device memory word, set and read by
+  // the host with one small copy each: a kernel that updates a managed memory word once per particle is slow.
+  inline void ell_word_set( EllBuffer<unsigned int>& b , unsigned int v )
+  {
+#   if defined(ONIKA_HIP_VERSION)
+    if( b.m_device ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( b.m_ptr , &v , sizeof(unsigned int) , hipMemcpyHostToDevice ) ); return; }
+#   elif defined(ONIKA_CUDA_VERSION)
+    if( b.m_device ) { ONIKA_CU_CHECK_ERRORS( cudaMemcpy( b.m_ptr , &v , sizeof(unsigned int) , cudaMemcpyHostToDevice ) ); return; }
+#   endif
+    b.m_ptr[0] = v;
+  }
+  inline unsigned int ell_word_get( const EllBuffer<unsigned int>& b )
+  {
+#   if defined(ONIKA_HIP_VERSION)
+    if( b.m_device ) { unsigned int v = 0; ONIKA_CU_CHECK_ERRORS( hipMemcpy( &v , b.m_ptr , sizeof(unsigned int) , hipMemcpyDeviceToHost ) ); return v; }
+#   elif defined(ONIKA_CUDA_VERSION)
+    if( b.m_device ) { unsigned int v = 0; ONIKA_CU_CHECK_ERRORS( cudaMemcpy( &v , b.m_ptr , sizeof(unsigned int) , cudaMemcpyDeviceToHost ) ); return v; }
+#   endif
+    return b.m_ptr[0];
+  }
+
   // Part of the shared list within a shorter distance, see EllNeighbors::short_list. Same stride as the shared list.
   struct EllShortList
   {
@@ -494,16 +515,16 @@ namespace exaStamp
     {
       EllShortList & sl = m_short_lists[dist];
       if( sl.m_build_id == m_build_id && sl.m_nb_particles == nall ) return sl;
-      sl.m_max.reserve( 1 , false );
+      sl.m_max.reserve( 1 , on_gpu );
       sl.m_count.reserve( m_stride , on_gpu );
       unsigned int width = sl.m_last_max + sl.m_last_max / 16 + 1;
       for(int pass=0;pass<2;pass++)
       {
         sl.m_nbh.reserve( m_stride * size_t(width) , on_gpu );
-        sl.m_max.data()[0] = 0;
+        ell_word_set( sl.m_max , 0 );
         onika::parallel::block_parallel_for( m_ncells , EllShortListFunctor<PosT,XFormT>{ offset, pos, nbh(), count(), m_stride, dist*dist, xform,
                                              sl.m_nbh.data(), sl.m_count.data(), width, sl.m_max.data() } , make_pec() );
-        sl.m_last_max = sl.m_max.data()[0];
+        sl.m_last_max = ell_word_get( sl.m_max );
         if( sl.m_last_max <= width ) break;
         width = sl.m_last_max;
       }

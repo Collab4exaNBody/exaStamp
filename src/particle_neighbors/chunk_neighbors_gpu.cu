@@ -746,6 +746,7 @@ Select it with 'chunk_neighbors_impl: chunk_neighbors_gpu'; its config block is 
     ADD_SLOT( EllNeighborsCache   , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
     NbhKernelInputs m_inputs;
+    EllBuffer<unsigned int> m_max_dev;   // largest neighbor count of a build, device memory
     unsigned int m_last_max = 0;
     size_t m_nb_redo = 0;
 
@@ -795,7 +796,33 @@ them stops with an error.
       m_inputs.prepare( func, cells, n_cells, reinterpret_cast<const uint64_t*>( offsets ), nall, *amr, *subcell_pruning, gpu_enabled, [this](const char* name){ return parallel_execution_context(name); } );
 
       EllNeighbors & ell = ell_neighbors->state();
-      ell.m_overflow.reserve( 1 , false );
+      // Largest neighbor count of the build, updated by the kernel once per particle: a device memory word on GPU
+      // (set and read back with one small copy each). The same update of a managed memory word costs about 20 ns
+      // per particle on MI355X, several times the rest of the build.
+      unsigned int * max_ptr = nullptr;
+      bool max_dev = false;
+      if( gpu_enabled ) { m_max_dev.reserve( 1 , true ); max_ptr = m_max_dev.data(); max_dev = m_max_dev.m_device; }
+      else { ell.m_overflow.reserve( 1 , false ); max_ptr = ell.m_overflow.data(); }
+      auto set_max = [max_ptr,max_dev]( unsigned int v )
+      {
+#       if defined(ONIKA_HIP_VERSION)
+        if( max_dev ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( max_ptr , &v , sizeof(unsigned int) , hipMemcpyHostToDevice ) ); return; }
+#       elif defined(ONIKA_CUDA_VERSION)
+        if( max_dev ) { ONIKA_CU_CHECK_ERRORS( cudaMemcpy( max_ptr , &v , sizeof(unsigned int) , cudaMemcpyHostToDevice ) ); return; }
+#       endif
+        *max_ptr = v;
+      };
+      auto get_max = [max_ptr,max_dev]() -> unsigned int
+      {
+        unsigned int v = 0;
+#       if defined(ONIKA_HIP_VERSION)
+        if( max_dev ) { ONIKA_CU_CHECK_ERRORS( hipMemcpy( &v , max_ptr , sizeof(unsigned int) , hipMemcpyDeviceToHost ) ); return v; }
+#       elif defined(ONIKA_CUDA_VERSION)
+        if( max_dev ) { ONIKA_CU_CHECK_ERRORS( cudaMemcpy( &v , max_ptr , sizeof(unsigned int) , cudaMemcpyDeviceToHost ) ); return v; }
+#       endif
+        v = *max_ptr;
+        return v;
+      };
       unsigned int width = std::max( 8u , static_cast<unsigned int>( m_last_max * ( 1.0 + std::max( 0.0 , *width_headroom ) ) ) + 1 );
       const auto t1 = clk::now();
       for(int pass=0; pass<2; pass++)
@@ -804,14 +831,14 @@ them stops with an error.
         ell.m_width = width;
         ell.m_nbh.reserve( ell.m_stride * size_t(width) , gpu_enabled );
         ell.m_count.reserve( ell.m_stride , gpu_enabled );
-        ell.m_overflow.data()[0] = 0;
+        set_max( 0 );
         func.m_ell_nbh = ell.m_nbh.data();
         func.m_ell_count = ell.m_count.data();
         func.m_ell_stride = ell.m_stride;
         func.m_ell_width = width;
-        func.m_ell_max = ell.m_overflow.data();
+        func.m_ell_max = max_ptr;
         onika::parallel::block_parallel_for( n_cells , func , parallel_execution_context("chunk_nbh_ell") );
-        const unsigned int max_nbh = ell.m_overflow.data()[0];
+        const unsigned int max_nbh = get_max();
         m_last_max = max_nbh;
         if( max_nbh <= width ) break;
         width = max_nbh;   // second pass with the exact width
