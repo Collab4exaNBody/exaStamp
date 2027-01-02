@@ -58,15 +58,15 @@ O=../options; srun -n 4 --gpus-per-task=1 --gpu-bind=closest $EXASTAMP sw_Si/sw_
 EAM on MI300A: `n` and `b` are close at 221K atoms per GPU, `n` is faster on smaller systems.
 
 The kernels start one group of GPU threads per cell, so compare two machines or two versions with the same cells only. Too small is much worse
-than too large. ms/step on 1 GPU with the inputs of this folder (`lj_Ar` 1.77M atoms, `sw_Si` 2.1M atoms), memory `auto`, ROCm 7.14, median of
+than too large. ms/step on 1 GPU with the inputs of this folder (`lj_Ar` 1.77M atoms, `sw_Si` 2.1M atoms), memory `pool` on MI300A and `mirror` on MI250, ROCm 7.14, median of
 4 runs, 2027-01-01, MI300A and MI250 of another machine than Adastra:
 
 | | lists | LJ, 5.7 Å | LJ, 11.4 Å | LJ, 22.9 Å | SW, 5.4 Å | SW, 10.9 Å | SW, 21.7 Å |
 |---|---|---:|---:|---:|---:|---:|---:|
-| MI300A | ELL | 17.1 | 2.56 | 2.15 | 6.66 | 3.43 | 3.09 |
-| MI300A | chunk | 19.3 | 3.33 | 2.95 | 7.63 | 3.88 | 3.73 |
-| MI250 (one chip) | ELL | 42.5 | 8.94 | 8.15 | 39.7 | 15.9 | 13.9 |
-| MI250 (one chip) | chunk | 54.0 | 26.8 | 26.5 | 50.3 | 27.9 | 26.3 |
+| MI300A | ELL | 17.1 | 3.00 | 2.15 | 6.66 | 3.43 | 3.09 |
+| MI300A | chunk | 19.3 | 3.86 | 2.95 | 7.63 | 3.88 | 3.73 |
+| MI250 (one chip) | ELL | 42.5 | 10.7 | 8.15 | 39.7 | 15.9 | 13.9 |
+| MI250 (one chip) | chunk | 54.0 | 23.8 | 26.5 | 50.3 | 27.9 | 26.3 |
 
 ## Reference times
 
