@@ -38,3 +38,4 @@ compute_bonding_forces:
 +global:
   dt: 0.5 fs
   rcut_inc: 2.0 ang
+  pr_acc_threshold: 1.e-7   # ~2e-9 absolute spread between seq, mt, par and GPU

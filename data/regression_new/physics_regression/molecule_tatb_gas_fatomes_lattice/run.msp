@@ -28,10 +28,10 @@ setup_system:
       space_group: P1
       templates:
         - { name: TATB, file: FAtomes_tatb_gas }
-  # thermal velocities drawn per atom id (physics_regression_noise draws per grid cell, and the two ways of building
-  # the system do not choose the same grid for this cell)
+  # thermal velocities drawn per domain cell : both ways of building the system give the same cells
   - init_temperature_new: { T: 600. K, deterministic_noise: true }
 
 +global:
   dt: 0.5e-15 s
   rcut_inc: 2.0 ang
+  pr_acc_threshold: 1.e-7   # ~1e-9 absolute spread between the two ways of building the system
