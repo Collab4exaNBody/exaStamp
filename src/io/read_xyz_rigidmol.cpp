@@ -315,7 +315,7 @@ Q = normalize(Q);//NP_TEST
           p[field::ry] = r.y;
           p[field::rz] = r.z;
           ParticleTuple t = p;
-          grid.cell( loc ).push_back( t );
+          grid.cell( loc ).push_back( t , grid.cell_allocator() );
         }
       }
 

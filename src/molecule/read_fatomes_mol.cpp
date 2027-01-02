@@ -1208,7 +1208,7 @@ namespace exaStamp
           IJK loc = grid->locate_cell( r ); // domain_periodic_location( *domain, r );
 //          const Vec3d v = { tp[field::vx] , tp[field::vy] , tp[field::vz] };
 //          ldbg << onika::format_string("\t%d : %s , Pos=(% .5e,% .5e,% .5e) , V=(% .5e,% .5e,% .5e)\n",tp[field::id], species->at(tp[field::type]).name(), r.x,r.y,r.z, v.x,v.y,v.z );
-          grid->cell(loc).push_back( tp );
+          grid->cell(loc).push_back( tp , grid->cell_allocator() );
         }
 
         //fatal_error() << "not fully implemented" << std::endl;
