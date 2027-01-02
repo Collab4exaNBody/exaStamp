@@ -29,7 +29,6 @@ under the License.
 #include <exanb/core/parallel_grid_algorithm.h>
 #include <exanb/core/compact_grid_pair_weights.h>
 #include <exaStamp/molecule/mol_connectivity.h>
-#include <exanb/core/mt_concurrent_map.h>
 
 #include <exanb/particle_neighbors/chunk_neighbors.h>
 #include <exanb/particle_neighbors/chunk_neighbors_apply.h>
@@ -64,7 +63,7 @@ namespace exaStamp
 
     ADD_SLOT( bool               , ignore_intramolecular , INPUT , false , DocString{"Zero weight for intramolecular pairs"} );
 
-    ADD_SLOT( ChemicalPairPotMap , chemical_pair_pot_map , INPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
+    ADD_SLOT( ChemicalPairTable , chemical_pair_pot_map , INPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
 
   public:
     inline std::string documentation() const override final
@@ -119,7 +118,7 @@ Not used by the default molecule configuration, where intramolecular pairs are r
       size_t n_total_nbh=0, n_positive_weights=0;
 
       // index chemical links by their extrema to rapidly find if an atom pair belongs to a chemical link
-      const auto & chemPotMap = *chemical_pair_pot_map;
+      const ChemicalPairTableView intramolecular_pairs = chemical_pair_pot_map->view();
       const auto & mcp = *molecule_compute_parameters;
       const MoleculeSpeciesVector & mol_species = *molecules;
 
@@ -144,7 +143,7 @@ Not used by the default molecule configuration, where intramolecular pairs are r
           const auto& sp = *species;
   
           apply_cell_particle_neighbors(*grid, *chunk_neighbors, cell_a, loc_a, std::false_type() /* not symetric */,
-            [cells,cell_a,no_intramolecular,field_idmol,&cgpw,idmol_a,id_a,type_a,&molid_weight_map,&sp ,&n_total_nbh, &n_positive_weights, &chemPotMap, &mcp, &mol_species]
+            [cells,cell_a,no_intramolecular,field_idmol,&cgpw,idmol_a,id_a,type_a,&molid_weight_map,&sp ,&n_total_nbh, &n_positive_weights, &intramolecular_pairs, &mcp, &mol_species]
             ( unsigned int p_a, size_t cell_b, unsigned int p_b , size_t p_nbh_index )
             {
 #             ifndef NDEBUG            
@@ -152,37 +151,29 @@ Not used by the default molecule configuration, where intramolecular pairs are r
 #             endif
               const uint64_t* id_b    = cells[cell_b][field::id];
 
-
-              onika::oarray_t<uint64_t,2> pair = { id_a[p_a] , id_b[p_b] };
-              if( pair[0] > pair[1] )
-              {
-                pair = { id_b[p_b] , id_a[p_a] };
-              }
-              assert( pair[0] != pair[1] );
-
-              const auto it = chemPotMap.find( pair );
+              const int link = intramolecular_pairs.link( id_a[p_a] , id_b[p_b] );
               double pair_weight = 1.0;
               
               if( no_intramolecular )
               {
-                pair_weight = ( it != chemPotMap.end() ) ? 0.0 : 1.0;
+                pair_weight = ( link >= 0 ) ? 0.0 : 1.0;
               }
               else
               {
                 const int moltype_a = mol_species.molecule_type( idmol_a[p_a] );
                 // Third case : we check weights----------------------------------------------
-                if( it != chemPotMap.end() )
+                if( link >= 0 )
                 {
                   assert( moltype_a == int(mol_species.molecule_type( idmol_b[p_b] )) );
                 
                   assert( moltype_a >= 0 && size_t(moltype_a) < molid_weight_map.size() );
                   const MolecularPairWeight & mol_weight = molid_weight_map[moltype_a];
-                  if( it->second == 0 ) pair_weight = mol_weight.m_bond_weight;
-                  else if( it->second == 1 ) pair_weight = mol_weight.m_bend_weight;
-                  else if( it->second == 2 ) pair_weight = mol_weight.m_torsion_weight;
+                  if( link == 0 ) pair_weight = mol_weight.m_bond_weight;
+                  else if( link == 1 ) pair_weight = mol_weight.m_bend_weight;
+                  else if( link == 2 ) pair_weight = mol_weight.m_torsion_weight;
                   else
                   {
-                    fatal_error() << "Internal error: inconsistent chemical link type "<<it->second<<" in chemicalMap"<<std::endl;
+                    fatal_error() << "Internal error: inconsistent chemical link type "<<link<<" in chemicalMap"<<std::endl;
                   }
                 }
                 else

@@ -69,14 +69,14 @@ reported once, in a warning. Also stores the periodic image of each atom of a te
       const size_t n_torsions = chemical_torsions->size();
       const size_t n_impropers = chemical_impropers->size();
       
-      intramolecular_parameters->m_bond_param_idx.assign( n_bonds , -1 );
-      intramolecular_parameters->m_angle_param_idx.assign( n_bends , -1 );
-      intramolecular_parameters->m_torsion_param_idx.assign( n_torsions , -1 );
-      intramolecular_parameters->m_improper_param_idx.assign( n_impropers , -1 );
-      intramolecular_parameters->m_bond_image.assign( n_bonds , 0 );
-      intramolecular_parameters->m_angle_image.assign( n_bends , 0 );
-      intramolecular_parameters->m_torsion_image.assign( n_torsions , 0 );
-      intramolecular_parameters->m_improper_image.assign( n_impropers , 0 );
+      intramolecular_parameters->m_bond_param_idx.resize( n_bonds );
+      intramolecular_parameters->m_angle_param_idx.resize( n_bends );
+      intramolecular_parameters->m_torsion_param_idx.resize( n_torsions );
+      intramolecular_parameters->m_improper_param_idx.resize( n_impropers );
+      intramolecular_parameters->m_bond_image.resize( n_bonds );
+      intramolecular_parameters->m_angle_image.resize( n_bends );
+      intramolecular_parameters->m_torsion_image.resize( n_torsions );
+      intramolecular_parameters->m_improper_image.resize( n_impropers );
 
       // periodic image of each atom of a term, relative to the atom it is bonded to
       static constexpr int bond_anchor[2]     = { 0, 0 };
@@ -118,8 +118,8 @@ reported once, in a warning. Also stores the periodic image of each atom of a te
 	  tb = species->at(tb).m_FFtypeId;
           const uint64_t key = bond_key(ta,tb);
           const auto it = param_map.find( key );
-          if( it != param_map.end() ) intramolecular_parameters->m_bond_param_idx[i] = it->second;
-          else if( null_keys.find( key ) == null_keys.end() ) ++ n_missing_bond;
+          intramolecular_parameters->m_bond_param_idx[i] = ( it != param_map.end() ) ? it->second : -1;
+          if( it == param_map.end() && null_keys.find( key ) == null_keys.end() ) ++ n_missing_bond;
           const Vec3d r[2] = { atom_position(b[0]) , atom_position(b[1]) };
           if( ! image_builder.build( r, bond_anchor, 2, intramolecular_parameters->m_bond_image[i] ) ) ++ n_image_failures;
         }
@@ -141,8 +141,8 @@ reported once, in a warning. Also stores the periodic image of each atom of a te
           tc = species->at(tc).m_FFtypeId;
           const uint64_t key = angle_key(ta,tb,tc);
           const auto it = param_map.find( key );
-          if( it != param_map.end() ) intramolecular_parameters->m_angle_param_idx[i] = it->second;
-          else if( null_keys.find( key ) == null_keys.end() ) ++ n_missing_angle;
+          intramolecular_parameters->m_angle_param_idx[i] = ( it != param_map.end() ) ? it->second : -1;
+          if( it == param_map.end() && null_keys.find( key ) == null_keys.end() ) ++ n_missing_angle;
           const Vec3d r[3] = { atom_position(b[0]) , atom_position(b[1]) , atom_position(b[2]) };
           if( ! image_builder.build( r, angle_anchor, 3, intramolecular_parameters->m_angle_image[i] ) ) ++ n_image_failures;
         }
@@ -167,8 +167,8 @@ reported once, in a warning. Also stores the periodic image of each atom of a te
           td = species->at(td).m_FFtypeId;
           const uint64_t key = torsion_key(ta,tb,tc,td);
           const auto it = param_map.find( key );
-          if( it != param_map.end() ) intramolecular_parameters->m_torsion_param_idx[i] = it->second;
-          else if( null_keys.find( key ) == null_keys.end() ) ++ n_missing_torsion;
+          intramolecular_parameters->m_torsion_param_idx[i] = ( it != param_map.end() ) ? it->second : -1;
+          if( it == param_map.end() && null_keys.find( key ) == null_keys.end() ) ++ n_missing_torsion;
           const Vec3d r[4] = { atom_position(t[0]) , atom_position(t[1]) , atom_position(t[2]) , atom_position(t[3]) };
           if( ! image_builder.build( r, torsion_anchor, 4, intramolecular_parameters->m_torsion_image[i] ) ) ++ n_image_failures;
         }
@@ -193,8 +193,8 @@ reported once, in a warning. Also stores the periodic image of each atom of a te
           td = species->at(td).m_FFtypeId;
           const uint64_t key = improper_key(ta,tb,tc,td);
           const auto it = param_map.find( key );
-          if( it != param_map.end() ) intramolecular_parameters->m_improper_param_idx[i] = it->second;
-          else if( has_improper_potentials && null_keys.find( key ) == null_keys.end() ) ++ n_missing_improper;
+          intramolecular_parameters->m_improper_param_idx[i] = ( it != param_map.end() ) ? it->second : -1;
+          if( it == param_map.end() && has_improper_potentials && null_keys.find( key ) == null_keys.end() ) ++ n_missing_improper;
           const Vec3d r[4] = { atom_position(t[0]) , atom_position(t[1]) , atom_position(t[2]) , atom_position(t[3]) };
           if( ! image_builder.build( r, improper_anchor, 4, intramolecular_parameters->m_improper_image[i] ) ) ++ n_image_failures;
         }
