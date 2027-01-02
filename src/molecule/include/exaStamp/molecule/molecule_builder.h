@@ -442,7 +442,7 @@ namespace exaStamp
         for(int q=0;q<4;q++) if( tp.m_neighbors[a][q] >= 0 ) cm[q] = id0[k] + tp.m_neighbors[a][q];
         const uint64_t poly = tp.m_has_reactivity ? polymer_state_encode( g , tp.m_reactivity[a] ) : 0;
         MoleculeTupleIO pt( r.x, r.y, r.z, 0., 0., 0., id0[k]+a, tp.m_type[a], g, cm, tp.m_charge[a], poly );
-        grid.cell(loc).push_back( pt );
+        grid.cell(loc).push_back( pt , grid.cell_allocator() );
         ++ local_atoms;
       }
     }
