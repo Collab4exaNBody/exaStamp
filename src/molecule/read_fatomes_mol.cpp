@@ -1292,7 +1292,7 @@ lattice_molecule (which can take its molecule template from the same FAtomes fil
           {
             const Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
             IJK loc = grid->locate_cell( r ); // domain_periodic_location( *domain, r );
-            grid->cell(loc).push_back( tp );
+            grid->cell(loc).push_back( tp , grid->cell_allocator() );
           }
 
         

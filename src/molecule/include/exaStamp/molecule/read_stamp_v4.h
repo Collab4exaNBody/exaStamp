@@ -626,7 +626,7 @@ namespace exaStamp
       const MoleculeTuple t = full_tp;
       const size_t cell_idx = grid.cell_index(loc);
       const size_t p_idx = grid.cell(cell_idx).size();
-      grid.cell(cell_idx).push_back( t );
+      grid.cell(cell_idx).push_back( t , grid.cell_allocator() );
 
       //particle_optional_data.push_back( tp );
       if( ( entete->bloc_molecules && !has_mol_con_fields ) || ( entete->bloc_molrig && !has_rigid_mol_fields ) )

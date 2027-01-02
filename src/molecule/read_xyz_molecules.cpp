@@ -317,7 +317,7 @@ Species must be declared. The force field is given separately, with molecule_for
         {
           Vec3d r = { tp[field::rx] , tp[field::ry] , tp[field::rz] };
           IJK loc = grid->locate_cell( r ); // domain_periodic_location( *domain, r );
-          grid->cell(loc).push_back( tp );
+          grid->cell(loc).push_back( tp , grid->cell_allocator() );
         }
 
         
