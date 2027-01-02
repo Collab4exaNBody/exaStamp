@@ -1,0 +1,48 @@
+# EAM copper (Cu.eam.alloy, Mishin 2001), FCC, a = 3.615 ang, 1600 K, dt = 5 fs (physics of the LAMMPS benchmark in.eam).
+includes:
+  - ../common.msp
+
+species:
+  - Cu: { mass: 63.546 Da , z: 29 , charge: 0.0 e- }
+
+grid_flavor: grid_flavor_multimat
+
+init_parameters:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - eam_alloy_init:
+        parameters: { file: "Cu.eam.alloy" }
+
+# two passes: density and embedding of the own atoms, embedding derivative sent to the ghosts, then forces.
+# Ghosts are needed up to rcut + skin, instead of 2 rcut + skin with one pass.
+eam_rho:
+  - eam_alloy_force: { rcut: 5.506786 ang , eam_rho: true , eam_rho2emb: false , eam_ghost: false , eam_force: false , eam_symmetry: false }
+eam_rho2emb:
+  - eam_alloy_force: { rcut: 5.506786 ang , eam_rho: false , eam_rho2emb: true , eam_ghost: false , eam_force: false , eam_symmetry: false }
+eam_force:
+  - eam_alloy_force: { rcut: 5.506786 ang , eam_rho: false , eam_rho2emb: false , eam_ghost: false , eam_force: true , eam_symmetry: false }
+
+compute_force:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - eam_rho
+    - eam_rho2emb
+    - ghost_update_opt: { opt_fields: [ "rho_dEmb" ] }
+    - eam_force
+
+# several GPUs: message settings of the embedding term. MPI through the host, see ../../options/gpu_aware_mpi.msp
+ghost_update_opt:
+  update_ghost_config:
+    gpu_buffer_pack: true
+    async_buffer_pack: true
+    staging_buffer: true
+    serialize_pack_send: true
+    wait_all: true
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 5.0e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 1020
+  simulation_thermostate_screen_frequency: 1020   # energies at the first and last steps only

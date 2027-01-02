@@ -1,0 +1,2 @@
+# Neighbor lists built on the GPU in the chunk format.
+chunk_neighbors_impl: chunk_neighbors_gpu

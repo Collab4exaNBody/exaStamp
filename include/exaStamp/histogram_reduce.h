@@ -338,8 +338,10 @@ namespace exaStamp
       onika::cuda::pair<double,double> mm = { std::numeric_limits<double>::max() , std::numeric_limits<double>::lowest() };
       if( grid.number_of_cells() > 0 )
       {
-        HistogramParticleFunctor<CellsT,F,false> func = { grid.cells() , reader , params.m_quantity , params.m_weight , params.m_filter , use_filter };
-        reduce_cell_particles( grid , params.m_ghost , func , mm , FieldSet<>{} , new_exec_ctx("minmax") );
+        using FuncT = HistogramParticleFunctor<CellsT,F,false>;
+        auto * exec_ctx = new_exec_ctx("minmax");
+        FuncT func = { grid.kernel_cells( reduce_on_gpu<FuncT>( exec_ctx ) ) , reader , params.m_quantity , params.m_weight , params.m_filter , use_filter };
+        reduce_cell_particles( grid , params.m_ghost , func , mm , FieldSet<>{} , exec_ctx );
       }
       double tmp[2] = { - mm.first , mm.second };
       MPI_Allreduce( MPI_IN_PLACE , tmp , 2 , MPI_DOUBLE , MPI_MAX , comm );
@@ -357,10 +359,12 @@ namespace exaStamp
     bins.assign( n * nslots , 0.0 );
     if( grid.number_of_cells() > 0 )
     {
-      HistogramParticleFunctor<CellsT,F,true> func = { grid.cells() , reader , params.m_quantity , params.m_weight , params.m_filter , use_filter ,
-                                                       min_val , max_val , static_cast<long>(n) , split , int(nslots) , bins.data() };
+      using FuncT = HistogramParticleFunctor<CellsT,F,true>;
+      auto * exec_ctx = new_exec_ctx("bins");
+      FuncT func = { grid.kernel_cells( reduce_on_gpu<FuncT>( exec_ctx ) ) , reader , params.m_quantity , params.m_weight , params.m_filter , use_filter ,
+                     min_val , max_val , static_cast<long>(n) , split , int(nslots) , bins.data() };
       HistogramNoResult unused = {};
-      reduce_cell_particles( grid , params.m_ghost , func , unused , FieldSet<>{} , new_exec_ctx("bins") );
+      reduce_cell_particles( grid , params.m_ghost , func , unused , FieldSet<>{} , exec_ctx );
     }
 
     std::vector<double> all( bins.begin() , bins.end() );

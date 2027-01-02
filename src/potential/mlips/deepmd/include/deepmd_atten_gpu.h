@@ -769,7 +769,7 @@ namespace exaStamp
                                              B.energy_atom.data(), B.FX.data(), kx, wmax, gw }, "atten_fit" );
         pec.block( nq, BackwardFunctor{ v, P.g, P.sc, B.DDESC.data(), B.f.data(), B.virial_atom.data() }, "atten_backward" );
       }
-      pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), cpoff, B.f.data(),
+      pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.kernel_cells( pec.gpu() ), cpoff, B.f.data(),
                 B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "atten_scatter" );
     }
   }

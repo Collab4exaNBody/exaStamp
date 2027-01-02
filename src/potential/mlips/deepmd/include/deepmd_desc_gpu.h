@@ -301,7 +301,7 @@ namespace exaStamp
           off += s.dim;
         }
       }
-      pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.cells(), poff, B.f.data(),
+      pec.flat( grid.number_of_cells(), dpa3_gpu::ScatterFunctor<typename GridT::CellParticles, has_virial_field>{ grid.kernel_cells( pec.gpu() ), poff, B.f.data(),
                 B.energy_atom.data(), B.virial_atom.data(), conv_energy }, "hybrid_scatter" );
       return true;
     }

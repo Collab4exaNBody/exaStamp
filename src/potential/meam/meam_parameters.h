@@ -19,15 +19,9 @@ under the License.
 
 #include <onika/cuda/cuda.h>
 
-#ifndef XSTAMP_MEAM_MAX_NEIGHBORS
-#define XSTAMP_MEAM_MAX_NEIGHBORS 32
-#endif
-
 /// @brief Structure to handle parameters of a MEAM potential
 struct MeamParameters
 {
-  static inline constexpr size_t MAX_PARTICLE_NEIGHBORS = XSTAMP_MEAM_MAX_NEIGHBORS;
-
 	/// @brief Default constructors
   MeamParameters() = default;
   MeamParameters(const MeamParameters&) = default;

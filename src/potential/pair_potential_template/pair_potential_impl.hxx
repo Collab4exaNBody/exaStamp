@@ -91,6 +91,7 @@ namespace exaStamp
       PairPotentialMinimalParameters pair_params;
       ForceOp cp_force;
       double rcut_max = 0.0; // max neighbor search distance
+      double rigid_mol_max_radius = 0.0; // computed once from species, see task_2
       USTAMP_POTENTIAL_PARAMS common_parameters = {};
 #     if defined(USTAMP_POTENTIAL_RIGIDMOL) || defined(USTAMP_POTENTIAL_MULTI_PARAM)
       onika::memory::CudaMMVector<PotParameters> parameters_storage;
@@ -175,17 +176,25 @@ namespace exaStamp
           ldbg<<"param_max_rcut = "<< param_max_rcut<<std::endl;
         }
 
-        for(size_t i=0;i<species.size();i++)
+        // species is unified (managed) memory that GPU kernels read : scanning it here at every call faults its page back
+        // to the host each time step (and back to the GPU in the next kernel). Scan it only when the force operator
+        // parameters are (re)built, i.e. under the same condition as in task_3.
+        if( compute_pair_scratch.cp_force.p == nullptr )
         {
-          const auto & sp = species.at(i);
-          if( sp.m_rigid_atom_count > 1 )
+          for(size_t i=0;i<species.size();i++)
           {
-            for(size_t j=0;j<sp.m_rigid_atom_count;j++)
+            const auto & sp = species.at(i);
+            if( sp.m_rigid_atom_count > 1 )
             {
-              rigid_mol_max_radius = std::max( rigid_mol_max_radius , norm( sp.m_rigid_atoms[j].m_pos ) );
+              for(size_t j=0;j<sp.m_rigid_atom_count;j++)
+              {
+                rigid_mol_max_radius = std::max( rigid_mol_max_radius , norm( sp.m_rigid_atoms[j].m_pos ) );
+              }
             }
           }
+          compute_pair_scratch.rigid_mol_max_radius = rigid_mol_max_radius;
         }
+        rigid_mol_max_radius = compute_pair_scratch.rigid_mol_max_radius;
         ldbg << "rigidmol max radius = " << rigid_mol_max_radius << std::endl;
 
 #       endif // defined(USTAMP_POTENTIAL_RIGIDMOL) || defined(USTAMP_POTENTIAL_MULTI_PARAM)

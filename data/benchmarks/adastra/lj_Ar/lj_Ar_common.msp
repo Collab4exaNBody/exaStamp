@@ -1,0 +1,22 @@
+# Lennard-Jones, physics of the LAMMPS benchmark in.lj in argon units: FCC, reduced density 0.8442, T* = 1.44, cutoff 2.5 sigma.
+includes:
+  - ../common.msp
+
+species:
+  - Ar: { mass: 39.948 Da , z: 18 , charge: 0.0 e- }
+
+grid_flavor: grid_flavor_minimal
+
+lj_compute_force_ell:
+  parameters: { epsilon: 0.01032356525 eV , sigma: 3.405 ang }
+  rcut: 8.5125 ang
+
+compute_force: lj_compute_force_ell
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 0.01078174707 ps
+  rcut_inc: 1.0215 ang                         # neighbor list skin
+  max_iteration: 1020
+  simulation_thermostate_screen_frequency: 1020   # energies at the first and last steps only

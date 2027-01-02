@@ -1,0 +1,10 @@
+# SNAP W with ZBL in its own operator, zbl_multi_force, instead of inside snap_force_optim: same results, slower.
+compute_force:
+  - zbl_multi_force
+  - snap_force_optim:
+      parameters: { param: "W_2940_2017_2.snapparam" , coef: "W_2940_2017_2.snapcoeff" }
+
+zbl_multi_force:
+  rcut: 4.8 ang
+  parameters:
+    - { type_a: W , type_b: W , rcut: 4.8 ang , parameters: { r1: 4.0 ang , rc: 4.8 ang } }

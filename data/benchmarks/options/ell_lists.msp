@@ -1,0 +1,2 @@
+# Neighbor lists written directly as ELL lists by the GPU. All the force operators must have ELL kernels.
+chunk_neighbors_impl: chunk_neighbors_ell

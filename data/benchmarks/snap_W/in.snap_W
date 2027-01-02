@@ -1,0 +1,31 @@
+# LAMMPS input matching snap_W_<size>.msp: SNAP W + ZBL, BCC W at 800 K, NVE. Run it from this folder.
+# -v x X -v y Y -v z Z: unit cells, -v t T: steps, -v every20 1: neighbor lists rebuilt every 20 steps, as with
+# ../options/rebuild_every20.msp (default: when an atom has moved by half the skin, as exaStamp does)
+variable x index 20
+variable y index 40
+variable z index 40
+variable t index 200
+variable every20 index 0
+
+units metal
+boundary p p p
+lattice bcc 3.1803
+region box block 0 ${x} 0 ${y} 0 ${z}
+create_box 1 box
+create_atoms 1 box
+mass 1 183.84
+
+pair_style hybrid/overlay zbl 4.0 4.8 snap
+pair_coeff 1 1 zbl 74 74
+pair_coeff * * snap W_2940_2017_2.snapcoeff W_2940_2017_2.snapparam W
+
+neighbor 1.0 bin
+neigh_modify every 1 delay 0 check yes
+if "${every20} == 1" then "neigh_modify every 20 delay 0 check no"
+
+velocity all create 800.0 4928459 loop geom
+fix 1 all nve
+timestep 0.5e-3
+thermo_modify norm yes
+thermo 1000000
+run ${t}

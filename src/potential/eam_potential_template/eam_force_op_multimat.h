@@ -210,7 +210,8 @@ namespace exaStamp
       Mat3d vir = Mat3d{ 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. };
     };
 
-    template<bool NewtonSym, class CPLocksT, class VirFieldT>
+    // HasVirial: the grid has a virial field. If not, no per-particle virial is computed
+    template<bool NewtonSym, class CPLocksT, class VirFieldT, bool HasVirial>
     struct SymForceOp
     {
       const onika::cuda::ro_shallow_copy_t<USTAMP_POTENTIAL_PARMS> p = {};
@@ -246,15 +247,18 @@ namespace exaStamp
           if constexpr ( std::is_same_v<decltype(ctx.ext),ForceEnergyOpExtStorage> )
           {
             ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][field::ep][p_a] , ctx.ext.ep );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m11 , ctx.ext.vir.m11 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m12 , ctx.ext.vir.m12 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m13 , ctx.ext.vir.m13 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m21 , ctx.ext.vir.m21 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m22 , ctx.ext.vir.m22 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m23 , ctx.ext.vir.m23 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m31 , ctx.ext.vir.m31 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m32 , ctx.ext.vir.m32 );
-            ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m33 , ctx.ext.vir.m33 );
+            if constexpr ( HasVirial )
+            {
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m11 , ctx.ext.vir.m11 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m12 , ctx.ext.vir.m12 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m13 , ctx.ext.vir.m13 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m21 , ctx.ext.vir.m21 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m22 , ctx.ext.vir.m22 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m23 , ctx.ext.vir.m23 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m31 , ctx.ext.vir.m31 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m32 , ctx.ext.vir.m32 );
+              ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_a][m_vir_field][p_a].m33 , ctx.ext.vir.m33 );
+            }
           }
         }
         if constexpr ( !CPAA )
@@ -265,7 +269,7 @@ namespace exaStamp
           if constexpr ( std::is_same_v<decltype(ctx.ext),ForceEnergyOpExtStorage> )
           {
             cells[cell_a][field::ep][p_a] += ctx.ext.ep ;
-            cells[cell_a][m_vir_field][p_a] += ctx.ext.vir;
+            if constexpr ( HasVirial ) { cells[cell_a][m_vir_field][p_a] += ctx.ext.vir; }
           }
         }
         if constexpr ( LOCK ) cp_locks[cell_a][p_a].unlock();
@@ -274,7 +278,7 @@ namespace exaStamp
       template<class ComputeBufferT, class CellParticlesT>
       ONIKA_HOST_DEVICE_FUNC ONIKA_ALWAYS_INLINE void operator () (
         ComputeBufferT& ctx,
-        const Vec3d& dr,double d2, int type_a, const Mat3d& /*virial*/ ,
+        const Vec3d& dr,double d2, int type_a,
         CellParticlesT cells,size_t cell_b, size_t p_b
         , double /*scale*/) const
       {
@@ -296,11 +300,12 @@ namespace exaStamp
           // TODO: modif USTAMP_POTENTIAL_EAM_MM_FORCE, aka eam_alloy_mm_force pour renvoyer la force seule, et faire la mult à la main en sortie
           USTAMP_POTENTIAL_EAM_MM_FORCE(p,dr_fe,phi,r,ctx.ext.fpi,m_dEmb_data[m_cell_particle_offset[cell_b]+p_b],type_a,type_b);
           ctx.ext.f += dr_fe;
-          Mat3d virlocal = tensor( dr_fe, dr ) * -0.5;
+          [[maybe_unused]] Mat3d virlocal;
+          if constexpr ( eflag && HasVirial ) { virlocal = tensor( dr_fe, dr ) * -0.5; }
           if constexpr ( eflag )
             {
               ctx.ext.ep += .5 * phi;
-              ctx.ext.vir += virlocal;
+              if constexpr ( HasVirial ) { ctx.ext.vir += virlocal; }
             }
           if constexpr ( NewtonSym )
           {
@@ -313,15 +318,18 @@ namespace exaStamp
               if constexpr ( eflag )
                 {
                   ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][field::ep][p_b] , .5 * phi );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m11 , virlocal.m11 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m12 , virlocal.m12 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m13 , virlocal.m13 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m21 , virlocal.m21 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m22 , virlocal.m22 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m23 , virlocal.m23 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m31 , virlocal.m31 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m32 , virlocal.m32 );
-                  ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m33 , virlocal.m33 );
+                  if constexpr ( HasVirial )
+                  {
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m11 , virlocal.m11 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m12 , virlocal.m12 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m13 , virlocal.m13 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m21 , virlocal.m21 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m22 , virlocal.m22 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m23 , virlocal.m23 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m31 , virlocal.m31 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m32 , virlocal.m32 );
+                    ONIKA_CU_BLOCK_ATOMIC_ADD( cells[cell_b][m_vir_field][p_b].m33 , virlocal.m33 );
+                  }
                 }
             }
             if constexpr (!CPAA )
@@ -332,7 +340,7 @@ namespace exaStamp
               if constexpr ( eflag )
                 {
                   cells[cell_b][field::ep][p_b] += .5 * phi;
-                  cells[cell_b][m_vir_field][p_b] += virlocal;
+                  if constexpr ( HasVirial ) { cells[cell_b][m_vir_field][p_b] += virlocal; }
                 }
             }
             if constexpr ( LOCK ) cp_locks[cell_b][p_b].unlock();
@@ -360,7 +368,7 @@ namespace exanb
 //    static inline constexpr bool RequiresNbhOptionalData = false; // interaction weighting
   };
 
-  template<bool NewtonSym, class CPLocksT, class VirFieldT> struct ComputePairTraits<exaStamp::PRIV_NAMESPACE_NAME::SymForceOp<NewtonSym,CPLocksT,VirFieldT> >
+  template<bool NewtonSym, class CPLocksT, class VirFieldT, bool HasVirial> struct ComputePairTraits<exaStamp::PRIV_NAMESPACE_NAME::SymForceOp<NewtonSym,CPLocksT,VirFieldT,HasVirial> >
   {
     static inline constexpr bool ComputeBufferCompatible = false;
     static inline constexpr bool BufferLessCompatible    = true;

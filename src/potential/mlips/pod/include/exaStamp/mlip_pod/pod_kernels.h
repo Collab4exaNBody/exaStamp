@@ -357,7 +357,7 @@ namespace exaStamp
         ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t a ) const
         {
           const int i = ch.order[ch.c0+a];
-          const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
+          const int64_t b0 = bv.offset[i], b1 = bv.end( i );
           const double rc2 = t.rcut * t.rcut;
           const int na = t.n_basis();
           double* A = ch.A + a * size_t(na);
@@ -590,7 +590,7 @@ namespace exaStamp
           const int Bs = host ? 1 : ONIKA_CU_BLOCK_SIZE, tid = host ? 0 : ONIKA_CU_THREAD_IDX;
           const int i = ch.order[ch.c0+a], nj = ch.nj[a];
           if( nj == 0 ) return;
-          const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
+          const int64_t b0 = bv.offset[i], b1 = bv.end( i );
           const double rc2 = t.rcut * t.rcut;
           const double* C = ch.C + a * size_t(t.n_desc);
           const double* F = ch.F + a * size_t(t.n_s());
@@ -693,7 +693,7 @@ namespace exaStamp
         ONIKA_HOST_DEVICE_FUNC inline void operator () ( size_t a ) const
         {
           const int i = ch.order[ch.c0+a], ti = bv.type[i], nj = ch.nj[a];
-          const int64_t b0 = bv.offset[i], b1 = bv.offset[i+1];
+          const int64_t b0 = bv.offset[i], b1 = bv.end( i );
           const double rc2 = t.rcut * t.rcut;
           const double* A = ch.A + a * size_t(t.n_basis());
           double* B = ch.B + a * size_t(t.n_desc);

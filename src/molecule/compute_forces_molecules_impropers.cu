@@ -113,7 +113,10 @@ namespace exaStamp
 
       auto compute_impropers_force_opt_virial = [&]( auto cpvir )
       {
-        auto cells = grid->cells_accessor();
+        auto * exec_ctx = parallel_execution_context("improper_force");
+        // device addresses of the particle arrays when the kernel runs on the GPU and they are mirrored
+        const bool gpu_exec = exec_ctx->has_gpu_context() && exec_ctx->gpu_context()->has_devices();
+        auto cells = grid->kernel_cells_accessor( gpu_exec );
         ImproperForceOp<decltype(cells),VirialFieldT,cpvir.value> improper_force_op =
           { cells
           , particle_locks->data()
@@ -124,7 +127,7 @@ namespace exaStamp
           , domain->xform() , domain->xform_is_identity()
           , virial_field };
 
-        /* auto parallel_op = */ parallel_for( chemical_impropers->size(), improper_force_op, parallel_execution_context("improper_force") );
+        /* auto parallel_op = */ parallel_for( chemical_impropers->size(), improper_force_op, exec_ctx );
         // auto exec_ctrl_obj = parallel_execution_stream() << std::move(parallel_op) ;
       };
 

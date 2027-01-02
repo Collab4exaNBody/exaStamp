@@ -28,3 +28,8 @@ under the License.
 #define USTAMP_POTENTIAL_ENABLE_CUDA 1      // define to 1 to enable Cuda/HIP kernel compilation
 #define USTAMP_POTENTIAL_ENABLE_RIGIDMOL 1  // define to 1 to generate the rigid molecule variant
 
+// optional force-only r^2 form for the ELL kernel (pair_potential_impl_ell.hxx), on steps without energy/virial:
+// USTAMP_POTENTIAL_FORCE_R2_PARAMS(p) builds its parameters once per call, USTAMP_POTENTIAL_FORCE_R2(rp,d2) returns de/r
+#define USTAMP_POTENTIAL_FORCE_R2_PARAMS lj_force_r2_params
+#define USTAMP_POTENTIAL_FORCE_R2        lj_force_r2
+

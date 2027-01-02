@@ -25,3 +25,4 @@ set(ONIKA_BUILD_exaStampMlipYe3t_FORCED ON)
 set(exaStampMlipYe3t_INCLUDE_DIRS ${EXASTAMP_MLIP_UTILS_INCLUDE_DIR})
 set(exaStampMlipYe3t_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 onika_add_plugin(exaStampMlipYe3t ${CMAKE_CURRENT_SOURCE_DIR})
+exastamp_gpu_kernel_tuning(exaStampMlipYe3t)   # cmake/GpuKernelTuning.cmake

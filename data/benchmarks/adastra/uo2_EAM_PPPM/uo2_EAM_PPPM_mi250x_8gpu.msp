@@ -1,0 +1,40 @@
+# uo2_EAM_PPPM, 1572864 atoms, cells for mi250x, made by make_input.py. See ../README.md.
+includes:
+  - uo2_EAM_PPPM_common.msp
+
+setup_system:
+  - domain:
+      cell_size: 7.293333333333333 ang
+      grid_dims: [24, 48, 48]
+      bounds: [ [ 0.0 ang, 0.0 ang, 0.0 ang ], [ 175.04 ang, 350.08 ang, 350.08 ang ] ]
+      periodic: [ true, true, true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: CUSTOM
+      types: [ U, U, U, U, O, O, O, O, O, O, O, O ]
+      positions: [ [ 0, 0, 0 ],
+                   [ 0, 0.5, 0.5 ],
+                   [ 0.5, 0, 0.5 ],
+                   [ 0.5, 0.5, 0 ],
+                   [ 0.25, 0.25, 0.25 ],
+                   [ 0.25, 0.25, 0.75 ],
+                   [ 0.25, 0.75, 0.25 ],
+                   [ 0.25, 0.75, 0.75 ],
+                   [ 0.75, 0.25, 0.25 ],
+                   [ 0.75, 0.25, 0.75 ],
+                   [ 0.75, 0.75, 0.25 ],
+                   [ 0.75, 0.75, 0.75 ] ]
+      size: [ 5.47 ang, 5.47 ang, 5.47 ang ]
+      shift: [ 0.01 ang, 0.01 ang, 0.01 ang ]   # keeps atoms off the faces of the box
+  - copy_charge_species_to_particle
+  - sum_charges
+  - coulombic_pppm_init
+  - init_temperature_new:
+      T: 2000 K
+      override_velocities: true
+      add_velocities: false
+      scale_velocities: false
+      zero_linear_momentum: true
+      distribution: "gaussian"
+      deterministic_noise: true

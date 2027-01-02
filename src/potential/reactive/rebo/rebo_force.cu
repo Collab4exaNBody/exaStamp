@@ -47,6 +47,7 @@ under the License.
 
 #include <mpi.h>
 #include <iomanip>
+#include <type_traits>
 
 namespace exaStamp
 {
@@ -64,9 +65,17 @@ namespace exaStamp
     ADD_SLOT( double                    , ghost_dist_max  , INPUT , 0.0 );
     ADD_SLOT( bool                      , mixed_precision , INPUT , false , DocString{"evaluate the g(cos) splines in float"} );
     ADD_SLOT( bool                      , print_energy    , INPUT , false , DocString{"print the total REBO energy (eV)"} );
-    ADD_SLOT( rebo::ReboWork            , rebo_work       , PRIVATE );
+    ADD_SLOT( bool                      , trigger_thermo_state , INPUT , OPTIONAL , DocString{"the per-atom virial is computed only when true (thermo, dump, restart, ... due at this step); always computed if absent"} );
+    ADD_SLOT( rebo::ReboWork            , rebo_work       , INPUT_OUTPUT , rebo::ReboWork{} , DocString{"work arrays (one set for all the instances of the operator)"} );
+    ADD_SLOT( bool                      , use_ell         , INPUT , true , DocString{"bond candidates from the shared ELL list (decoded once per neighbor list build) instead of the chunk streams at every call; same bonds. Needs chunk size 1, else the streams are used"} );
+    ADD_SLOT( bool                      , bond_sublist    , INPUT , true , DocString{"with the ELL list: candidates within max(rcmax) + rcut_inc, kept from one neighbor list build to the next (same bonds, fewer candidates). Needs rcut_inc and chunk_neighbors_build_id"} );
+    ADD_SLOT( double                    , rcut_inc        , INPUT , OPTIONAL , DocString{"neighbor list skin (the bond sub-list radius adds it)"} );
+    ADD_SLOT( uint64_t                  , chunk_neighbors_build_id , INPUT , OPTIONAL , DocString{"from chunk_neighbors_build_counter; if absent the ELL list is decoded at every call"} );
+    ADD_SLOT( bool                      , chunk_neighbors_on_gpu   , INPUT , OPTIONAL , DocString{"from chunk_neighbors_gpu: streams already on the GPU"} );
+    ADD_SLOT( EllNeighborsCache         , ell_neighbors   , INPUT_OUTPUT , EllNeighborsCache{} , DocString{"ELL neighbor list, shared by all ELL kernels of the graph"} );
 
-    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { if( v.size() < n ) v.resize( n ); }
+    // device arrays: grown with a prefetch (managed memory, MI250X: no page faults in the kernels)
+    template<class T> static inline void grow(onika::memory::CudaMMVector<T>& v, size_t n) { reactive::grow_device( v, n ); }
 
   public:
     inline void execute() override final
@@ -90,13 +99,27 @@ namespace exaStamp
         if( el == "C" ) sp_type[s] = 0; else if( el == "H" ) sp_type[s] = 1;
       }
 
-      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, rebo::KeepReboBond{ P }, wk.bonds, pec );
+      reactive::BondListOptions opt;
+      if( *use_ell && chunk_neighbors->m_chunk_size == 1 )
+      {
+        opt.ell = & ell_neighbors->state();
+        opt.ell_build_id = chunk_neighbors_build_id.has_value() ? chunk_neighbors_build_id.get_pointer() : nullptr;
+        opt.ell_streams_on_gpu = chunk_neighbors_on_gpu.has_value() && *chunk_neighbors_on_gpu;
+        if( *bond_sublist && opt.ell_build_id != nullptr && rcut_inc.has_value() && *rcut_inc >= 0.0 )
+        {
+          opt.sub = &wk.bond_sub;
+          opt.sub_radius = rcmax_max + *rcut_inc;
+        }
+      }
+      ldbg << "rebo_force: bond candidates from " << ( opt.ell == nullptr ? "the chunk streams" : ( opt.sub != nullptr ? "an ELL sub-list" : "the ELL list" ) ) << std::endl;
+      reactive::build_bond_list( *grid, *chunk_neighbors, *domain, sp_type, rebo::KeepReboBond{ P }, wk.bonds, pec, opt );
       const size_t n = grid->number_of_particles();
       const size_t na = std::max( n , size_t(1) );
       const size_t nb = std::max( size_t(wk.bonds.nbonds) , size_t(1) );
       grow( wk.x, 3*na ); grow( wk.f, 3*na ); grow( wk.tag, na ); grow( wk.local, na ); grow( wk.eatom, na );
       for( auto* a : { &wk.nC, &wk.nH, &wk.conj, &wk.CdN } ) grow( *a, na );
       for( auto* a : { &wk.w, &wk.dw, &wk.r, &wk.SpN, &wk.dSpN, &wk.Cw } ) grow( *a, nb );
+      grow( wk.pairs, 2*nb );
 
       rebo::ReboView v;
       v.n = int( n ); v.P = P;
@@ -106,25 +129,30 @@ namespace exaStamp
       v.w = wk.w.data(); v.dw = wk.dw.data(); v.r = wk.r.data(); v.SpN = wk.SpN.data(); v.dSpN = wk.dSpN.data(); v.Cw = wk.Cw.data();
 
       reactive::GatherAtomsFunctor<typename GridT::CellParticles> ga;
-      ga.cells = grid->cells(); ga.poff = grid->cell_particle_offset_data(); ga.dims = grid->dimension(); ga.gl = grid->ghost_layers();
+      ga.cells = grid->kernel_cells( pec.gpu(), false ); ga.poff = grid->cell_particle_offset_data(); ga.dims = grid->dimension(); ga.gl = grid->ghost_layers();
       ga.xform = domain->xform(); ga.identity = domain->xform_is_identity();
       ga.x = wk.x.data(); ga.tag = wk.tag.data(); ga.local = wk.local.data(); ga.f = wk.f.data(); ga.eatom = wk.eatom.data();
-      pec.flat( grid->number_of_cells() , ga , "rebo_gather" );
+      pec.flat( n , reactive::GatherAtomFunctor<typename GridT::CellParticles>{ ga, wk.bonds.cell_of.data() } , "rebo_gather" );
 
       pec.flat( n , rebo::ReboPrepFunctor{ v } , "rebo_prep" );
       pec.flat( n , rebo::ReboConjFunctor{ v } , "rebo_conj" );
       onika::memory::CudaMMVector<double> etot;
       double* eptr = nullptr;
       if( *print_energy ) { etot.assign( 1, 0.0 ); eptr = etot.data(); }
-      if( *mixed_precision ) pec.flat( n , rebo::ReboBondFunctor<float>{ v, eptr } , "rebo_bond" );
-      else                   pec.flat( n , rebo::ReboBondFunctor<double>{ v, eptr } , "rebo_bond" );
+      if( *mixed_precision ) rebo::rebo_bonds<float>( v, wk, eptr, pec );
+      else                   rebo::rebo_bonds<double>( v, wk, eptr, pec );
       pec.flat( n , rebo::ReboBondForceFunctor{ v } , "rebo_bond_force" );
 
       static constexpr bool has_virial = GridHasField<GridT, field::_virial>::value;
-      reactive::ScatterAtomsFunctor<typename GridT::CellParticles, has_virial> sc;
-      sc.cells = grid->cells(); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.eatom.data(); sc.x = wk.x.data();
-      sc.conv = EXASTAMP_CONST_QUANTITY( 1.0 * eV );
-      pec.flat( grid->number_of_cells() , sc , "rebo_scatter" );
+      auto scatter = [&]( auto with_virial )
+      {
+        reactive::ScatterAtomsFunctor<typename GridT::CellParticles, decltype(with_virial)::value> sc;
+        sc.cells = grid->kernel_cells( pec.gpu() ); sc.poff = grid->cell_particle_offset_data(); sc.f = wk.f.data(); sc.eatom = wk.eatom.data(); sc.x = wk.x.data();
+        sc.conv = EXASTAMP_CONST_QUANTITY( 1.0 * eV );
+        pec.flat( n , reactive::ScatterAtomFunctor<typename GridT::CellParticles, decltype(with_virial)::value>{ sc, wk.bonds.cell_of.data() } , "rebo_scatter" );
+      };
+      if( trigger_thermo_state.has_value() ? *trigger_thermo_state : true ) scatter( std::bool_constant<has_virial>{} );
+      else scatter( std::false_type{} );
 
       if( *print_energy )
       {

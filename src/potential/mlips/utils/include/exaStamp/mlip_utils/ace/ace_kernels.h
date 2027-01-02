@@ -126,7 +126,7 @@ namespace exaStamp
           const int B = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
           const int i = ch.order[c0+a], mu = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[mu], ns = t.src0[mu+1] - s0;
           const size_t PT = basis_record( t );
           double* scr = ch.scratch + block_slot(a) * ch.nscratch;
@@ -316,7 +316,7 @@ namespace exaStamp
             if( tr == 0 ) { ch.Wre[ch.ia(q,a)] += Gr; ch.Wim[ch.ia(q,a)] -= Gi; }
             else { ch.Wre[ch.ia(q,a)] += tr * Gr; ch.Wim[ch.ia(q,a)] += tr * Gi; }
           }
-          out.energy_atom[i] += t.e0[mu] + e;
+          if( out.energy_atom != nullptr ) out.energy_atom[i] += t.e0[mu] + e;
           if( P == 1 && rho[0] >= t.rho_lim[mu] ) ONIKA_CU_ATOMIC_ADD( ch.flags[0] , 1 );
         }
       };
@@ -459,7 +459,7 @@ namespace exaStamp
           const int B = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
           const int i = ch.order[c0+a], mu = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[mu];
           double* rec = ch.scratch + block_slot(a) * ch.nscratch + size_t(tid) * forces_record( t );
           double* g = rec;
@@ -620,7 +620,7 @@ namespace exaStamp
           constexpr int L = kAceLanes;
           const int i = ch.order[c0+a], mu = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[mu], ns = t.src0[mu+1] - s0;
           HostLanes<false> h( t, ch.scratch + block_slot(a) * ch.nscratch, jmax );
           for(int q=0;q<ns;q++) { ch.Are[ch.ia(q,a)] = 0.0; ch.Aim[ch.ia(q,a)] = 0.0; }
@@ -673,7 +673,7 @@ namespace exaStamp
           constexpr int L = kAceLanes;
           const int i = ch.order[c0+a], mu = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[mu];
           HostLanes<true> h( t, ch.scratch + block_slot(a) * ch.nscratch, jmax );
           double fi[3] = { 0.0, 0.0, 0.0 }, vi[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };

@@ -21,6 +21,7 @@ under the License.
 #include <onika/math/basic_types_operators.h>
 #include <exanb/compute/compute_cell_particles.h>
 #include <exaStamp/particle_species/particle_specie.h>
+#include <exaStamp/potential/coulombic/species_charges.h>
 #include <onika/scg/operator.h>
 #include <onika/scg/operator_factory.h>
 #include <onika/scg/operator_slot.h>
@@ -40,6 +41,8 @@ under the License.
 #include <onika/flat_tuple.h>
 #include <onika/parallel/parallel_for.h>
 #include <mpi.h>
+#include <algorithm>
+#include <vector>
 
 namespace exaStamp
 {
@@ -50,10 +53,10 @@ inline namespace coulombic_ewald
   using onika::memory::DEFAULT_ALIGNMENT;
 
   template<bool PerAtomCharge, class ChargeOrTypeT>
-  ONIKA_HOST_DEVICE_FUNC static inline double ewald_particle_charge( const ParticleSpecie* __restrict__ species, ChargeOrTypeT ct )
+  ONIKA_HOST_DEVICE_FUNC static inline double ewald_particle_charge( const SpeciesCharges& type_charge, ChargeOrTypeT ct )
   {
     if constexpr ( PerAtomCharge ) return ct;
-    else return species[ct].m_charge;
+    else return type_charge[ct];
   }
 
   ONIKA_HOST_DEVICE_FUNC static inline Complexd ewald_cmul( const Complexd& a , const Complexd& b )
@@ -104,7 +107,7 @@ inline namespace coulombic_ewald
   template<bool PerAtomCharge>
   struct EwaldTableFunc
   {
-    const ParticleSpecie * __restrict__ m_species = nullptr;
+    SpeciesCharges m_type_charge;
     const size_t * __restrict__ m_offset = nullptr;
     EwaldTable m_table;
     Vec3d m_bmin;
@@ -116,7 +119,7 @@ inline namespace coulombic_ewald
     inline void operator () ( size_t cell, unsigned int p, double rx, double ry, double rz, ChargeOrTypeT ct ) const
     {
       const size_t a = m_offset[cell] + p;
-      m_q[a] = ewald_particle_charge<PerAtomCharge>( m_species , ct );
+      m_q[a] = ewald_particle_charge<PerAtomCharge>( m_type_charge , ct );
       const double u[3] = { ( rx - m_bmin.x ) * m_inv_size.x , ( ry - m_bmin.y ) * m_inv_size.y , ( rz - m_bmin.z ) * m_inv_size.z };
       const int off[3] = { 0 , m_table.oy , m_table.oz };
       for(int d=0;d<3;d++)
@@ -466,6 +469,22 @@ inline namespace coulombic_ewald
       virial.m23 += v[5]; virial.m32 += v[5];
     }
   };
+
+  // same with the energy and no virial. Not an overload of EwaldScatterFunc: with 4 fields, compute_cell_particles would
+  // take the overload for 3 fields, with a force converted to the particle index
+  struct EwaldScatterEnergyFunc
+  {
+    const size_t * __restrict__ m_offset = nullptr;
+    EwaldParticleResults m_res;
+
+    ONIKA_HOST_DEVICE_FUNC
+    inline void operator () ( size_t cell, unsigned int pi, double & fx, double & fy, double & fz, double & ep ) const
+    {
+      const size_t a = m_offset[cell] + pi;
+      fx += m_res.f[3*a]; fy += m_res.f[3*a+1]; fz += m_res.f[3*a+2];
+      ep += m_res.e[a];
+    }
+  };
   
 }
 }
@@ -479,6 +498,12 @@ namespace exanb
   };
 
   template<> struct ComputeCellParticlesTraits< exaStamp::EwaldScatterFunc >
+  {
+    static inline constexpr bool RequiresBlockSynchronousCall = false;
+    static inline constexpr bool CudaCompatible = true;
+  };
+
+  template<> struct ComputeCellParticlesTraits< exaStamp::EwaldScatterEnergyFunc >
   {
     static inline constexpr bool RequiresBlockSynchronousCall = false;
     static inline constexpr bool CudaCompatible = true;
@@ -583,7 +608,11 @@ inline namespace coulombic_ewald
       if( m_q.size() < n ) m_q.resize( n );
       if( m_table.size() < n * nentries ) m_table.resize( n * nentries );
       if( m_f.size() < 3*n ) m_f.resize( 3*n );
-      if( log_energy && m_e.size() < n ) { m_e.resize( n ); m_vir.resize( 6*n ); }
+      // per-particle virial: only if the grid has the field
+      static constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+      const bool log_virial = log_energy && has_virial_field;
+      if( log_energy && m_e.size() < n ) m_e.resize( n );
+      if( log_virial && m_vir.size() < 6*n ) m_vir.resize( 6*n );
       const EwaldTable table = { m_table.data() , n , int(ro_params.kxmax) + 1 , int(ro_params.kxmax + ro_params.kymax) + 2 ,
                                  { int(ro_params.kxmax) , int(ro_params.kymax) , int(ro_params.kzmax) } };
 
@@ -594,14 +623,13 @@ inline namespace coulombic_ewald
       auto fy = grid->field_accessor( field::fy );
       auto fz = grid->field_accessor( field::fz );
       auto ep = grid->field_accessor( field::ep );
-      auto virial = grid->field_accessor( field::virial );
 
       // 1. per particle charges and exp(2.i.pi n.u) tables
       const Vec3d bsize = domain->bounds_size();
       auto compute_tables = [&]( auto per_atom_charge_tag , auto charge_or_type )
       {
         static constexpr bool PerAtomCharge = decltype(per_atom_charge_tag)::value;
-        EwaldTableFunc<PerAtomCharge> table_func = { species->data() , m_offset.data() , table ,
+        EwaldTableFunc<PerAtomCharge> table_func = { *species , m_offset.data() , table ,
                                                      domain->bounds().bmin , Vec3d{ 1.0/bsize.x , 1.0/bsize.y , 1.0/bsize.z } ,
                                                      m_q.data() };
         compute_cell_particles( *grid , false , table_func , onika::make_flat_tuple(rx,ry,rz,charge_or_type) , parallel_execution_context() );
@@ -624,14 +652,20 @@ inline namespace coulombic_ewald
       int nprocs = 1;
       MPI_Comm_size( *mpi , &nprocs );
       static_assert( sizeof(Complexd) == 2*sizeof(double) );
-      if( nprocs > 1 ) MPI_Allreduce( MPI_IN_PLACE , (double*) rho , nk*2 , MPI_DOUBLE , MPI_SUM , *mpi );
+      if( nprocs > 1 )
+      {
+        // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+        std::vector<double> sum( reinterpret_cast<double*>( rho ) , reinterpret_cast<double*>( rho ) + size_t(nk)*2 );
+        MPI_Allreduce( MPI_IN_PLACE , sum.data() , static_cast<int>(size_t(nk)*2) , MPI_DOUBLE , MPI_SUM , *mpi );
+        std::copy( sum.begin() , sum.end() , reinterpret_cast<double*>( rho ) );
+      }
 
       if( n == 0 ) return;
 
       // per k data for the force pass
       if( m_kf.size() < nk ) m_kf.resize( nk );
-      if( log_energy && m_kv.size() < nk ) m_kv.resize( nk );
-      onika::parallel::parallel_for( nk , EwaldKDataFunc{ ro_params.Gdata , rho , m_kf.data() , log_energy ? m_kv.data() : nullptr } , parallel_execution_context() );
+      if( log_virial && m_kv.size() < nk ) m_kv.resize( nk );
+      onika::parallel::parallel_for( nk , EwaldKDataFunc{ ro_params.Gdata , rho , m_kf.data() , log_virial ? m_kv.data() : nullptr } , parallel_execution_context() );
 
       // 3. forces, energies and virial in compact arrays.
       // GPU : one thread per (k chunk, particle), k vectors split in chunks so that there are enough threads (~128k),
@@ -655,12 +689,12 @@ inline namespace coulombic_ewald
         if( log_energy )
         {
           onika::parallel::parallel_for( n , EwaldZeroFunc<double>{ res.e } , parallel_execution_context() );
-          onika::parallel::parallel_for( 6*n , EwaldZeroFunc<double>{ res.vir } , parallel_execution_context() );
+          if( log_virial ) onika::parallel::parallel_for( 6*n , EwaldZeroFunc<double>{ res.vir } , parallel_execution_context() );
         }
       }
       if( log_energy )
       {
-        EwaldLongRangeForceComputeFunc<true,true> force_func = { ro_params , table , kchunk , atomic , block , m_q.data() , m_kf.data() , m_kv.data() , res };
+        EwaldLongRangeForceComputeFunc<true,has_virial_field> force_func = { ro_params , table , kchunk , atomic , block , m_q.data() , m_kf.data() , m_kv.data() , res };
         onika::parallel::parallel_for( nitems , force_func , parallel_execution_context() );
       }
       else
@@ -671,8 +705,12 @@ inline namespace coulombic_ewald
 
       // 4. add to particle fields
       EwaldScatterFunc scatter_func = { m_offset.data() , res };
-      if( log_energy ) compute_cell_particles( *grid , false , scatter_func , onika::make_flat_tuple(fx,fy,fz,ep,virial) , parallel_execution_context() );
-      else             compute_cell_particles( *grid , false , scatter_func , onika::make_flat_tuple(fx,fy,fz) , parallel_execution_context() );
+      if( log_energy )
+      {
+        if constexpr ( has_virial_field ) compute_cell_particles( *grid , false , scatter_func , onika::make_flat_tuple(fx,fy,fz,ep,grid->field_accessor(field::virial)) , parallel_execution_context() );
+        else                              compute_cell_particles( *grid , false , EwaldScatterEnergyFunc{ m_offset.data() , res } , onika::make_flat_tuple(fx,fy,fz,ep) , parallel_execution_context() );
+      }
+      else compute_cell_particles( *grid , false , scatter_func , onika::make_flat_tuple(fx,fy,fz) , parallel_execution_context() );
     }
 
     inline std::string documentation() const override final
@@ -680,7 +718,7 @@ inline namespace coulombic_ewald
       return R"EOF(
 Reciprocal space part of the Ewald summation (direct sum over k vectors built by coulombic_ewald_init).
 Computes forces, and when trigger_thermo_state is true, per particle energy (reciprocal + self + neutralizing background)
-and per particle reciprocal virial.
+and, if the grid has a virial field, per particle reciprocal virial.
 )EOF";
     }
 

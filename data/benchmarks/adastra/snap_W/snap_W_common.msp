@@ -1,0 +1,32 @@
+# SNAP W (2J = 8) + ZBL, physics of ../../snap_W (BCC, a = 3.1803 ang, 800 K, dt = 0.5 fs), with the fastest kernels on MI250X and MI300A.
+# The potential files are in ../../snap_W.
+includes:
+  - ../common.msp
+  - config_update_symmetric_forces.msp   # forces of ghost atoms are sent back to their owners
+
+species:
+  - W: { mass: 183.84 Da , z: 74 , charge: 0.0 e- }
+
+compute_force:
+  - snap_force_optim:
+      parameters: { param: "W_2940_2017_2.snapparam" , coef: "W_2940_2017_2.snapcoeff" }
+      zbl: { r1: 4.0 ang , rc: 4.8 ang }
+      # one GPU thread per (atom, group of rows of the recursion): same results, more GPU memory
+      u_lanes: true
+      u_lane_geom: true
+      force_lanes: true
+      force_lane_geom: true
+      force_lane_block: true
+      y_shared_products: true
+      y_atoms_per_block: 2
+      zbl_in_force: false
+
+grid_flavor: grid_flavor_full
+
+chunk_neighbors_impl: chunk_neighbors_gpu   # lists built on the GPU, setting of all our SNAP runs
+
+global:
+  dt: 0.5e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 220
+  simulation_thermostate_screen_frequency: 220   # energies at the first and last steps only

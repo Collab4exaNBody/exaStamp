@@ -1,0 +1,36 @@
+# ReaxFF HNS crystal (ffield.reax.hns), charges equilibrated at every step (tolerance 1e-6), 300 K, dt = 0.1 fs:
+# physics of the LAMMPS benchmark in.reaxff.hns.
+includes:
+  - ../common.msp
+
+# charges: first guess, qeq_reaxff replaces them
+species:
+  - C: { z: 6 , mass: 12.0000 Da , charge:  0.024 e- }
+  - H: { z: 1 , mass: 1.0080 Da  , charge:  0.25 e- }
+  - O: { z: 8 , mass: 15.9990 Da , charge: -0.148 e- }
+  - N: { z: 7 , mass: 14.0000 Da , charge: -0.01 e- }
+
+init_parameters:
+  - species
+  - reaxff_init: { file: "ffield.reax.hns" }
+
+compute_force:
+  - qeq_reaxff: { from_reaxff: true , swa: 0.0 , swb: 10.0 , tolerance: 1.0e-6 }
+  - reaxff_nonbonded
+  - reaxff_bonded
+
+# forces and energies also land on ghost atoms: they are sent back to their owners
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 0.1e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 120
+  simulation_thermostate_screen_frequency: 120   # energies at the first and last steps only

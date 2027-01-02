@@ -1,0 +1,71 @@
+# UO2, CRG potential: EAM (UO.eam.alloy, 10 ang) + Coulomb (erfc up to 13 ang, PPPM with a relative accuracy of 1e-5), 2000 K, dt = 1 fs.
+includes:
+  - ../common.msp
+species:
+  - U: { mass: 238.02891 Da , z: 92 , charge:  2.2208 e- }
+  - O: { mass: 15.9994 Da   , z: 8  , charge: -1.1104 e- }
+
+# PPPM: g_ewald and mesh chosen by exaStamp for each box, accuracy 1e-5
+coulombic_pppm_init:
+  accuracy_relative: 1.0e-5
+  radius: 13.0 ang
+  g_ewald: 0.0
+  mesh: [ 0, 0, 0 ]
+  order: 5
+  diff: ik
+
+coulombic_ewald_short_range:
+  per_atom_charge: false
+
+coulombic_pppm:
+  per_atom_charge: false
+  per_atom_virial: false
+
+# EAM in three passes: densities, embedding, then forces, with the ghost densities exchanged in between
+eam_rho:
+  - eam_alloy_force: { rcut: 10.0 ang , eam_rho: true  , eam_rho2emb: false , eam_ghost: false , eam_force: false }
+eam_rho2emb:
+  - eam_alloy_force: { rcut: 10.0 ang , eam_rho: false , eam_rho2emb: true  , eam_ghost: false , eam_force: false }
+eam_force:
+  - eam_alloy_force: { rcut: 10.0 ang , eam_rho: false , eam_rho2emb: false , eam_ghost: false , eam_force: true }
+
+eam_crg:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - eam_rho
+    - eam_rho2emb
+    - ghost_update_opt: { opt_fields: [ "rho_dEmb" ] }
+    - eam_force
+
+init_parameters:
+  - eam_init_crg
+  - coulombic_pppm_init
+
+eam_init_crg:
+  rebind: { parameters: eam_alloy_parameters }
+  body:
+    - eam_alloy_init:
+        parameters: { file: "UO.eam.alloy" }
+
+compute_force:
+  - coulombic_pppm_init
+  - eam_crg
+  - coulombic_ewald_short_range
+  - coulombic_pppm
+
+# several GPUs: message settings of the embedding term. MPI through the host, see ../../options/gpu_aware_mpi.msp
+ghost_update_opt:
+  update_ghost_config:
+    gpu_buffer_pack: true
+    async_buffer_pack: true
+    staging_buffer: true
+    serialize_pack_send: true
+    wait_all: true
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 120
+  simulation_thermostate_screen_frequency: 120   # energies at the first and last steps only

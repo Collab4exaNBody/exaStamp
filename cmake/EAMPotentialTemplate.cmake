@@ -46,6 +46,7 @@ macro(GenerateEAMPotential PPDIR PluginName)
     endforeach()
     set(${PluginName}_LINK_LIBRARIES exaStampEAM exaStampPotential exanbParticleNeighbors)
     onika_add_plugin(${PluginName} ${EAMPotGenDir})
+    exastamp_gpu_kernel_tuning(${PluginName})   # cmake/GpuKernelTuning.cmake
   else()
     message(FATAL_ERROR "${PPDIR} is not a directory")
   endif()

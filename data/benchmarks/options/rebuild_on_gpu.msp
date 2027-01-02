@@ -1,0 +1,11 @@
+# Rebuild of the neighbor lists with the particles staying on the GPU, for discrete GPUs (A100).
+# The operators of a rebuild that read or write the cells on the host run on the GPU instead, or read a small packed copy.
+# They work together: one of them left on the host is enough to bring most of the pages back.
+move_particles: move_particles_opt
+move_particles_opt:
+  gpu_kernels: true
+migrate_cell_particles_prealloc:
+  gpu_insert: true
+rebuild_amr_impl: rebuild_amr_gpu
+ghost_comm_scheme_prealloc:
+  gpu_positions: true

@@ -23,3 +23,4 @@ set(exaStampSW_COMPILE_DEFINITIONS -DXSTAMP_SW_MAX_NEIGHBORS=${XSTAMP_SW_MAX_NEI
 
 set(exaStampSW_LINK_LIBRARIES exaStampPotential exanbParticleNeighbors)
 onika_add_plugin(exaStampSW ${CMAKE_CURRENT_SOURCE_DIR})
+exastamp_gpu_kernel_tuning(exaStampSW)   # cmake/GpuKernelTuning.cmake

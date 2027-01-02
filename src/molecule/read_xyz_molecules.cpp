@@ -17,6 +17,8 @@ under the License.
 
 
 
+#include <algorithm>
+#include <vector>
 #include <exanb/core/domain.h>
 #include <exanb/core/grid.h>
 #include <exanb/core/grid_fields.h>
@@ -325,7 +327,12 @@ namespace exaStamp
       MPI_Bcast(&nmol, 1, MPI_INT, 0, *mpi);
       molecules->m_bridge_molecules.clear();
       molecules->m_molecules.resize( nmol );
-      MPI_Bcast( molecules->m_molecules.data() , sizeof(MoleculeSpecies)*nmol , MPI_CHARACTER , 0 , *mpi );
+      {
+        // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+        std::vector<MoleculeSpecies> mols( molecules->m_molecules.begin() , molecules->m_molecules.end() );
+        MPI_Bcast( mols.data() , sizeof(MoleculeSpecies)*nmol , MPI_CHARACTER , 0 , *mpi );
+        std::copy( mols.begin() , mols.end() , molecules->m_molecules.begin() );
+      }
 
       // Broadcast domain parameters computed on MPI rank 0
       MPI_Bcast( domain.get_pointer() , sizeof(Domain), MPI_CHARACTER, 0, *mpi);

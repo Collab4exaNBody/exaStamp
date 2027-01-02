@@ -215,7 +215,7 @@ namespace exaStamp
         {
           const int i = bv.central_atoms[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           double* s = scratch + ONIKA_CU_VALUE_IF_CUDA( a , size_t( ONIKA_CU_BLOCK_IDX ) ) * nscratch;
           double* X = s;                       // [nvar] A then M
           double* GX = X + t.nvar;             // [nvar]
@@ -414,7 +414,7 @@ namespace exaStamp
           constexpr int L = kTaggedLanes;
           const int i = bv.central_atoms[a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int C = t.ncomp, N = t.nmnode;
           const size_t nbmax = ( jmax + L - 1 ) / L + 1;
           double* s = scratch + size_t( omp_get_thread_num() ) * nscratch;

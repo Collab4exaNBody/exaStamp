@@ -100,7 +100,7 @@ namespace exaStamp
           const int B = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
           const int i = ch.order[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[ti], ns = t.src0[ti+1] - s0;
           const size_t PT = basis_record( t );
           const double rc2 = t.rc * t.rc;
@@ -222,7 +222,7 @@ namespace exaStamp
             double pre = w;
             for(int f=0;f<np;f++) { ch.GD[ch.id(t.pfac[f0+f],a)] += pre * suf[f+1]; pre *= v[f]; }
           }
-          out.energy_atom[i] += e;
+          if( out.energy_atom != nullptr ) out.energy_atom[i] += e;
 
           // reverse mode along the tree: adjoint of each node of the open path (d(E)/d(path value), Re linear), closed
           // when the walk leaves it: G(channel) += adj * parent value, adj(parent) += adj * channel
@@ -279,7 +279,7 @@ namespace exaStamp
           const int B = ONIKA_CU_BLOCK_SIZE, tid = ONIKA_CU_THREAD_IDX;
           const int i = ch.order[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[ti];
           const double rc2 = t.rc * t.rc;
           double* rec = ch.scratch + block_slot(a) * ch.nscratch + size_t(tid) * forces_record( t );
@@ -557,7 +557,7 @@ namespace exaStamp
           constexpr int L = kPolymlpLanes;
           const int i = ch.order[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[ti], ns = t.src0[ti+1] - s0;
           HostLanes<false> h( t, ch.scratch + block_slot(a) * ch.nscratch, jmax );
           for(int q=0;q<ns;q++) { ch.Are[ch.ia(q,a)] = 0.0; ch.Aim[ch.ia(q,a)] = 0.0; }
@@ -598,7 +598,7 @@ namespace exaStamp
           constexpr int L = kPolymlpLanes;
           const int i = ch.order[c0+a], ti = bv.type[i];
           const int64_t b0 = bv.offset[i];
-          const int jnum = int( bv.offset[i+1] - b0 );
+          const int jnum = int( bv.end( i ) - b0 );
           const int s0 = t.src0[ti];
           HostLanes<true> h( t, ch.scratch + block_slot(a) * ch.nscratch, jmax );
           double fi[3] = { 0.0, 0.0, 0.0 }, vi[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };

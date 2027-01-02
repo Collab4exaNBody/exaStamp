@@ -1,0 +1,29 @@
+# Settings shared by the force field benchmarks of this folder (included by <force field>/<force field>_common.msp).
+numerical_scheme: verlet_nve
+
+# atoms moved between cells without a global lock, faster than the default
+move_particles: move_particles_opt
+
+global:
+  simulation_thermostate_file_frequency: -1      # -1: no output file
+  simulation_snapshot_frequency: -1
+  simulation_restart_frequency: -1
+  simulation_analysis_frequency: -1
+
+# by default these outputs are also triggered at step 1, which costs one more energy and virial evaluation
+trigger_thermostate_screen:
+  rebind: { freq: simulation_thermostate_screen_frequency , result: trigger_thermostate_screen, lb_flag: trigger_load_balance , move_flag: trigger_move_particles }
+  body:
+    - nth_timestep: { first: false }
+trigger_thermostate_file:
+  rebind: { freq: simulation_thermostate_file_frequency , result: trigger_thermostate_file }
+  body:
+    - nth_timestep: { first: false }
+trigger_restart:
+  rebind: { freq: simulation_restart_frequency , result: trigger_restart }
+  body:
+    - nth_timestep: { first: false }
+
+configuration:
+  profiling:
+    summary: true                                # time of each operator at the end of the run

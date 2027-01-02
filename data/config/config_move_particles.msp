@@ -28,6 +28,9 @@ trigger_move_particles:
 rebuild_amr:
   sub_grid_density: 6.5
   enforced_ordering: 1
+rebuild_amr_gpu:           # same sub-cells and same order, sorted on the GPU. See data/benchmarks/options/rebuild_on_gpu.msp
+  sub_grid_density: 6.5
+rebuild_amr_impl: rebuild_amr
 ####################################################
 
 ######################################################################################################
@@ -64,6 +67,7 @@ chunk_neighbors_impl: chunk_neighbors
 update_particle_neighbors:
   - amr_grid_pairs
   - chunk_neighbors_impl
+  - chunk_neighbors_build_counter # chunk_neighbors_build_id: tells ELL pair kernels (*_compute_force_ell) the lists changed
   - resize_particle_locks
 
 ######################################################################################################
@@ -71,6 +75,12 @@ update_particle_neighbors:
 
 ######################################################################################################
 ############################### Parallell particles migration  #######################################
+
+# Compaction (shrink_to_fit of every cell after each rebuild) is off: on GPU runs each shrink/regrow is a
+# managed (re)allocation (~60 us, serialized), -19 % md_loop on hot LJ 1M atoms, +2.6 % peak RSS.
+# Cell capacity stays bounded (onika update_capacity already shrinks when >= 2 chunks are spare).
+grid_memory_compact:
+  enable_grid_compact: false
 
 grid_post_processing: grid_memory_compact
 
@@ -81,14 +91,20 @@ profile_ghost_comm_scheme: nop
 ghost_update_all_impl: ghost_update_all_no_fv
 
 ghost_full_update:
-  - ghost_comm_scheme
+  - ghost_comm_scheme_prealloc
   - profile_ghost_comm_scheme
+  - restore_ghost_cells      # gives ghost cells back the storage park_ghost_cells kept (see parallel_update_particles)
+  - prefetch_cells_to_gpu    # off by default. 'prefetch_cells_to_gpu: { enable: true }' with 'gpu_memory: pool', for discrete GPUs (A100)
   - ghost_update_all_impl
 
+# park_ghost_cells keeps the ghost cells' storage, which migrate_cell_particles would free, until restore_ghost_cells
+# (in ghost_full_update) hands it back: no managed free/allocation of ~all ghost cells at each rebuild
 parallel_update_particles:
-  - migrate_cell_particles
-  - rebuild_amr
-  - backup_r
+  - park_ghost_cells
+  - migrate_cell_particles_prealloc
+  - cell_capacity_headroom   # spare capacity for full inner cells (no realloc at every rebuild, see its source)
+  - rebuild_amr_impl
+  - backup_r_prealloc
   - ghost_full_update
   - grid_post_processing
   - update_particle_neighbors

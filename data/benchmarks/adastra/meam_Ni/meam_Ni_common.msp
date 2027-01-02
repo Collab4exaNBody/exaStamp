@@ -1,0 +1,31 @@
+# MEAM nickel (Ni_elements.meam, Ni.meam, cutoff 4 ang), FCC, a = 3.52 ang, 300 K, dt = 1 fs.
+includes:
+  - ../common.msp
+
+species:
+  - Ni: { mass: 58.71 Da , z: 28 , charge: 0 e- }
+
+init_parameters:
+  - species
+  - meam_alloy_init:
+      parameters: { library: "Ni_elements.meam" , parameters: "Ni.meam" , elements: [ Ni ] }
+
+compute_force:
+  - meam_alloy_force_opt        # kernels made for GPUs. meam_alloy_force: same physics, see ../../options/meam_reference_kernel.msp
+
+# forces and energies also land on ghost atoms: they are sent back to their owners
+compute_force_prolog:
+  - zero_force_energy: { ghost: true }
+compute_force_epilog:
+  - update_virial_force_energy_from_ghost
+  - force_to_accel
+
+grid_flavor: grid_flavor_full
+
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
+
+global:
+  dt: 1.0e-3 ps
+  rcut_inc: 1.0 ang                         # neighbor list skin
+  max_iteration: 420
+  simulation_thermostate_screen_frequency: 420   # energies at the first and last steps only

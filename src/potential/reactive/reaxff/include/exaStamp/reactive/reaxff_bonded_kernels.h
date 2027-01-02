@@ -66,6 +66,10 @@ namespace exaStamp
       reactive::BondList hbonds;                      // owned or ghost H (p_hbond 1) -> acceptors (p_hbond 2) within hbond_cut
       long timestep = -1;                             // time step of the last evaluation (analysis operators check it)
       size_t n_atoms = 0;                             // flat atoms of the last evaluation (ghosts included)
+      onika::memory::CudaMMVector<double> bo_band;    // [2 nt^2] KeepBond distance band (bond_distance_band)
+      reactive::EllSubList bond_sub;                  // ELL candidates within the bond / hydrogen bond cutoffs + skin
+      const ReaxFFParamsRO* bo_band_for = nullptr;    // parameters the band was computed for (with their cutoffs)
+      double bo_band_key[3] = { -1.0, -1.0, -1.0 };   // bo_cut, bond_cut, tapered
     };
 
     // raw pointers of the work arrays, captured by the kernels
@@ -120,19 +124,63 @@ namespace exaStamp
     }
 
     // bond list filter: r <= bond_cut and BO' >= bo_cut; tapered: one of the components above
-    // bo_cut (the others give a zero tapered bond order)
+    // bo_cut (the others give a zero tapered bond order).
+    // band (optional, bond_distance_band): per type pair, r^2 below which the filter is true and above which it is false,
+    // the bond orders being decreasing in r; compute_bo only in between (a 2e-6 relative band around the cutoff
+    // distance). Same answers, without evaluating the bond orders for every candidate within bond_cut: in a wavefront,
+    // some candidate of some lane is within bond_cut at almost every step of the candidate loop.
     struct KeepBond
     {
       const ReaxFFParamsRO* P = nullptr;
+      const double* band = nullptr;
       ONIKA_HOST_DEVICE_FUNC inline bool operator () ( int itype, int jtype, double rsq ) const
       {
         if( rsq > P->bond_cut * P->bond_cut ) return false;
+        if( band != nullptr )
+        {
+          const double* b = band + 2 * ( itype * P->nt + jtype );
+          if( rsq < b[0] ) return true;
+          if( rsq > b[1] ) return false;
+        }
         double BO_s, BO_pi, BO_pi2, C12, C34, C56;
         compute_bo( *P, sqrt(rsq), itype, jtype, BO_s, BO_pi, BO_pi2, C12, C34, C56 );
         if( P->tapered ) return BO_s > P->bo_cut || BO_pi > P->bo_cut || BO_pi2 > P->bo_cut;
         return BO_s + BO_pi + BO_pi2 >= P->bo_cut;
       }
     };
+
+    // KeepBond distance band of each type pair (host, from the device-addressable parameters): with the bond orders
+    // decreasing in r (p_bo1,3,5 <= 0 and p_bo2,4,6 >= 0 for the components in use), the filter is true below a
+    // distance r* and false above; r* by bisection on the filter itself, band [r* (1-1e-6), r* (1+1e-6)] (host and
+    // device exp/pow differ by an ulp, a 1e-15 relative shift of r*). Other pairs: always the full test.
+    inline void bond_distance_band( const ReaxFFParamsRO* P, onika::memory::CudaMMVector<double>& band )
+    {
+      const int nt = P->nt;
+      const double rc = P->bond_cut, rmin = 1.0e-3;
+      band.assign( 2 * size_t(nt) * nt, 0.0 );
+      const KeepBond exact{ P, nullptr };
+      for(int ti=0;ti<nt;ti++) for(int tj=0;tj<nt;tj++)
+      {
+        double* b = band.data() + 2 * ( ti * nt + tj );
+        b[0] = -1.0; b[1] = 2.0 * rc * rc;     // no band: full test
+        const SingleBody& ai = P->atom_prm[ti];
+        const SingleBody& aj = P->atom_prm[tj];
+        const TwoBody& t = P->tb( ti, tj );
+        const bool mono = ( !( ai.r_s > 0 && aj.r_s > 0 ) || ( t.p_bo1 <= 0 && t.p_bo2 >= 0 && t.r_s > 0 ) )
+                       && ( !( ai.r_pi > 0 && aj.r_pi > 0 ) || ( t.p_bo3 <= 0 && t.p_bo4 >= 0 && t.r_p > 0 ) )
+                       && ( !( ai.r_pi_pi > 0 && aj.r_pi_pi > 0 ) || ( t.p_bo5 <= 0 && t.p_bo6 >= 0 && t.r_pp > 0 ) );
+        if( ! mono || ! exact( ti, tj, rmin * rmin ) ) continue;
+        if( exact( ti, tj, rc * rc ) ) { b[0] = 2.0 * rc * rc; continue; }   // true up to bond_cut
+        double lo = rmin, hi = rc;              // exact(lo) true, exact(hi) false
+        for(int it=0; it<200 && hi - lo > 1.0e-12 * hi; it++)
+        {
+          const double mid = 0.5 * ( lo + hi );
+          if( exact( ti, tj, mid * mid ) ) lo = mid; else hi = mid;
+        }
+        const double r_lo = lo * ( 1.0 - 1.0e-6 ), r_hi = hi * ( 1.0 + 1.0e-6 );
+        b[0] = r_lo * r_lo; b[1] = r_hi * r_hi;
+      }
+    }
 
     // hydrogen bond list filter: H (p_hbond 1) to acceptor (p_hbond 2) within hbond_cut
     struct KeepHBond
@@ -596,7 +644,17 @@ namespace exaStamp
         const bool tapered = P->tapered;
         const double thb_xr = P->taper_bo * thb_cut;
 
-        double CdDelta_i = 0.0, fitmp[3] = {0,0,0};
+        // terms of the central atom alone
+        const double Delta_boc_i = w.Delta_boc[i];
+        const double exp_sbo = exp( -p_val10 * ( 2.0 - SBO2 ) );
+        const double exp_pen3 = exp( -p_pen3 * w.Delta[i] );
+        const double exp_pen4 = exp( p_pen4 * w.Delta[i] );
+        const double trm_pen34 = 1.0 + exp_pen3 + exp_pen4;
+        const double f9_Dj = ( 2.0 + exp_pen3 ) / trm_pen34;
+        const double Cf9j = ( -p_pen3 * exp_pen3 * trm_pen34 - ( 2.0 + exp_pen3 ) * ( -p_pen3 * exp_pen3 + p_pen4 * exp_pen4 ) ) / ( trm_pen34*trm_pen34 );
+        const double exp_coa2 = exp( p_coa2 * Delta_val );
+
+        double CdDelta_i = 0.0, fitmp[3] = {0,0,0}, sum_CEval5 = 0.0, sum_CEval6 = 0.0;
         double e_ang_sum = 0.0, e_pen_sum = 0.0, e_coa_sum = 0.0;
 
         for(int64_t qj=b0;qj<b1;qj++)
@@ -612,6 +670,12 @@ namespace exaStamp
           const double BOA_ij = bo_ij - thb_cut;
           double dS_ij = 0.0;
           const double S_ij = tapered ? taper_up( bo_ij, thb_cut, thb_xr, dS_ij ) : 1.0;
+          // terms of the bond ij alone
+          const double tbj = w.total_bo[j] - BOA_ij;
+          const double exp_pen2ij = exp( -p_pen2 * ( BOA_ij - 2.0 ) * ( BOA_ij - 2.0 ) );
+          const double exp_coaij = exp( -p_coa3 * tbj * tbj - p_coa4 * ( BOA_ij - 1.5 ) * ( BOA_ij - 1.5 ) );
+          const double log_ij = log( BOA_ij );
+          double fj[3] = {0,0,0}, CdDelta_j = 0.0;       // force and CdDelta of j, over the angles j-i-k of this bond
 
           for(int64_t qk=qj+1;qk<b1;qk++)
           {
@@ -650,8 +714,13 @@ namespace exaStamp
               dcos_theta_dj[t] = delik[t] * inv_dists - Cdot_inv3 * rsqik * delij[t];
               dcos_theta_dk[t] = delij[t] * inv_dists - Cdot_inv3 * rsqij * delik[t];
             }
-            double sin_theta = sin( theta );
+            double sin_theta = sqrt( ( 1.0 - cos_theta ) * ( 1.0 + cos_theta ) );
             if( sin_theta < 1.0e-5 ) sin_theta = 1.0e-5;
+            // terms of the bond ik alone
+            const double tbk = w.total_bo[k] - BOA_ik;
+            const double exp_pen2jk = exp( -p_pen2 * ( BOA_ik - 2.0 ) * ( BOA_ik - 2.0 ) );
+            const double exp_coaik = exp( -p_coa3 * tbk * tbk - p_coa4 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
+            const double log_ik = log( BOA_ik );
 
             for(int cnt=0;cnt<th.cnt;cnt++)
             {
@@ -660,17 +729,19 @@ namespace exaStamp
               const double p_val1 = tp.p_val1, p_val2 = tp.p_val2, p_val4 = tp.p_val4, p_val7 = tp.p_val7, theta_00 = tp.theta_00;
 
               // angle energy
-              const double exp3ij = exp( -p_val3 * pow( BOA_ij, p_val4 ) );
+              const double pow_ij = exp( p_val4 * log_ij );        // BOA_ij^p_val4, BOA_ij > 0
+              const double exp3ij = exp( -p_val3 * pow_ij );
               const double f7_ij = 1.0 - exp3ij;
-              const double Cf7ij = p_val3 * p_val4 * pow( BOA_ij, p_val4 - 1.0 ) * exp3ij;
-              const double exp3jk = exp( -p_val3 * pow( BOA_ik, p_val4 ) );
+              const double Cf7ij = p_val3 * p_val4 * ( pow_ij / BOA_ij ) * exp3ij;
+              const double pow_ik = exp( p_val4 * log_ik );
+              const double exp3jk = exp( -p_val3 * pow_ik );
               const double f7_jk = 1.0 - exp3jk;
-              const double Cf7jk = p_val3 * p_val4 * pow( BOA_ik, p_val4 - 1.0 ) * exp3jk;
-              const double expval7 = exp( -p_val7 * w.Delta_boc[i] );
+              const double Cf7jk = p_val3 * p_val4 * ( pow_ik / BOA_ik ) * exp3jk;
+              const double expval7 = exp( -p_val7 * Delta_boc_i );
               const double trm8 = 1.0 + expval6 + expval7;
               const double f8_Dj = p_val5 - ( ( p_val5 - 1.0 ) * ( 2.0 + expval6 ) / trm8 );
               const double Cf8j = ( ( 1.0 - p_val5 ) / ( trm8*trm8 ) ) * ( p_val6 * expval6 * trm8 - ( 2.0 + expval6 ) * ( p_val6*expval6 - p_val7*expval7 ) );
-              double theta_0 = 180.0 - theta_00 * ( 1.0 - exp( -p_val10 * ( 2.0 - SBO2 ) ) );
+              double theta_0 = 180.0 - theta_00 * ( 1.0 - exp_sbo );
               theta_0 = theta_0 * REAXFF_PI / 180.0;
               const double expval2theta = exp( -p_val2 * ( theta_0 - theta ) * ( theta_0 - theta ) );
               const double expval12theta = ( p_val1 >= 0 ) ? p_val1 * ( 1.0 - expval2theta ) : p_val1 * -expval2theta;
@@ -678,7 +749,7 @@ namespace exaStamp
               const double CEval2 = Cf7jk * f7_ij * f8_Dj * expval12theta;
               const double CEval3 = Cf8j * f7_ij * f7_jk * expval12theta;
               const double CEval4 = -2.0 * p_val1 * p_val2 * f7_ij * f7_jk * f8_Dj * expval2theta * ( theta_0 - theta );
-              const double Ctheta_0 = p_val10 * theta_00 * REAXFF_PI / 180.0 * exp( -p_val10 * ( 2.0 - SBO2 ) );
+              const double Ctheta_0 = p_val10 * theta_00 * REAXFF_PI / 180.0 * exp_sbo;
               const double CEval5 = -CEval4 * Ctheta_0 * CSBO2;
               const double CEval6 = CEval5 * dSBO1;
               const double CEval7 = CEval5 * dSBO2;
@@ -687,13 +758,6 @@ namespace exaStamp
 
               // penalty energy
               const double p_pen1 = tp.p_pen1;
-              const double exp_pen2ij = exp( -p_pen2 * ( BOA_ij - 2.0 ) * ( BOA_ij - 2.0 ) );
-              const double exp_pen2jk = exp( -p_pen2 * ( BOA_ik - 2.0 ) * ( BOA_ik - 2.0 ) );
-              const double exp_pen3 = exp( -p_pen3 * w.Delta[i] );
-              const double exp_pen4 = exp( p_pen4 * w.Delta[i] );
-              const double trm_pen34 = 1.0 + exp_pen3 + exp_pen4;
-              const double f9_Dj = ( 2.0 + exp_pen3 ) / trm_pen34;
-              const double Cf9j = ( -p_pen3 * exp_pen3 * trm_pen34 - ( 2.0 + exp_pen3 ) * ( -p_pen3 * exp_pen3 + p_pen4 * exp_pen4 ) ) / ( trm_pen34*trm_pen34 );
               const double e_pen = p_pen1 * f9_Dj * exp_pen2ij * exp_pen2jk;
               const double CEpen1 = e_pen * Cf9j / f9_Dj;
               const double temp = -2.0 * p_pen2 * e_pen;
@@ -702,10 +766,7 @@ namespace exaStamp
 
               // coalition energy
               const double p_coa1 = tp.p_coa1;
-              const double exp_coa2 = exp( p_coa2 * Delta_val );
-              const double tbj = w.total_bo[j] - BOA_ij, tbk = w.total_bo[k] - BOA_ik;
-              const double e_coa = p_coa1 / ( 1. + exp_coa2 ) * exp( -p_coa3 * tbj * tbj ) * exp( -p_coa3 * tbk * tbk )
-                                   * exp( -p_coa4 * ( BOA_ij - 1.5 ) * ( BOA_ij - 1.5 ) ) * exp( -p_coa4 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
+              const double e_coa = p_coa1 / ( 1. + exp_coa2 ) * exp_coaij * exp_coaik;
               const double CEcoa1 = -2 * p_coa4 * ( BOA_ij - 1.5 ) * e_coa;
               const double CEcoa2 = -2 * p_coa4 * ( BOA_ik - 1.5 ) * e_coa;
               const double CEcoa3 = -p_coa2 * exp_coa2 * e_coa / ( 1 + exp_coa2 );
@@ -717,30 +778,34 @@ namespace exaStamp
               w.Cdbo[qj] += sw * ( CEval1 + CEpen2 + ( CEcoa1 - CEcoa4 ) ) + ( tapered ? eng0 * dsw_ij : 0.0 );
               w.Cdbo[qk] += sw * ( CEval2 + CEpen3 + ( CEcoa2 - CEcoa5 ) ) + ( tapered ? eng0 * dsw_ik : 0.0 );
               CdDelta_i += sw * ( ( CEval3 + CEval7 ) + CEpen1 + CEcoa3 );
-              ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , sw * CEcoa4 );
+              CdDelta_j += sw * CEcoa4;
               ONIKA_CU_ATOMIC_ADD( w.CdDelta[k] , sw * CEcoa5 );
-              const double sCEval5 = sw * CEval5, sCEval6 = sw * CEval6, sCEval8 = sw * CEval8;
-              for(int64_t ql=b0;ql<b1;ql++)
-              {
-                const double temp_bo_jt = w.BO[ql];
-                const double t3 = temp_bo_jt * temp_bo_jt * temp_bo_jt;
-                const double pBOjt7 = t3 * t3 * temp_bo_jt;
-                w.Cdbo[ql] += ( sCEval6 * pBOjt7 );
-                w.Cdbopi[ql] += sCEval5;
-                w.Cdbopi2[ql] += sCEval5;
-              }
+              const double sCEval8 = sw * CEval8;
+              sum_CEval5 += sw * CEval5; sum_CEval6 += sw * CEval6;
               for(int d=0;d<3;d++)
               {
                 fitmp[d] -= sCEval8 * dcos_theta_di[d];
-                ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , -sCEval8 * dcos_theta_dj[d] );
+                fj[d] -= sCEval8 * dcos_theta_dj[d];
                 ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , -sCEval8 * dcos_theta_dk[d] );
               }
-              // per-atom energy: the angle, penalty and coalition energies go to the central atom i
-              ONIKA_CU_ATOMIC_ADD( w.eatom[i] , sw * eng0 );
               e_ang_sum += sw * e_ang; e_pen_sum += sw * e_pen; e_coa_sum += sw * e_coa;
             }
           }
+          ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , CdDelta_j );
+          for(int d=0;d<3;d++) ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , fj[d] );
         }
+        // derivatives through SBO: the same factors for every angle of i, on each bond of i
+        if( sum_CEval5 != 0.0 || sum_CEval6 != 0.0 )
+          for(int64_t ql=b0;ql<b1;ql++)
+          {
+            const double temp_bo_jt = w.BO[ql];
+            const double t3 = temp_bo_jt * temp_bo_jt * temp_bo_jt;
+            w.Cdbo[ql] += sum_CEval6 * ( t3 * t3 * temp_bo_jt );
+            w.Cdbopi[ql] += sum_CEval5;
+            w.Cdbopi2[ql] += sum_CEval5;
+          }
+        // per-atom energy: the angle, penalty and coalition energies go to the central atom i
+        ONIKA_CU_ATOMIC_ADD( w.eatom[i] , e_ang_sum + e_pen_sum + e_coa_sum );
         ONIKA_CU_ATOMIC_ADD( w.CdDelta[i] , CdDelta_i );
         for(int d=0;d<3;d++) ONIKA_CU_ATOMIC_ADD( w.f[3*i+d] , fitmp[d] );
         if( w.eterms != nullptr )
@@ -771,6 +836,8 @@ namespace exaStamp
         const int64_t b0 = w.bo_first[i], b1 = w.bo_first[i+1];
         const double Delta_i = w.Delta_boc[i];
         double e_tor_sum = 0.0, e_con_sum = 0.0;
+        // contributions to i (and below to j, k) summed in registers, added once: 4 atomics per quadruple instead of 20
+        double acc_CdDelta_i = 0.0, acc_eatom_i = 0.0, acc_fi[3] = { 0.0, 0.0, 0.0 };
 
         for(int64_t qj=b0;qj<b1;qj++)
         {
@@ -794,6 +861,7 @@ namespace exaStamp
           const double exp_tor34_inv = 1.0 / ( 1.0 + exp_tor3_DiDj + exp_tor4_DiDj );
           const double f11_DiDj = ( 2.0 + exp_tor3_DiDj ) * exp_tor34_inv;
           const int64_t l0 = w.bo_first[j], l1 = w.bo_first[j+1];
+          double acc_Cdbopi_qj = 0.0, acc_Cdbo_qj = 0.0, acc_CdDelta_j = 0.0, acc_eatom_j = 0.0, acc_fj[3] = { 0.0, 0.0, 0.0 };
 
           for(int64_t qk=b0;qk<b1;qk++)
           {
@@ -831,6 +899,7 @@ namespace exaStamp
             const double exp_tor2_ik = exp( -p_tor2 * BOA_ik );
             const double exp_cot2_ik = exp( -p_cot2 * ( BOA_ik - 1.5 ) * ( BOA_ik - 1.5 ) );
 
+            double acc_Cdbo_qk = 0.0, acc_fk[3] = { 0.0, 0.0, 0.0 };
             for(int64_t ql=l0;ql<l1;ql++)
             {
               const int l = w.bo_list[ql];
@@ -947,11 +1016,11 @@ namespace exaStamp
               const double CEconj6 = 2.0 * p_cot1 * fn12 * cos_omega * sin_ijk * sin_jil;
 
               const double eng0 = e_tor + e_con;
-              ONIKA_CU_ATOMIC_ADD( w.Cdbopi[qj] , sw * CEtors2 );
-              ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , sw * CEtors3 );
-              ONIKA_CU_ATOMIC_ADD( w.CdDelta[i] , sw * CEtors3 );
-              ONIKA_CU_ATOMIC_ADD( w.Cdbo[qk] , sw * ( CEtors4 + CEconj1 ) + ( tapered ? eng0 * dsw_ik : 0.0 ) );
-              ONIKA_CU_ATOMIC_ADD( w.Cdbo[qj] , sw * ( CEtors5 + CEconj2 ) + ( tapered ? eng0 * dsw_ij : 0.0 ) );
+              acc_Cdbopi_qj += sw * CEtors2;
+              acc_CdDelta_j += sw * CEtors3;
+              acc_CdDelta_i += sw * CEtors3;
+              acc_Cdbo_qk += sw * ( CEtors4 + CEconj1 ) + ( tapered ? eng0 * dsw_ik : 0.0 );
+              acc_Cdbo_qj += sw * ( CEtors5 + CEconj2 ) + ( tapered ? eng0 * dsw_ij : 0.0 );
               ONIKA_CU_ATOMIC_ADD( w.Cdbo[ql] , sw * ( CEtors6 + CEconj3 ) + ( tapered ? eng0 * dsw_jl : 0.0 ) );
 
               const double coeff74 = sw * ( CEtors7 + CEconj4 );
@@ -987,18 +1056,28 @@ namespace exaStamp
                 fj_tmp += coeff96 * dcos_omega_dj;
                 fk_tmp += coeff96 * dcos_omega_dk;
                 fl_tmp += coeff96 * dcos_omega_dl;
-                ONIKA_CU_ATOMIC_ADD( w.f[3*i+d] , -fi_tmp );
-                ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , -fj_tmp );
-                ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , -fk_tmp );
+                acc_fi[d] -= fi_tmp;
+                acc_fj[d] -= fj_tmp;
+                acc_fk[d] -= fk_tmp;
                 ONIKA_CU_ATOMIC_ADD( w.f[3*l+d] , -fl_tmp );
               }
               const double eng = sw * eng0;
-              ONIKA_CU_ATOMIC_ADD( w.eatom[i] , 0.5 * eng );
-              ONIKA_CU_ATOMIC_ADD( w.eatom[j] , 0.5 * eng );
+              acc_eatom_i += 0.5 * eng;
+              acc_eatom_j += 0.5 * eng;
               e_tor_sum += sw * e_tor; e_con_sum += sw * e_con;
             }
+            if( acc_Cdbo_qk != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.Cdbo[qk] , acc_Cdbo_qk );
+            for(int d=0;d<3;d++) if( acc_fk[d] != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.f[3*k+d] , acc_fk[d] );
           }
+          if( acc_Cdbopi_qj != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.Cdbopi[qj] , acc_Cdbopi_qj );
+          if( acc_Cdbo_qj != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.Cdbo[qj] , acc_Cdbo_qj );
+          if( acc_CdDelta_j != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.CdDelta[j] , acc_CdDelta_j );
+          if( acc_eatom_j != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.eatom[j] , acc_eatom_j );
+          for(int d=0;d<3;d++) if( acc_fj[d] != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.f[3*j+d] , acc_fj[d] );
         }
+        if( acc_CdDelta_i != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.CdDelta[i] , acc_CdDelta_i );
+        if( acc_eatom_i != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.eatom[i] , acc_eatom_i );
+        for(int d=0;d<3;d++) if( acc_fi[d] != 0.0 ) ONIKA_CU_ATOMIC_ADD( w.f[3*i+d] , acc_fi[d] );
         if( w.eterms != nullptr )
         {
           ONIKA_CU_ATOMIC_ADD( w.eterms[E_TOR] , e_tor_sum );
