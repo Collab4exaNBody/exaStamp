@@ -22,7 +22,7 @@ compute_force_epilog:
 
 grid_flavor: grid_flavor_full
 
-chunk_neighbors_impl: chunk_neighbors_gpu   # lists built on the GPU, setting of all our MEAM runs
+chunk_neighbors_impl: chunk_neighbors_ell   # lists written on the GPU as ELL lists. Other choice: ../../options/chunk_lists.msp
 
 global:
   dt: 1.0e-3 ps

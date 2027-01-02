@@ -74,14 +74,15 @@ namespace exaStamp
     using EamScratch = EamMultimatPotentialScratch< USTAMP_POTENTIAL_PARMS >;
     using StringVector = std::vector< std::string >;
     template<bool Sym,class CPLocksT> using SymRhoOp = PRIV_NAMESPACE_NAME::SymRhoOp<Sym,CPLocksT>;
-    template<bool Sym,class CPLocksT, class VirFieldT> using SymForceOp = PRIV_NAMESPACE_NAME::SymForceOp<Sym,CPLocksT,VirFieldT>;
+    // per-particle virial: only if the grid has the field. On other grids (grid_flavor_multimat) it is neither computed nor stored
+    static inline constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+    template<bool Sym,class CPLocksT, class VirFieldT> using SymForceOp = PRIV_NAMESPACE_NAME::SymForceOp<Sym,CPLocksT,VirFieldT,has_virial_field>;
     using Rho2EmbOp = PRIV_NAMESPACE_NAME::Rho2EmbOp;
     using ForceOpExt = PRIV_NAMESPACE_NAME::ForceOpExtStorage;
     using ForceOpEnergyExt = PRIV_NAMESPACE_NAME::ForceEnergyOpExtStorage;
     using RhoOpExtStorage = PRIV_NAMESPACE_NAME::RhoOpExtStorage;
 
     // attributes processed during computation
-    //static inline constexpr FieldSet< field::_type , field::_virial > cp_force_fields_v{};
     static inline constexpr FieldSet< field::_type > cp_emb_fields_v{};
     static inline constexpr FieldSet< field::_ep , field::_type > cp_emb_fields_energy_v{};
 
@@ -97,7 +98,7 @@ namespace exaStamp
     ADD_SLOT( Domain                , domain           , INPUT , REQUIRED );
 
     ADD_SLOT( bool                  , trigger_thermo_state, INPUT , OPTIONAL );
-    ADD_SLOT( bool                  , compute_virial   , INPUT , false );
+    ADD_SLOT( bool                  , compute_virial   , INPUT , false , DocString{"no effect, kept for existing inputs: the virial is computed with the energies, if the grid has a virial field"} );
 
     ADD_SLOT( bool                  , eam_rho      , INPUT , true );
     ADD_SLOT( bool                  , eam_rho2emb  , INPUT , true );
@@ -147,7 +148,7 @@ namespace exaStamp
       }
 
       const bool need_particle_locks = ( omp_get_max_threads() > 1 ) && ( *eam_symmetry ) ;
-      const bool need_virial = log_energy && *compute_virial;
+      const bool need_virial = log_energy && has_virial_field;
 
       ldbg << "EAM Multimat: rho="<<std::boolalpha<< *eam_rho
            <<" , rho2emb="<< *eam_rho 
@@ -159,9 +160,6 @@ namespace exaStamp
            <<" , virflag="<<need_virial
            <<" , need_locks="<< need_particle_locks << std::endl;
       
-      // we use eflag also to trigger virial computation
-      log_energy = log_energy || need_virial;
-
       size_t n_species = species->size();
       size_t n_type_pairs = unique_pair_count( n_species );
       
@@ -234,9 +232,10 @@ namespace exaStamp
         // 2nd pass parameters: compute final force using the emb term, only for non ghost particles (but reading EMB terms from neighbor particles)
         if( *eam_force )
         {
-          auto vir_field = grid->field_accessor(field::virial);
-          using VirFieldT = decltype(vir_field);
-          auto cp_force_fields_v = onika::make_flat_tuple( grid->field_accessor(field::type) , vir_field );
+          using VirFieldT = decltype( grid->field_accessor(field::virial) );
+          VirFieldT vir_field = {};
+          if constexpr ( has_virial_field ) { vir_field = grid->field_accessor(field::virial); }
+          auto cp_force_fields_v = onika::make_flat_tuple( grid->field_accessor(field::type) );
           
           if( *eam_symmetry )
           {
@@ -341,18 +340,19 @@ namespace exaStamp
       {
         // read for each neighbor: from device memory
         if( on_gpu ) c_rho_emb_ptr = ell_copy( m_ell_emb, c_rho_emb_ptr, nall, on_gpu, parallel_execution_context("ell_emb") );
-        auto vir_field = grid->field_accessor(field::virial);
-        using VirFieldT = decltype(vir_field);
+        using VirFieldT = decltype( grid->field_accessor(field::virial) );
+        VirFieldT vir_field = {};
+        if constexpr ( has_virial_field ) { vir_field = grid->field_accessor(field::virial); }
         auto acc = grid->kernel_cells_accessor( on_gpu );
         using AccT = decltype(acc);
         if( log_energy )
         {
-          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,true>;
+          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,true,has_virial_field>;
           block_parallel_for( inner_cells, F{ parms, pair_enabled, cells, offset, m_ell_pos.data(), nbh, count, ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
         }
         else
         {
-          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,false>;
+          using F = PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,AccT,VirFieldT,false,has_virial_field>;
           block_parallel_for( inner_cells, F{ parms, pair_enabled, cells, offset, m_ell_pos.data(), nbh, count, ell.stride(), dims, rcut2, xform, c_rho_emb_ptr, acc, vir_field }, parallel_execution_context("ell_force") );
         }
       }

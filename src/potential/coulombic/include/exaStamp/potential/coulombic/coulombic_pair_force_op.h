@@ -229,7 +229,7 @@ namespace exaStamp
   };
 
   // block = cell, one thread per particle
-  template<class KernelT, class CellsT, class VirialFieldT, class XFormT, bool EnergyVirial>
+  template<class KernelT, class CellsT, class VirialFieldT, class XFormT, bool Energy, bool Virial>
   struct CoulombicEllForceFunctor
   {
     KernelT m_kernel;
@@ -254,8 +254,8 @@ namespace exaStamp
         const CoulombicPackedParticle a = m_part[i];
         const unsigned int nn = m_count[i];
         Vec3d f = {0.,0.,0.};
-        double ep = 0.0;
-        Mat3d vir = {0.,0.,0.,0.,0.,0.,0.,0.,0.};
+        [[maybe_unused]] double ep = 0.0;
+        [[maybe_unused]] Mat3d vir = {0.,0.,0.,0.,0.,0.,0.,0.,0.};
         for(unsigned int j=0;j<nn;j++)
         {
           const CoulombicPackedParticle b = m_part[ m_nbh[ size_t(j) * m_stride + i ] ];
@@ -268,13 +268,15 @@ namespace exaStamp
             m_kernel( a.q * b.q , r , e , de );
             const Vec3d dr_fe = ( de / r ) * dr;
             f += dr_fe;
-            if constexpr ( EnergyVirial ) { ep += .5 * e; vir += tensor( dr_fe, dr ) * -0.5; }
+            if constexpr ( Energy ) { ep += .5 * e; }
+            if constexpr ( Virial ) { vir += tensor( dr_fe, dr ) * -0.5; }
           }
         }
         m_cells[cell][field::fx][p] += f.x;
         m_cells[cell][field::fy][p] += f.y;
         m_cells[cell][field::fz][p] += f.z;
-        if constexpr ( EnergyVirial ) { m_cells[cell][field::ep][p] += ep; m_cells[cell][m_virial_field][p] += vir; }
+        if constexpr ( Energy ) { m_cells[cell][field::ep][p] += ep; }
+        if constexpr ( Virial ) { m_cells[cell][m_virial_field][p] += vir; }
       }
     }
   };
@@ -286,7 +288,7 @@ namespace onika
   {
     template<class CellsT, class ChargeFieldT> struct BlockParallelForFunctorTraits< exaStamp::CoulombicPackFunctor<CellsT,ChargeFieldT> >
     { static inline constexpr bool CudaCompatible = true; };
-    template<class KernelT, class CellsT, class VirialFieldT, class XFormT, bool EV> struct BlockParallelForFunctorTraits< exaStamp::CoulombicEllForceFunctor<KernelT,CellsT,VirialFieldT,XFormT,EV> >
+    template<class KernelT, class CellsT, class VirialFieldT, class XFormT, bool E, bool V> struct BlockParallelForFunctorTraits< exaStamp::CoulombicEllForceFunctor<KernelT,CellsT,VirialFieldT,XFormT,E,V> >
     { static inline constexpr bool CudaCompatible = true; };
   }
 }
@@ -309,7 +311,7 @@ namespace exaStamp
     double rcut = 0.0;
     bool per_atom_charge = true;  // read charges from field::charge, otherwise from species charge
     bool use_symmetry = false;    // neighbor lists are symmetric (half lists), contributions added to both particles
-    bool log_energy = false;      // compute per particle energy and virial
+    bool log_energy = false;      // compute per particle energy, and virial if the grid has a virial field
     bool ghost_fold_back = false; // symmetric mode only : pairs from owned cells only, ghost particles' contributions are added back by update_(virial_)force_energy_from_ghost
     const CompactGridPairWeights * weights = nullptr;
     GridParticleLocks * particle_locks = nullptr;
@@ -332,7 +334,10 @@ namespace exaStamp
     using ChargeFieldT = decltype( grid.field_accessor( field::charge ) );
     using VirialFieldT = decltype( grid.field_accessor( field::virial ) );
     const ChargeFieldT charge_field = grid.field_accessor( field::charge );
-    const VirialFieldT virial_field = grid.field_accessor( field::virial );
+    // per-particle virial: only if the grid has the field
+    static constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+    VirialFieldT virial_field = {};
+    if constexpr ( has_virial_field ) { virial_field = grid.field_accessor( field::virial ); }
 
     // GPU, full lists without weights : shared ELL lists. Else (CPU, half lists, weights) : exaNBody pair loop.
     if( ell_ctx.on_gpu && ell_ctx.cache != nullptr && ell_ctx.build_id != nullptr && ! opt.use_symmetry
@@ -354,7 +359,7 @@ namespace exaStamp
       onika::parallel::block_parallel_for( all_cells, CoulombicPackFunctor<CellsT,ChargeFieldT>{ cells, charge_field, species, offset, particles.data(), dims, opt.per_atom_charge }, exec_ctx_func("pack") );
       auto force = [&]( auto xform , auto energy_tag )
       {
-        using F = CoulombicEllForceFunctor<KernelT,CellsT,VirialFieldT,decltype(xform),decltype(energy_tag)::value>;
+        using F = CoulombicEllForceFunctor<KernelT,CellsT,VirialFieldT,decltype(xform),decltype(energy_tag)::value,decltype(energy_tag)::value && has_virial_field>;
         onika::parallel::block_parallel_for( own_cells, F{ kernel, cells, virial_field, xform, offset, particles.data(), ell.nbh(), ell.count(), ell.stride(), dims, opt.rcut*opt.rcut }, exec_ctx_func("force") );
       };
       auto force_xform = [&]( auto xform ) { if( opt.log_energy ) force( xform , std::true_type{} ); else force( xform , std::false_type{} ); };
@@ -373,8 +378,9 @@ namespace exaStamp
     {
       static constexpr bool UseSym = decltype(use_sym_tag)::value;
       static constexpr bool Energy = decltype(energy_tag)::value;
-      using ForceOp = CoulombicPairForceOp<KernelT,decltype(cp_locks),ChargeFieldT,VirialFieldT,UseSym,Energy,Energy>;
-      using CPBufT = ComputePairBuffer2<false,false, CoulombicPairComputeContext<Energy,Energy> >;
+      static constexpr bool Virial = Energy && has_virial_field;
+      using ForceOp = CoulombicPairForceOp<KernelT,decltype(cp_locks),ChargeFieldT,VirialFieldT,UseSym,Energy,Virial>;
+      using CPBufT = ComputePairBuffer2<false,false, CoulombicPairComputeContext<Energy,Virial> >;
       exanb::GridChunkNeighborsLightWeightIt<UseSym> nbh_it{ chunk_neighbors };
       LinearXForm cp_xform { domain.xform() };
       auto optional = make_compute_pair_optional_args( nbh_it, cp_weight , cp_xform, cp_locks );

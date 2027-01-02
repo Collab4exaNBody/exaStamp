@@ -57,6 +57,16 @@ namespace exaStamp
     inline void execute () override final
     {
       static const char* caller = "simulation_thermodynamic_state";
+      if constexpr ( ! GridHasField<GridT,field::_virial>::value )
+      {
+        static bool virial_warning_done = false; // once per run, for all the instances of this operator
+        if( ! virial_warning_done && grid->number_of_particles() > 0 )
+        {
+          virial_warning_done = true;
+          lout << "Warning: " << caller << ": no per-particle virial with this grid flavor, pressure and stress only have their kinetic part. "
+               << "If they matter, use a flavor with the virial field, e.g. grid_flavor_full." << std::endl;
+        }
+      }
       m_tables.update( *species );
       const ThermoParticleFilter filter = thermo_make_filter( m_include , *groups , m_exclude , particle_groups.has_value() ? particle_groups.get_pointer() : nullptr , *exclude_groups ,
                                                               region.has_value() ? region.get_pointer() : nullptr ,
@@ -72,6 +82,9 @@ namespace exaStamp
       return R"EOF(
 Computes the thermodynamic state of the system (mass, momentum, kinetic and potential energies, temperature,
 virial, pressure and stress) from per-particle data. Runs on the GPU when available.
+
+The virial is summed from the virial field of the grid. Flavors without this field (e.g. grid_flavor_multimat) have no virial:
+pressure and stress only have their kinetic part, and a warning is printed once.
 
 groups: if not empty, only the members of these particle groups (see particle_group) are counted (a particle
 in any of them counts once). Same conventions as exclude_groups below.

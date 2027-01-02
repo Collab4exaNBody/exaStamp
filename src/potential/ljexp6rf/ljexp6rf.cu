@@ -252,6 +252,9 @@ namespace exaStamp
     // cell particles array type
     using CellParticles = typename GridT::CellParticles;
 
+    // per-particle virial: only if the grid has the field
+    static inline constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+
   public:
     // Operator execution
     inline void execute () override final
@@ -285,7 +288,7 @@ namespace exaStamp
       }
        
       const bool need_particle_locks = ( omp_get_max_threads() > 1 ) && ( *use_symmetry ) ;
-      const bool need_virial = log_energy ; // && *compute_virial;
+      const bool need_virial = log_energy && has_virial_field;
       const bool pair_weights = compact_nbh_weight.has_value() && ( *enable_pair_weights );
       const bool need_ghost = *use_symmetry;
       const bool compute_rf_self_pairs = *rf_self_pairs;
@@ -342,7 +345,7 @@ namespace exaStamp
       {
         type_field = grid->field_accessor( field::type );
       }      
-      if( need_virial )
+      if constexpr ( has_virial_field )
       {
         virial_field = grid->field_accessor( field::virial );
       }
@@ -365,14 +368,14 @@ namespace exaStamp
           {
             if ( compute_rf_self_pairs )
               {
-                using ForceOp = LJExp6RFForceOp<ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,true,true>;
-                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,true> >;
+                using ForceOp = LJExp6RFForceOp<ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,has_virial_field,true>;
+                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,has_virial_field> >;
                 compute_force_energy( cp_weight, ForceOp{scratch->m_potentials.data(), species->data(), particle_locks->data(), charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
               }
             else
               {
-                using ForceOp = LJExp6RFForceOp<ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,true,false>;
-                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,true> >;
+                using ForceOp = LJExp6RFForceOp<ChargeFieldT,TypeFieldT,VirialFieldT,true,false,true,has_virial_field,false>;
+                using CPBufT = ComputePairBuffer2<false,false, LJExp6RFComputeContext<true,has_virial_field> >;
                 compute_force_energy( cp_weight, ForceOp{scratch->m_potentials.data(), species->data(), particle_locks->data(), charge_field, type_field, virial_field} , make_compute_pair_buffer<CPBufT>() );
               }
           }

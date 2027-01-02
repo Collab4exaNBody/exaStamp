@@ -391,8 +391,10 @@ inline namespace coulombic_ewald
       if( gpu_available ) stream = global_cuda_ctx()->getThreadStream(0);
 #     endif
       m_gpu = gpu_available;
-      const bool atom_virial = log_energy && *per_atom_virial;
-      const bool total_virial = log_energy && ! *per_atom_virial;
+      // virial: only if the grid has the field
+      static constexpr bool has_virial_field = GridHasField<GridT,field::_virial>::value;
+      const bool atom_virial = log_energy && has_virial_field && *per_atom_virial;
+      const bool total_virial = log_energy && has_virial_field && ! *per_atom_virial;
 
       const size_t mesh_size = p.mesh_size();
       const size_t nk = p.nk_local();
@@ -429,7 +431,6 @@ inline namespace coulombic_ewald
       auto fy = grid->field_accessor( field::fy );
       auto fz = grid->field_accessor( field::fz );
       auto ep = grid->field_accessor( field::ep );
-      auto virial = grid->field_accessor( field::virial );
 
       auto compute_with_charges = [&]( auto per_atom_charge_tag , auto charge_or_type )
       {
@@ -593,26 +594,38 @@ inline namespace coulombic_ewald
         }
 
         // 4. interpolate field (and energy, virial) back to local particles
-        if( total_virial )
+        if( log_energy && ! has_virial_field )
         {
-          // same share for each particle
-          unsigned long long np = 0;
-          const IJK dims = grid->dimension();
-          const ssize_t gl = grid->ghost_layers();
-#         pragma omp parallel for collapse(3) reduction(+:np)
-          for( ssize_t kc = gl ; kc < dims.k-gl ; kc++ ) for( ssize_t jc = gl ; jc < dims.j-gl ; jc++ ) for( ssize_t ic = gl ; ic < dims.i-gl ; ic++ )
-            np += grid->cell_number_of_particles( grid_ijk_to_index( dims , IJK{ic,jc,kc} ) );
-          MPI_Allreduce( MPI_IN_PLACE , &np , 1 , MPI_UNSIGNED_LONG_LONG , MPI_SUM , *mpi );
-          const double h = 0.5 * COULOMB_CONSTANT / double( std::max( np , 1ull ) );
-          const double * v = virial_k;
-          PPPMForceFunc<PerAtomCharge,true,false> force_func = { ro , *species , meshes ,
-            Mat3d{ h*v[0] , h*v[3] , h*v[4] , h*v[3] , h*v[1] , h*v[5] , h*v[4] , h*v[5] , h*v[2] } };
-          compute_cell_particles( *grid , false , force_func , onika::make_flat_tuple(fx,fy,fz,ep,virial,rx,ry,rz,charge_or_type) , parallel_execution_context() );
+          PPPMForceFunc<PerAtomCharge,true,false> force_func = { ro , *species , meshes };
+          compute_cell_particles( *grid , false , force_func , onika::make_flat_tuple(fx,fy,fz,ep,rx,ry,rz,charge_or_type) , parallel_execution_context() );
         }
         else if( log_energy )
         {
-          PPPMForceFunc<PerAtomCharge,true,true> force_func = { ro , *species , meshes };
-          compute_cell_particles( *grid , false , force_func , onika::make_flat_tuple(fx,fy,fz,ep,virial,rx,ry,rz,charge_or_type) , parallel_execution_context() );
+          if constexpr ( has_virial_field )
+          {
+            auto virial = grid->field_accessor( field::virial );
+            if( total_virial )
+            {
+              // same share for each particle
+              unsigned long long np = 0;
+              const IJK dims = grid->dimension();
+              const ssize_t gl = grid->ghost_layers();
+#         pragma omp parallel for collapse(3) reduction(+:np)
+              for( ssize_t kc = gl ; kc < dims.k-gl ; kc++ ) for( ssize_t jc = gl ; jc < dims.j-gl ; jc++ ) for( ssize_t ic = gl ; ic < dims.i-gl ; ic++ )
+                np += grid->cell_number_of_particles( grid_ijk_to_index( dims , IJK{ic,jc,kc} ) );
+              MPI_Allreduce( MPI_IN_PLACE , &np , 1 , MPI_UNSIGNED_LONG_LONG , MPI_SUM , *mpi );
+              const double h = 0.5 * COULOMB_CONSTANT / double( std::max( np , 1ull ) );
+              const double * v = virial_k;
+              PPPMForceFunc<PerAtomCharge,true,false> force_func = { ro , *species , meshes ,
+                Mat3d{ h*v[0] , h*v[3] , h*v[4] , h*v[3] , h*v[1] , h*v[5] , h*v[4] , h*v[5] , h*v[2] } };
+              compute_cell_particles( *grid , false , force_func , onika::make_flat_tuple(fx,fy,fz,ep,virial,rx,ry,rz,charge_or_type) , parallel_execution_context() );
+            }
+            else
+            {
+              PPPMForceFunc<PerAtomCharge,true,true> force_func = { ro , *species , meshes };
+              compute_cell_particles( *grid , false , force_func , onika::make_flat_tuple(fx,fy,fz,ep,virial,rx,ry,rz,charge_or_type) , parallel_execution_context() );
+            }
+          }
         }
         else
         {
@@ -632,7 +645,7 @@ Reciprocal space part of PPPM long range coulomb (ik or ad differentiation), set
 Orthogonal and triclinic cells (ad : orthogonal only), with
 optional slab correction (EW3DC, z non periodic). Use with coulombic_ewald_short_range for
 the real space part. Computes forces, and when trigger_thermo_state is true, per particle energy (reciprocal + self +
-neutralizing background) and per particle reciprocal virial (per_atom_virial: false : the total only, twice as few FFTs).
+neutralizing background) and, if the grid has a virial field, per particle reciprocal virial (per_atom_virial: false : the total only, twice as few FFTs).
 Mesh decomposition (coulombic_pppm_init mesh_decomposition) : distributed (default, replicated path on a single rank), each rank spreads its particles on
 a local brick, the mesh is split in z slabs for the xy FFTs and in y rows for the z FFTs (exchanges from GPU memory
 with gpu_aware_mpi: true, else from host memory, the rank's own points copied directly) ; replicated, the whole mesh on every MPI rank (density summed with MPI_Allreduce,

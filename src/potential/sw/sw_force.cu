@@ -145,9 +145,11 @@ Per-atom energy : half of each pair energy, and the whole energy of each triplet
       const ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
       block_parallel_for( all_cells, SWEllPackFunctor<CellsT>{ cells, offset, m_ell_pos.data(), dims }, parallel_execution_context("ell_pack") );
 
-      auto vir_field = grid->field_accessor( field::virial );
+      // per-particle virial: only if the grid has the field
+      using VirFieldT = decltype( grid->field_accessor( field::virial ) );
+      VirFieldT vir_field = {};
+      if constexpr ( has_virial_field ) { vir_field = grid->field_accessor( field::virial ); }
       auto acc = grid->kernel_cells_accessor( on_gpu );
-      using VirFieldT = decltype(vir_field);
       using AccT = decltype(acc);
       const double rcut2 = sw_ctx->rcut * sw_ctx->rcut;
       auto run = [&]( auto want_ev, auto moments )
