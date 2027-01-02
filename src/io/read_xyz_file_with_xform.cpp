@@ -449,7 +449,7 @@ namespace exaStamp
             t[field::vy] = v.y;
             t[field::vz] = v.z;
           }
-          grid.cell(loc).push_back(t);
+          grid.cell(loc).push_back( t , grid.cell_allocator() );
         }
       }
 
