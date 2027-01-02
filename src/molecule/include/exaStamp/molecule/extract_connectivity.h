@@ -108,17 +108,6 @@ namespace exaStamp
     per_thread_impropers[0] = std::move( result_impropers );
     per_thread_impropers[0].clear();
 
-    std::set<int64_t> atomIds;
-    std::set<int64_t> atomGhostIds;
-    const size_t n_cells = grid.number_of_cells();
-    for(size_t cell_i=0;cell_i<n_cells;cell_i++)
-    {
-      size_t n_particles = cells[cell_i].size();
-      const auto * __restrict__ ids = cells[cell_i][field::id];
-      if( grid.is_ghost_cell(cell_i) ) for(size_t p=0; p<n_particles; ++p) atomGhostIds.insert( ids[p] );
-      else for(size_t p=0; p<n_particles; ++p) atomIds.insert( ids[p] );
-    }
-
     auto field_cmol = grid.field_accessor( field::cmol );
 
 #   pragma omp parallel
@@ -155,7 +144,7 @@ namespace exaStamp
               auto nbh_id = neigh[nbh];
               if(nbh_id != atom_not_found )
               {
-                if( atomIds.find(nbh_id)==atomIds.end() && atomGhostIds.find(nbh_id)==atomGhostIds.end() )
+                if( id_map.find(nbh_id)==id_map.end() && id_map_ghosts.find(nbh_id)==id_map_ghosts.end() )
                 {
 #                 pragma omp critical(dbg_mesg)
                   {

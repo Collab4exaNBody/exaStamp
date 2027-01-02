@@ -31,6 +31,7 @@ under the License.
 #include <exanb/core/make_grid_variant_operator.h>
 
 #include <mpi.h>
+#include <vector>
 
 namespace exaStamp
 {
@@ -135,10 +136,16 @@ holds these pairs, to exclude them from the neighbor lists (extramolecular_neigh
       auto cells = grid->cells();
 
       const int n_type_pairs = unique_pair_count( species->size() );
-      size_t pair_idx = 0;
-      for(auto & m:chemical_pair_pot_map->m_meta_bucket)
+      const auto & buckets = chemical_pair_pot_map->m_meta_bucket;
+      std::vector<size_t> bucket_start( buckets.size() + 1 , 0 );
+      for(size_t b=0;b<buckets.size();b++) bucket_start[b+1] = bucket_start[b] + buckets[b].size();
+      assert( bucket_start.back() == n_chemical_pairs );
+
+#     pragma omp parallel for schedule(dynamic)
+      for(size_t b=0;b<buckets.size();b++)
       {
-        for(auto & x:m)
+        size_t pair_idx = bucket_start[b];
+        for(const auto & x:buckets[b])
         {
           auto pair = x.first;
           const int chemicalLinkType = x.second;
@@ -161,7 +168,6 @@ holds these pairs, to exclude them from the neighbor lists (extramolecular_neigh
           ++ pair_idx;
         }
       }
-      assert( pair_idx == n_chemical_pairs );
 
       ldbg << "pairs build time = " << profiling_timer_elapsed_restart(T) << std::endl;
       ldbg << "n_chemical_pairs = "<<n_chemical_pairs<<std::endl;
