@@ -375,6 +375,15 @@ inline namespace coulombic_ewald
     }
 
     template<class ChargeOrTypeT>
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( double & fx, double & fy, double & fz, double & ep, double rx, double ry, double rz, ChargeOrTypeT ct ) const
+    {
+      static_assert( ComputeEnergy && ! ComputeVirial );
+      Vec3d f = {0.,0.,0.}; double e = 0.0; Mat3d vir;
+      compute( pppm_particle_charge<PerAtomCharge>( m_type_charge , ct ) , rx, ry, rz, f, e, vir );
+      fx += f.x; fy += f.y; fz += f.z; ep += e;
+    }
+
+    template<class ChargeOrTypeT>
     ONIKA_HOST_DEVICE_FUNC inline void operator () ( double & fx, double & fy, double & fz, double & ep, Mat3d & virial, double rx, double ry, double rz, ChargeOrTypeT ct ) const
     {
       static_assert( ComputeEnergy );

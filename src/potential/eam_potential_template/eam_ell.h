@@ -116,7 +116,7 @@ namespace exaStamp
       }
     };
 
-    template<class CellsT, class XFormT, class AccT, class VirFieldT, bool EFlag>
+    template<class CellsT, class XFormT, class AccT, class VirFieldT, bool EFlag, bool HasVirial>
     struct EamEllForceFunctor
     {
       const onika::cuda::ro_shallow_copy_t<USTAMP_POTENTIAL_PARMS> p = {};
@@ -132,7 +132,7 @@ namespace exaStamp
       XFormT m_xform = {};
       const double * __restrict__ m_dEmb = nullptr;
       AccT m_acc = {};
-      VirFieldT m_vir_field = {};   // virial is an external (flat) field in some grid flavors: go through its accessor
+      VirFieldT m_vir_field = {};   // used only if the grid has a virial field (HasVirial)
 
       ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
       {
@@ -152,7 +152,7 @@ namespace exaStamp
           const double fpi = m_dEmb[i];
           Vec3d f = { 0. , 0. , 0. };
           double e = 0.0;
-          Mat3d v = Mat3d{ 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. };
+          [[maybe_unused]] Mat3d v = Mat3d{ 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. , 0. };
           if( m_pair_enabled==nullptr || m_pair_enabled[unique_pair_id(type_a,type_a)] )
           {
             const unsigned int nn = m_count[i];
@@ -174,16 +174,16 @@ namespace exaStamp
                   f += dr_fe;
                   if constexpr ( EFlag )
                   {
-                    const Mat3d virlocal = tensor( dr_fe, dr ) * -0.5;
                     e += .5 * phi;
-                    v += virlocal;
+                    if constexpr ( HasVirial ) { v += tensor( dr_fe, dr ) * -0.5; }
                   }
                 }
               }
             }
           }
           fx[pa] += f.x; fy[pa] += f.y; fz[pa] += f.z;
-          if constexpr ( EFlag ) { ep[pa] += e; m_acc[cell][m_vir_field][pa] += v; }
+          if constexpr ( EFlag ) { ep[pa] += e; }
+          if constexpr ( EFlag && HasVirial ) { m_acc[cell][m_vir_field][pa] += v; }
         }
       }
     };
@@ -203,7 +203,7 @@ namespace onika
     { static inline constexpr bool CudaCompatible = true; };
     template<class CellsT, class XFormT> struct BlockParallelForFunctorTraits< exaStamp::PRIV_NAMESPACE_NAME::EamEllRhoFunctor<CellsT,XFormT> >
     { static inline constexpr bool CudaCompatible = USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_eam_ell_cuda); };
-    template<class CellsT, class XFormT, class A, class V, bool E> struct BlockParallelForFunctorTraits< exaStamp::PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,A,V,E> >
+    template<class CellsT, class XFormT, class A, class V, bool E, bool H> struct BlockParallelForFunctorTraits< exaStamp::PRIV_NAMESPACE_NAME::EamEllForceFunctor<CellsT,XFormT,A,V,E,H> >
     { static inline constexpr bool CudaCompatible = USTAMP_CONCAT(USTAMP_POTENTIAL_NAME,_eam_ell_cuda); };
   }
 }

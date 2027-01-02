@@ -46,7 +46,8 @@ O=../options; srun -n 4 --gpus-per-task=1 --gpu-bind=closest $EXASTAMP sw_Si/sw_
 - **Memory**: `gpu_memory: auto`, the default, is the best choice: `pool` on MI300A, `mirror` on MI250X. With `HSA_XNACK=0`.
 - **MPI**: GPU-aware on several GPUs, `../options/gpu_aware_mpi.msp` and `MPICH_GPU_SUPPORT_ENABLED=1`.
 - **MI250X**: `HSA_ENABLE_SDMA=0`, against hangs in GPU copies.
-- **Neighbor lists**: ELL lists written on the GPU, chunk lists for MEAM and SNAP.
+- **Neighbor lists**: ELL lists written on the GPU, chunk lists for SNAP. MEAM: ELL since 2027-01-01, 5 % faster than chunk lists on MI300A and
+  17 % on MI250 (262K atoms, 1 GPU).
 - **Cells of the grid** (`--cells` of `make_input.py`), fastest on a full node:
 
 | | LJ | SW | EAM | MEAM | REBO | ReaxFF | UO2 | SNAP |
@@ -57,16 +58,19 @@ O=../options; srun -n 4 --gpus-per-task=1 --gpu-bind=closest $EXASTAMP sw_Si/sw_
 EAM on MI300A: `n` and `b` are close at 221K atoms per GPU, `n` is faster on smaller systems.
 
 The kernels start one group of GPU threads per cell, so compare two machines or two versions with the same cells only. Too small is much worse
-than too large. ms/step on 1 GPU, 1.8M (LJ) and 2.1M (SW) atoms, 300 K for SW, chunk lists, ROCm 10.2:
+than too large. ms/step on 1 GPU with the inputs of this folder (`lj_Ar` 1.77M atoms, `sw_Si` 2.1M atoms), memory `pool` on MI300A and `mirror` on MI250, ROCm 7.14, median of
+4 runs, 2027-01-01, MI300A and MI250 of another machine than Adastra:
 
-| | LJ, 5.7 Å | LJ, 11.4 Å | LJ, 22.9 Å | SW, 5.4 Å | SW, 10.9 Å | SW, 21.7 Å |
-|---|---:|---:|---:|---:|---:|---:|
-| MI300A | 18.7 | 3.79 | 2.91 | 7.34 | 3.59 | 3.45 |
-| MI250 (one chip) | 51.8 | 23.7 | 23.8 | 47.4 | 24.0 | 24.3 |
+| | lists | LJ, 5.7 Å | LJ, 11.4 Å | LJ, 22.9 Å | SW, 5.4 Å | SW, 10.9 Å | SW, 21.7 Å |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MI300A | ELL | 17.1 | 3.00 | 2.15 | 6.66 | 3.43 | 3.09 |
+| MI300A | chunk | 19.3 | 3.86 | 2.95 | 7.63 | 3.88 | 3.73 |
+| MI250 (one chip) | ELL | 42.5 | 10.7 | 8.15 | 39.7 | 15.9 | 13.9 |
+| MI250 (one chip) | chunk | 54.0 | 23.8 | 26.5 | 50.3 | 27.9 | 26.3 |
 
 ## Reference times
 
-2026-12-28, ms/step, sizes of the table above, mean of 2 runs (SNAP: median).
+2026-12-28, ms/step, sizes of the first table, mean of 2 runs (SNAP: median). MEAM: with chunk lists.
 
 | | MI300A, 1 GPU | MI300A, 4 GPUs | MI250X, 1 GPU | MI250X, 8 GPUs |
 |---|---:|---:|---:|---:|
