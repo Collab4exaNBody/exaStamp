@@ -7,8 +7,12 @@
 
 extramolecular_neighbors_gpu:
   config:
-    build_particle_offset: false
+    build_particle_offset: true   # start of each atom's list : without it, GPU threads read the lists of the other atoms
   verify: false           # true : also build the CPU lists and compare them word for word
   subcell_pruning: true
 
 chunk_neighbors_impl: extramolecular_neighbors_gpu
+
+# Larger skin : fewer rebuilds, faster on GPU, longer lists. An rcut_inc in the global block of the input replaces it.
+global:
+  rcut_inc: 3.0 ang
