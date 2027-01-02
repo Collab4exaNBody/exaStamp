@@ -58,7 +58,7 @@ namespace exaStamp
     ADD_SLOT( double              , nbh_dist_lab    , INPUT , DocString{"Neighbor distance"} );
     ADD_SLOT( GridChunkNeighbors  , chunk_neighbors , INPUT_OUTPUT , DocString{"Neighbor lists, without intramolecular pairs"} );
 
-    ADD_SLOT( ChemicalPairPotMap , chemical_pair_pot_map , INPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
+    ADD_SLOT( ChemicalPairTable , chemical_pair_pot_map , INPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
 
     ADD_SLOT( ChunkNeighborsConfig, config , INPUT_OUTPUT, ChunkNeighborsConfig{} , DocString{"Neighbor list configuration"} );
     ADD_SLOT( ChunkNeighborsScratchStorage, chunk_neighbors_scratch, PRIVATE );
@@ -74,8 +74,6 @@ are computed by intramolecular_pair_force.
 
     inline void execute () override final
     {
-      static const ChemicalPairPotMap empty_pair_pot_map = {};
-
       const bool gpu_enabled = ( global_cuda_ctx() != nullptr ) ? global_cuda_ctx()->has_devices() : false;
       
       LinearXForm xform_filter = {domain->xform()};
@@ -85,7 +83,7 @@ are computed by intramolecular_pair_force.
       auto cells = grid->cells_accessor();
       auto field_id = grid->field_const_accessor( field::id );
       auto field_idmol = grid->field_const_accessor( field::idmol );
-      ExtraMolecularNeighborFilter< decltype(cells) , decltype(field_id) , decltype(field_idmol) > nbh_filter = { cells , chemical_pair_pot_map.has_value() ? (*chemical_pair_pot_map) : empty_pair_pot_map , field_id , field_idmol };
+      ExtraMolecularNeighborFilter< decltype(cells) , decltype(field_id) , decltype(field_idmol) > nbh_filter = { cells , chemical_pair_pot_map.has_value() ? chemical_pair_pot_map->view() : ChemicalPairTableView{} , field_id , field_idmol };
       chunk_neighbors_execute(ldbg,*chunk_neighbors,*grid,*amr,*amr_grid_pairs,*config,*chunk_neighbors_scratch,*nbh_dist_lab, xform_filter, gpu_enabled, no_zorder, nbh_filter );
     }
 

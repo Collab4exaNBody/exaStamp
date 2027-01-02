@@ -27,6 +27,9 @@ under the License.
 
 #include <exanb/core/parallel_grid_algorithm.h>
 
+#include <algorithm>
+#include <vector>
+
 namespace exaStamp
 {
 
@@ -90,23 +93,21 @@ namespace exaStamp
     
     int max_nt = omp_get_max_threads();
     PerThreadCount per_thread_counts [max_nt];
-    ChemicalBonds per_thread_bonds [max_nt];
-    ChemicalAngles per_thread_angles [max_nt];
-    ChemicalTorsions per_thread_torsions [max_nt];
-    ChemicalImpropers per_thread_impropers [max_nt];
+    // host memory : the result vectors are GPU addressable, too slow to grow term by term
+    std::vector< std::vector<ChemicalBond> > per_thread_bonds( max_nt );
+    std::vector< std::vector<ChemicalAngle> > per_thread_angles( max_nt );
+    std::vector< std::vector<ChemicalTorsion> > per_thread_torsions( max_nt );
+    std::vector< std::vector<ChemicalImproper> > per_thread_impropers( max_nt );
 
-    // reuse previously allocated storage if any
-    per_thread_bonds[0] = std::move( result_bonds );
-    per_thread_bonds[0].clear();
-    
-    per_thread_angles[0] = std::move( result_angles );
-    per_thread_angles[0].clear();
-    
-    per_thread_torsions[0] = std::move( result_torsions );
-    per_thread_torsions[0].clear();
-
-    per_thread_impropers[0] = std::move( result_impropers );
-    per_thread_impropers[0].clear();
+    // grid location of an atom, owned if possible, and whether it is owned
+    struct AtomLocation { uint64_t loc; bool is_here; };
+    auto locate = [&id_map,&id_map_ghosts]( uint64_t id ) -> AtomLocation
+    {
+      const auto * it = id_map.find( id );
+      if( it != id_map.end() ) return { it->second , true };
+      it = id_map_ghosts.find( id );
+      return { ( it != id_map_ghosts.end() ) ? it->second : atom_not_found , false };
+    };
 
     auto field_cmol = grid.field_accessor( field::cmol );
 
@@ -136,28 +137,25 @@ namespace exaStamp
           uint64_t p_id = ids[p];
           const auto& neigh = cmols[p];
           
-          if( cell_is_here )
+          // an owned atom is always the leader, a ghost atom only if it is the image chosen by locate()
+          const bool p_is_leader = cell_is_here || ( encode_cell_particle(cell_i,p,types[p]) == atom_from_idmap(p_id,id_map,id_map_ghosts) );
+          if( p_is_leader )
           {
-            // first check connectivity consistency (all connex atoms must be found, at least in the ghost area)
+            AtomLocation neigh_loc[4];
             for(int nbh=0;nbh<4;nbh++)
             {
-              auto nbh_id = neigh[nbh];
-              if(nbh_id != atom_not_found )
+              if( neigh[nbh] == atom_not_found ) { neigh_loc[nbh] = { atom_not_found , false }; continue; }
+              neigh_loc[nbh] = locate( neigh[nbh] );
+              // all atoms bonded to an owned atom must be found, at least in the ghost area
+              if( cell_is_here && neigh_loc[nbh].loc == atom_not_found )
               {
-                if( id_map.find(nbh_id)==id_map.end() && id_map_ghosts.find(nbh_id)==id_map_ghosts.end() )
+#               pragma omp critical(dbg_mesg)
                 {
-#                 pragma omp critical(dbg_mesg)
-                  {
-                    fatal_error() << "Bad atom connectivity: cell @"<<cell_loc<<" atom #"<<p<<" (id="<<ids[p]<<") : cmol["<<nbh<<"]="<<nbh_id<<" not found in grid"<<std::endl;
-                  }
+                  fatal_error() << "Bad atom connectivity: cell @"<<cell_loc<<" atom #"<<p<<" (id="<<ids[p]<<") : cmol["<<nbh<<"]="<<neigh[nbh]<<" not found in grid"<<std::endl;
                 }
               }
             }
-          }
-          
-          const bool p_is_leader = ( encode_cell_particle(cell_i,p,types[p]) == atom_from_idmap(p_id,id_map,id_map_ghosts) );
-          if( p_is_leader )
-          {        
+
             // IMPROPERS CASE ---------------------------------------------------------------
             // There are exactly 3 neighbors. In the (common) case where an atom has four neighbors
             // we do not consider (for now) that an improper angle potential can be applied.
@@ -165,21 +163,19 @@ namespace exaStamp
             {
               // if ghost and a no ghost version exist, ignore this
               // otherwise, detect if we are the preffered ghost cell
-              bool n0_is_here = ( id_map.find(neigh[0]) != id_map.end() );
-              bool n1_is_here = ( id_map.find(neigh[1]) != id_map.end() );
-              bool n2_is_here = ( id_map.find(neigh[2]) != id_map.end() );
-              if( cell_is_here || n0_is_here || n1_is_here || n2_is_here )
+              if( cell_is_here || neigh_loc[0].is_here || neigh_loc[1].is_here || neigh_loc[2].is_here )
               {
                 impropers.push_back( ChemicalImproper{p_id, neigh[0], neigh[1], neigh[2]} );
               }
             }
 
             // first neighbor step
-            for(auto id_a:neigh)
+            for(int nbh=0;nbh<4;nbh++)
             {
+              const uint64_t id_a = neigh[nbh];
               assert( id_a != p_id );
               if(id_a==std::numeric_limits<uint64_t>::max()) break;
-              bool id_a_is_here = ( id_map.find(id_a) != id_map.end() );
+              const bool id_a_is_here = neigh_loc[nbh].is_here;
               if( cell_is_here )
               {
                 if( p_id < id_a )         bonds.push_back( ChemicalBond{p_id,id_a} );
@@ -187,7 +183,7 @@ namespace exaStamp
               }
               
               // second neighbor step
-              uint64_t enc_atom_a = atom_from_idmap_if_found(id_a,id_map,id_map_ghosts,atom_not_found);
+              const uint64_t enc_atom_a = neigh_loc[nbh].loc;
               // can be outside of processor's box if and only if none of preceding atoms in the chain are in the inner box (all are ghosts)
               assert( enc_atom_a!=atom_not_found || !cell_is_here );
               if( enc_atom_a!=atom_not_found )
@@ -199,7 +195,7 @@ namespace exaStamp
                 {
                   assert( id_b != id_a );
                   if(id_b==std::numeric_limits<uint64_t>::max()) break;                
-                  bool id_b_is_here = ( id_map.find(id_b) != id_map.end() );                
+                  const auto [ enc_atom_b , id_b_is_here ] = locate( id_b );
                   bool angle_must_be_added = (cell_is_here || id_a_is_here || id_b_is_here) && (p_id!=id_b);
                   bool angle_owner = (cell_is_here && !id_b_is_here) || (cell_is_here==id_b_is_here && p_id<id_b);
                   if( angle_must_be_added && angle_owner )
@@ -209,7 +205,6 @@ namespace exaStamp
                   }
                   
                   // third neighbor step
-                  uint64_t enc_atom_b = atom_from_idmap_if_found(id_b,id_map,id_map_ghosts,atom_not_found);
                   assert( enc_atom_b!=atom_not_found || ( !id_b_is_here && !cell_is_here ) );
                   if( enc_atom_b!=atom_not_found )
                   {
@@ -260,18 +255,18 @@ namespace exaStamp
           per_thread_counts[i].torsion_count  += per_thread_counts[i-1].torsion_count;
           per_thread_counts[i].improper_count += per_thread_counts[i-1].improper_count;
         }
-        per_thread_bonds    [0].resize( per_thread_counts[nt-1].bond_count );
-        per_thread_angles   [0].resize( per_thread_counts[nt-1].angle_count );
-        per_thread_torsions [0].resize( per_thread_counts[nt-1].torsion_count );
-        per_thread_impropers[0].resize( per_thread_counts[nt-1].improper_count );
+        result_bonds    .resize( per_thread_counts[nt-1].bond_count );
+        result_angles   .resize( per_thread_counts[nt-1].angle_count );
+        result_torsions .resize( per_thread_counts[nt-1].torsion_count );
+        result_impropers.resize( per_thread_counts[nt-1].improper_count );
       }
 
 #     pragma omp barrier
       
-      int bond_offset = 0;
-      int angle_offset = 0;
-      int torsion_offset = 0;
-      int improper_offset = 0;
+      size_t bond_offset = 0;
+      size_t angle_offset = 0;
+      size_t torsion_offset = 0;
+      size_t improper_offset = 0;
       if( tid > 0 )
       {
         bond_offset     = per_thread_counts[tid-1].bond_count;
@@ -280,16 +275,11 @@ namespace exaStamp
         improper_offset = per_thread_counts[tid-1].improper_count;       
       }
       
-      for(size_t i=0;i<bond_count    ;i++) per_thread_bonds    [0][bond_offset    +i] = per_thread_bonds    [tid][i];
-      for(size_t i=0;i<angle_count   ;i++) per_thread_angles   [0][angle_offset   +i] = per_thread_angles   [tid][i];
-      for(size_t i=0;i<torsion_count ;i++) per_thread_torsions [0][torsion_offset +i] = per_thread_torsions [tid][i];
-      for(size_t i=0;i<improper_count;i++) per_thread_impropers[0][improper_offset+i] = per_thread_impropers[tid][i];
+      std::copy( bonds.begin()     , bonds.end()     , result_bonds.begin()     + bond_offset );
+      std::copy( angles.begin()    , angles.end()    , result_angles.begin()    + angle_offset );
+      std::copy( torsions.begin()  , torsions.end()  , result_torsions.begin()  + torsion_offset );
+      std::copy( impropers.begin() , impropers.end() , result_impropers.begin() + improper_offset );
     }
-
-    result_bonds     = std::move( per_thread_bonds    [0] );
-    result_angles    = std::move( per_thread_angles   [0] );
-    result_torsions  = std::move( per_thread_torsions [0] );
-    result_impropers = std::move( per_thread_impropers[0] );
 
   } // end extract_connectivity(...)
   

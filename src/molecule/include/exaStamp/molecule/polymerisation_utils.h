@@ -59,9 +59,7 @@ namespace exaStamp
     };
     auto it = id_map.find( id );
     if( it != id_map.end() ) consider( it->second );
-    const auto& gmap = id_map_ghosts.meta_bucket_map( id );
-    auto range = gmap.equal_range( id );
-    for(auto g = range.first; g != range.second; ++g) consider( g->second );
+    id_map_ghosts.for_each( id , consider );
     return found;
   }
 

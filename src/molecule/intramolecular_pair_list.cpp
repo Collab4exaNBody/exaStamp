@@ -51,7 +51,7 @@ namespace exaStamp
     ADD_SLOT( ChemicalAngles     , chemical_angles       , INPUT_OUTPUT , DocString{"Bending angles (atom triplets, center atom second)"} );    
     ADD_SLOT( ChemicalTorsions   , chemical_torsions     , INPUT_OUTPUT , DocString{"Torsions (4 atoms chained by bonds)"} );
     ADD_SLOT( ChemicalPairs      , chemical_pairs        , INPUT_OUTPUT , DocString{"Intramolecular pairs (atoms 1-2, 1-3 and 1-4 apart)"} );
-    ADD_SLOT( ChemicalPairPotMap , chemical_pair_pot_map , INPUT_OUTPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
+    ADD_SLOT( ChemicalPairTable  , chemical_pair_pot_map , INPUT_OUTPUT , DocString{"Intramolecular pairs (atom ids) and their shortest path : 0 bond, 1 bend, 2 torsion"} );
 
   public:
     inline std::string documentation() const override final
@@ -69,104 +69,57 @@ holds these pairs, to exclude them from the neighbor lists (extramolecular_neigh
       const size_t n_bends = chemical_angles->size();
       const size_t n_torsions = chemical_torsions->size();
 
-      // index chemical links by their extrema to rapidly find if an atom pair belongs to a chemical link.
-      // The map is a persistent slot : it must be rebuilt from scratch, otherwise pairs whose atoms have
-      // migrated away from this MPI process accumulate and later can't be found in id_map / id_map_ghosts.
-      chemical_pair_pot_map->clear();
-
       ProfilingTimer T;
       profiling_timer_start( T );
 
-      // pairs excluded from the neighbor lists and weighted, keyed by original ids (min id, max id). A pair found in several
-      // lists keeps the shortest path (0 = 1-2 bond, 1 = 1-3 angle, 2 = 1-4 torsion). Concurrent insertions are safe.
-
-      // Helper: insert with canonical key; if key already exists, keep the lower priority value (shorter path).
-      // We lock the meta-bucket manually (same pattern as MultiThreadedConcurrentMap::insert()) to make
-      // the find+insert/update atomic and thread-safe.
-      auto try_insert = [&](uint64_t a, uint64_t b, int priority)
+      // pairs excluded from the neighbor lists and weighted. A pair found in several lists keeps the shortest path
+      // (0 = 1-2 bond, 1 = 1-3 angle, 2 = 1-4 torsion)
+      const auto * __restrict__ bonds = chemical_bonds->data();
+      const auto * __restrict__ angles = chemical_angles->data();
+      const auto * __restrict__ torsions = chemical_torsions->data();
+      chemical_pair_pot_map->build( n_torsions + n_bends + n_bonds , [=]( size_t i ) -> ChemicalPairTable::Candidate
       {
-        if (a > b) std::swap(a, b);  // canonical: smaller id first, deduplicates (i,j)/(j,i)
-        const ChemicalPairPotMap::key_type key = {a, b};
-        const size_t mb = ChemicalPairPotMap::meta_bucket( key );
-        chemical_pair_pot_map->m_meta_bucket_locks[ mb ].lock();
-        auto& bucket = chemical_pair_pot_map->m_meta_bucket[ mb ];
-        auto [it, inserted] = bucket.insert( { key, priority } );
-        if ( !inserted && priority < it->second )
-        {
-          it->second = priority;  // shorter path takes precedence
-        }
-        chemical_pair_pot_map->m_meta_bucket_locks[ mb ].unlock();
-      };
+        if( i < n_torsions ) return { torsions[i][0] , torsions[i][3] , 2 };
+        i -= n_torsions;
+        if( i < n_bends ) return { angles[i][0] , angles[i][2] , 1 };
+        i -= n_bends;
+        return { bonds[i][0] , bonds[i][1] , 0 };
+      } );
 
-#     pragma omp parallel
-      {
-        // 1-4 torsion pairs  (priority 2)
-#       pragma omp for schedule(static) nowait
-        for (size_t i = 0; i < n_torsions; i++)
-        {
-          const auto& torsion = (*chemical_torsions)[i];
-          try_insert(torsion[0], torsion[3], 2);
-        }
-
-        // 1-3 angle pairs  (priority 1)
-#       pragma omp for schedule(static) nowait
-        for (size_t i = 0; i < n_bends; i++)
-        {
-          const auto& angle = (*chemical_angles)[i];
-          try_insert(angle[0], angle[2], 1);
-        }
-
-        // 1-2 bond pairs  (priority 0)
-#       pragma omp for schedule(static) nowait
-        for (size_t i = 0; i < n_bonds; i++)
-        {
-          const auto& bond = (*chemical_bonds)[i];
-          try_insert(bond[0], bond[1], 0);
-        }
-      }
-
-      ldbg << "map build time = " << profiling_timer_elapsed_restart(T) << std::endl;
+      ldbg << "table build time = " << profiling_timer_elapsed_restart(T) << std::endl;
 
       const size_t n_chemical_pairs = chemical_pair_pot_map->size();
-      chemical_pairs->assign( n_chemical_pairs , ChemicalPair{0,0} );
-      intramolecular_parameters->m_pair_param_idx.assign( n_chemical_pairs , -1 );
-      intramolecular_parameters->m_pair_image.assign( n_chemical_pairs , 0 );
+      chemical_pairs->resize( n_chemical_pairs );
+      intramolecular_parameters->m_pair_param_idx.resize( n_chemical_pairs );
+      intramolecular_parameters->m_pair_image.resize( n_chemical_pairs );
       static constexpr int pair_anchor[2] = { 0, 0 };
       const IntramolecularImageBuilder image_builder( *domain );
       auto cells = grid->cells();
 
       const int n_type_pairs = unique_pair_count( species->size() );
-      const auto & buckets = chemical_pair_pot_map->m_meta_bucket;
-      std::vector<size_t> bucket_start( buckets.size() + 1 , 0 );
-      for(size_t b=0;b<buckets.size();b++) bucket_start[b+1] = bucket_start[b] + buckets[b].size();
-      assert( bucket_start.back() == n_chemical_pairs );
+      const auto & pair_table = *chemical_pair_pot_map;
 
-#     pragma omp parallel for schedule(dynamic)
-      for(size_t b=0;b<buckets.size();b++)
+#     pragma omp parallel for schedule(static)
+      for(size_t pair_idx=0;pair_idx<n_chemical_pairs;pair_idx++)
       {
-        size_t pair_idx = bucket_start[b];
-        for(const auto & x:buckets[b])
+        const auto & pair = pair_table.key( pair_idx );
+        const int chemicalLinkType = pair_table.link_type( pair_idx );
+        auto & chemical_pair = (*chemical_pairs)[pair_idx];
+        chemical_pair[0] = atom_from_idmap( pair[0] , *id_map , *id_map_ghosts );
+        chemical_pair[1] = atom_from_idmap( pair[1] , *id_map , *id_map_ghosts );
+        size_t c,p; // unused
+        unsigned int ta=0, tb=0;
+        decode_cell_particle( chemical_pair[0], c, p, ta );
+        const Vec3d ra = { cells[c][field::rx][p] , cells[c][field::ry][p] , cells[c][field::rz][p] };
+        decode_cell_particle( chemical_pair[1], c, p, tb );
+        const Vec3d r[2] = { ra , Vec3d{ cells[c][field::rx][p] , cells[c][field::ry][p] , cells[c][field::rz][p] } };
+        if( ! image_builder.build( r, pair_anchor, 2, intramolecular_parameters->m_pair_image[pair_idx] ) )
         {
-          auto pair = x.first;
-          const int chemicalLinkType = x.second;
-          auto & chemical_pair = (*chemical_pairs)[pair_idx];
-          chemical_pair[0] = atom_from_idmap( pair[0] , *id_map , *id_map_ghosts );
-          chemical_pair[1] = atom_from_idmap( pair[1] , *id_map , *id_map_ghosts );
-          size_t c,p; // unused
-          unsigned int ta=0, tb=0;
-          decode_cell_particle( chemical_pair[0], c, p, ta );
-          const Vec3d ra = { cells[c][field::rx][p] , cells[c][field::ry][p] , cells[c][field::rz][p] };
-          decode_cell_particle( chemical_pair[1], c, p, tb );
-          const Vec3d r[2] = { ra , Vec3d{ cells[c][field::rx][p] , cells[c][field::ry][p] , cells[c][field::rz][p] } };
-          if( ! image_builder.build( r, pair_anchor, 2, intramolecular_parameters->m_pair_image[pair_idx] ) )
-          {
-            fatal_error() << "intramolecular pair atoms are more than "<<IntramolecularImageCodec::MAX_SHIFT<<" periodic images apart" << std::endl;
-          }
-          const int pair_id = unique_pair_id(ta,tb);
-          // pair parameters with the bond, bend or torsion weights of mol_pair_weights (see intramolecular_setup)
-          intramolecular_parameters->m_pair_param_idx[ pair_idx ] = n_type_pairs * chemicalLinkType + pair_id;
-          ++ pair_idx;
+          fatal_error() << "intramolecular pair atoms are more than "<<IntramolecularImageCodec::MAX_SHIFT<<" periodic images apart" << std::endl;
         }
+        const int pair_id = unique_pair_id(ta,tb);
+        // pair parameters with the bond, bend or torsion weights of mol_pair_weights (see intramolecular_setup)
+        intramolecular_parameters->m_pair_param_idx[ pair_idx ] = n_type_pairs * chemicalLinkType + pair_id;
       }
 
       ldbg << "pairs build time = " << profiling_timer_elapsed_restart(T) << std::endl;

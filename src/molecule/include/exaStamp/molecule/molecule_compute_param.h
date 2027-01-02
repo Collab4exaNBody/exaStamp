@@ -21,7 +21,7 @@ under the License.
 #include <map>
 #include <exaStamp/molecule/molecule_species.h>
 #include <onika/math/basic_types_def.h>
-#include <exanb/core/mt_concurrent_map.h>
+#include <exaStamp/molecule/chemical_pair_table.h>
 
 #include <onika/oarray.h>
 #include <exaStamp/potential/ljexp6rf/ljexp6rf.h>
@@ -125,8 +125,6 @@ namespace exaStamp
   {
     return out<<"("<<m.p0<<","<<m.p1<<","<<m.p2<<","<<m.x0<<","<<m.coeff<<")";
   }
-  
-  using ChemicalPairPotMap = exanb::MultiThreadedConcurrentMap< std::unordered_map< onika::oarray_t<uint64_t,2>, int > >;
   
   struct IntramolecularPairParams
   {

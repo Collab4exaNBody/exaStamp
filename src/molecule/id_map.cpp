@@ -49,35 +49,26 @@ Builds the maps from atom ids to their location in the grid (cell and index), fo
 
     inline void execute ()  override final
     {
-      // clear previous content
-      id_map->clear();
-      id_map_ghosts->clear();
-
       auto cells = grid->cells();
-      size_t n_cells = grid->number_of_cells();
+      const size_t n_cells = grid->number_of_cells();
 
-      ldbg << "Rebuild molecule connectivity Id Map : MetaBuckets="<< IdMap::NbMetaBuckets << std::endl;
+      size_t n_owned=0, n_ghosts=0;
+      for(size_t cell_i=0;cell_i<n_cells;cell_i++)
+      {
+        if( grid->is_ghost_cell(cell_i) ) n_ghosts += cells[cell_i].size();
+        else                              n_owned  += cells[cell_i].size();
+      }
+      id_map->reset( n_owned );
+      id_map_ghosts->reset( n_ghosts );
 
 #     pragma omp parallel for schedule(dynamic)
       for(size_t cell_i=0;cell_i<n_cells;cell_i++)
       {
         const uint64_t* __restrict__ ids   = cells[cell_i][field::id];
         const uint8_t*  __restrict__ types = cells[cell_i][field::type];
-        size_t n = cells[cell_i].size();
-        if(!grid->is_ghost_cell(cell_i))
-        {
-          for(size_t p_i=0;p_i<n;p_i++)
-          {
-            id_map->insert( { ids[p_i], encode_cell_particle(cell_i, p_i, types[p_i]) } ); // IdMap is thread safe for concurrent insertion, see exanb/molecule/id_map.h
-          }
-        }
-        else
-        {
-          for(size_t p_i=0;p_i<n;p_i++)
-          {
-            id_map_ghosts->insert( { ids[p_i], encode_cell_particle(cell_i, p_i, types[p_i]) } ); // IdMapGhosts is thread safe for concurrent insertion, see exanb/molecule/id_map.h
-          }
-        }
+        const size_t n = cells[cell_i].size();
+        auto & map = grid->is_ghost_cell(cell_i) ? *id_map_ghosts : *id_map;
+        for(size_t p_i=0;p_i<n;p_i++) map.insert( ids[p_i] , encode_cell_particle(cell_i, p_i, types[p_i]) );
       }
 
       ldbg << "molecule id_map @"<<id_map.get_pointer() <<" size = "<< id_map->size() << std::endl;
